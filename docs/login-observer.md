@@ -457,6 +457,34 @@ on, call by call. The lists of what `LoginObserver.observe` shows are equal. A l
   runs (`app.login.trace`) and not proved.
 * **Not said:** that the machine holds nothing of a session after its logout. This is about the machine and not about what is seen.
 
+## Planted faults
+
+Each fault was put into the code, in a copy, and taken out again. The statements stayed as they are. In "Proof" is the first one that
+no longer builds; `login_public_step` and `login_public_trace` need it, so they do not build either. In "Test" are the checks that fail.
+
+| Fault | Proof | Test |
+|---|---|---|
+| **Mirror.** The second window shows the password. | `Login.scene_alike` | `app.login.trace`: "every call shows the same", all four pairs, all three launches |
+| **Title.** A space at its end if the password has an "a". | `Login.scene_alike` | the same check, in the three pairs where only one text has an "a" |
+| **Error.** `TextInput.guarded` passes on the error of the ordinary edit. | `TextInput.guarded_error`; without it `TextInput.Alike.preedit`, `Route.native_typed`, and then `paste_guarded` | `app.login.channels`: "a refusal tells the number of characters only" and "a refusal of a secret is no failure". `app.login.trace`: only the pair "a full field" |
+| **Schedule.** `Route.deadline` wakes the window half a second later if the password has an "a". | `Route.deadline_alike` | `app.login.channels`: "selection, copy, undo, …" and "no request from outside sets a secret". `app.login.trace`: three pairs |
+| **Effect.** The command `announce "weak"` if the password has an "a". | `login_no_commands`, `Login.tells` | `app.login.trace`: three pairs |
+| **Effect with the password as its content**, after every message. | `login_no_commands`, `Login.tells` | **no check of `app.login.trace` or `app.login.channels`**; only "sign in, and the secret is gone" in `app.login` |
+| **Leak in the default restricted launch.** `Scoped.available` refuses the paste into the field if the password has an "a". | **none, the whole library builds** | `app.login.trace`: "every call shows the same" and "the runs did what they are for", three pairs, only "restricted with grants" |
+
+What this shows, and what it does not:
+
+* **The effect with the password as its content is what the observer cannot see.** He keeps only the class of such a request (`LoginObserver.Request.other`), so
+  both runs look the same to him. It is `login_no_commands` and `login_channels` that exclude it, and not the comparison of two runs.
+* **The last row is the open gap of "Which launches are covered".** No statement about two runs covers the default restricted launch, so a
+  leak there leaves `login_public_trace` true and proved. The runs of `app.login.trace` are all that notices it, for the inputs they have.
+* **A proof that breaks is no evidence of a leak by itself.** Four harmless twins were planted too. A title that depends on
+  `Public.failed` builds. A fixed text in the second window leaves `scene_alike` as it is, and breaks lemmas about the shape of that window. A
+  harmless command breaks the same two proofs as the leak, because they forbid every command. A wake-up that depends only on whether
+  the editor holds a secret breaks `deadline_alike`, which has to be proved again then. `app.login.trace` passes with all of them.
+* `app.login.channels` has a program of its own. It notices faults of the toolkit, and none of the sign-in program.
+* To run the suites with the fault "error", the first three proofs in its row were set aside in the copy.
+
 ## What the relation is
 
 * The relation assumes something about **inputs**, and nothing about outputs.
