@@ -1,3 +1,4 @@
+import LeanGtk.Core.Depth
 import LeanGtk.Backend.DBus.Address
 import LeanGtk.Core.Bytes.Reader
 
@@ -78,5 +79,49 @@ def feed (lim : Limits) (s : Waiting) (chunk : ByteArray) : Result Step := do
 
 /-- EOF in the waiting phase always means a truncated handshake. -/
 def eof (s : Waiting) : Result Step := .error (bad s.pending.size "truncated authentication response")
+
+/-- The initial write is within the limit of one reply. -/
+theorem start_size {lim : Limits} {address : Address} {uid : UInt32} {bytes : ByteArray} {w : Waiting}
+    (ok : start lim address uid = .ok (bytes,w)) : bytes.size ≤ lim.displayReply := by
+  simp only [start,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i fits
+  have fits := (Limits.check_eq_ok_iff ..).mp fits
+  repeat' first | contradiction | split at ok
+  all_goals
+    cases ok
+    exact fits
+
+/-- What follows the handshake is a part of the last read. -/
+theorem feed_rest {lim : Limits} {s : Waiting} {chunk : ByteArray} {guid : String} {send rest : ByteArray}
+    (ok : feed lim s chunk = .ok (.ready guid send rest)) : rest.size ≤ chunk.size := by
+  have reads {α : Type} {r next : Reader} {n : Nat} {f : (r : Reader) → r.pos + n ≤ r.stop → α} {x : α}
+      (h : r.take n f = .ok (x,next)) : next.bytes = r.bytes := by
+    unfold Reader.take at h
+    split at h <;> cases h
+    rfl
+  simp only [feed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i loop
+  rw [Std.Legacy.Range.forIn_eq_forIn_range'] at loop
+  have same := Nested.loop_ok (fun _ (a : Reader × ByteArray) => a.1.bytes = chunk) rfl (by
+    intro front x a t _ h step
+    repeat' first | contradiction | split at step
+    all_goals
+      cases step
+      rename_i read _
+      exact ⟨_,rfl,(reads read).trans h⟩) loop
+  repeat' first | contradiction | split at ok
+  all_goals first | (cases ok; done) | skip
+  all_goals
+    cases ok
+    rename Reader.bytesN _ _ = _ => last
+    simp only [Reader.bytesN,Reader.take] at last
+    split at last <;> cases last
+    rw [ByteArray.size_extract,same]
+    omega
 
 end LeanGtk.DBus.Auth
