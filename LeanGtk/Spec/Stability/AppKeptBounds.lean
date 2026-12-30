@@ -1,6 +1,7 @@
 import LeanGtk.App.ScopedPresented
 import LeanGtk.App.ScrollMotion
 import LeanGtk.App.Tidy
+import LeanGtk.Backend.HeadlessHistory
 import LeanGtk.Backend.Mac.Presented
 import LeanGtk.Backend.Wayland.Presented
 import LeanGtk.Backend.Win.Presented
@@ -22,6 +23,26 @@ inductive KeptWindows {σ μ ε ρ : Type} {lim : Limits} : Windows.Machine σ �
       (run : Windows.History.Run profile p cfg mode serialize m entries) : KeptWindows m
   | x11 {s t : X11.Multi.State σ μ ε ρ lim} {reports m} (opened : X11.Multi.Kept.Opened s)
       (turns : X11.Multi.Turns s reports t) (window : t.runtime = some m) : KeptWindows m
+
+/-- The rounds that a test without a display gets for several windows, if it keeps to one mode: from the start or a
+whole script, and then from inputs, answers of the clipboard and the full-screen switch. -/
+inductive HeadlessRounds {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) : Headless.Multi.Round σ μ ε ρ lim → Prop where
+  | start {r} (ok : Headless.Multi.start p cfg mode = .ok r) : HeadlessRounds p cfg mode r
+  | replay {script r} (ok : Headless.Multi.replay p cfg script mode = .ok r) : HeadlessRounds p cfg mode r
+  | send {r next input} (prior : HeadlessRounds p cfg mode r)
+      (ok : Headless.Multi.send p r input mode = .ok next) : HeadlessRounds p cfg mode next
+  | answer {r next} (prior : HeadlessRounds p cfg mode r)
+      (ok : Headless.Multi.answer p r mode = .ok next) : HeadlessRounds p cfg mode next
+  | fullScreen {r next key on} (prior : HeadlessRounds p cfg mode r)
+      (ok : Headless.Multi.fullScreen p r key on mode = .ok next) : HeadlessRounds p cfg mode next
+
+/-- SECONDARY SPEC
+S-4, S-7. A set of windows that runs without a display is one of `KeptWindows` after every call, as long as all
+calls use the same mode. So each statement about `KeptWindows` is about it too. -/
+def headless_windows_kept : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ)
+    (r : Headless.Multi.Round σ μ ε ρ lim), HeadlessRounds p cfg mode r → KeptWindows r.machine
 
 /-- PRIMARY SPEC
 S-4, S-7. Everything that a set of windows keeps from one turn to the next is within the limits, in every such

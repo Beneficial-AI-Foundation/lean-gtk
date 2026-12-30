@@ -15,15 +15,22 @@ theorem hit_work_bound : Spec.hit_work_bound := by
   simp only [HitWork.total,counted]
   omega
 
-/-- An installed tree has at most half of `treeDepth` levels (`accepted_tree_depth`). -/
+/-- By `hit_work_bound`. An installed tree has at most half of `treeDepth` levels. -/
+theorem tree_hit_work : Spec.tree_hit_work := by
+  intro μ lim s h root same at' accept
+  obtain ⟨two,nodes,_⟩ := h root same
+  refine ⟨nodes,Nat.le_trans (hit_work_bound root at' accept).2.2.2.2.2 (Nat.mul_le_mul_right _ ?_)⟩
+  omega
+
+/-- By `accepted_tree_depth`. -/
 theorem hit_work_reachable : Spec.hit_work_reachable := by
-  intro σ μ ε ρ lim p cfg mode bounded
-  have go {s : Host.State μ lim} (h : Spec.TreeBounded s) : bounded s := by
-    intro root same at' accept
-    obtain ⟨two,nodes,_⟩ := h root same
-    refine ⟨nodes,Nat.le_trans (hit_work_bound root at' accept).2.2.2.2.2 (Nat.mul_le_mul_right _ ?_)⟩
-    omega
-  exact ⟨fun _ _ _ _ _ run => go ((accepted_tree_depth p cfg mode).1 _ _ _ _ _ run).1,
-    fun _ _ _ _ run _ _ stored => go ((accepted_tree_depth p cfg mode).2 _ _ _ _ run _ _ stored)⟩
+  intro σ μ ε ρ lim p cfg mode
+  exact ⟨fun _ _ _ _ _ run => tree_hit_work _ ((accepted_tree_depth p cfg mode).1 _ _ _ _ _ run).1,
+    fun _ _ _ _ run _ _ stored => tree_hit_work _ ((accepted_tree_depth p cfg mode).2 _ _ _ _ run _ _ stored)⟩
+
+/-- By `kept_tree_depth`. -/
+theorem kept_hit_work : Spec.kept_hit_work :=
+  ⟨fun _ _ _ _ _ m h o w stored => tree_hit_work _ (kept_tree_depth.1 _ _ _ _ _ m h o w stored).1,
+    fun _ _ _ _ _ _ _ _ _ _ h => tree_hit_work _ (kept_tree_depth.2 _ _ _ _ _ _ _ _ _ _ h).1⟩
 
 end LeanGtk.Proofs

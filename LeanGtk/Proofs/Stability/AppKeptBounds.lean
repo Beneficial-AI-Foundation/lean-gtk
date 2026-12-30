@@ -10,6 +10,31 @@ private theorem kept {σ μ ε ρ : Type} {lim : Limits} {m : Windows.Machine σ
   | run run => exact run.tidy
   | x11 opened turns window => exact X11.Multi.Neat.run_whole opened turns m window
 
+/-- Each call continues the history of the last one. -/
+theorem headless_windows_kept : Spec.headless_windows_kept := by
+  intro σ μ ε ρ lim p cfg mode r rounds
+  suffices ∃ entries, Windows.History.Run none p cfg mode false r.machine entries ∧ r.machine.busy = false from
+    .run this.choose_spec.1
+  induction rounds with
+  | start ok =>
+    obtain ⟨_,run,idle,_⟩ := Headless.Multi.headless_history ok
+    exact ⟨_,run,idle⟩
+  | replay ok =>
+    obtain ⟨_,run,idle,_⟩ := Headless.Multi.replay_history ok
+    exact ⟨_,run,idle⟩
+  | send _ ok ih =>
+    obtain ⟨_,prior,_⟩ := ih
+    obtain ⟨_,run,idle,_⟩ := Headless.Multi.send_history prior ok
+    exact ⟨_,run,idle⟩
+  | answer _ ok ih =>
+    obtain ⟨_,prior,before⟩ := ih
+    obtain ⟨_,run,idle,_⟩ := Headless.Multi.answer_history prior before ok
+    exact ⟨_,run,idle⟩
+  | fullScreen _ ok ih =>
+    obtain ⟨_,prior,before⟩ := ih
+    obtain ⟨_,_,_,_,_,run,idle,_⟩ := Headless.Multi.fullScreen_history prior before ok
+    exact ⟨_,run,idle⟩
+
 /-- Each step of each host keeps `Windows.Machine.Tidy`. -/
 theorem windows_kept_bounded : Spec.windows_kept_bounded := by
   intro σ μ ε ρ lim m h

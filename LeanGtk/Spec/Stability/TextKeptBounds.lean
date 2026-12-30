@@ -67,7 +67,8 @@ def TextBounded {μ : Type} {lim : Limits} (s : Host.State μ lim) : Prop :=
 
 /-- PRIMARY SPEC
 S-4, S-6. The paragraphs of a window. In every initialized run of one window and of a set of windows, ordinary or
-restricted, after every input, failure and retry, the text of the tree on the screen is bounded (`TextBounded`). -/
+with a profile that allows kinds of requests, after every input, failure and retry, the text of the tree on the
+screen is bounded (`TextBounded`). -/
 def screen_text_bounded : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ),
     (∀ model initial s out entries, Runtime.History.Run p cfg mode model initial s out entries → TextBounded s.host) ∧
@@ -76,7 +77,9 @@ def screen_text_bounded : Prop :=
       ∀ (o : WindowRoster.Owner) (w : Windows.WindowState μ lim), m.state.windows[o]? = some w → TextBounded w.host
 
 /-- PRIMARY SPEC
-S-4, S-6. The same after any calls of an embedded session, of the headless hosts and of both X11 hosts. -/
+S-4, S-6. The same after any calls of an embedded session, of the headless hosts, of the X11 host with one window and
+of the X11 host with several, if it was started without a grant for each transfer. The other starts are in
+`kept_screen_bounded`. -/
 def screen_text_bounded_hosts : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ),
     (∀ model initial s log, Embed.Calls p cfg model initial s log → TextBounded s.state.host) ∧

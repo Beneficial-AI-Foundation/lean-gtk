@@ -3,6 +3,7 @@ import LeanGtk.Backend.HeadlessHistory
 import LeanGtk.Backend.X11.History
 import LeanGtk.Backend.X11.SingleHistory
 import LeanGtk.App.Publication
+import LeanGtk.Spec.Stability.AppKeptBounds
 
 /-! # Levels of every tree (Plan.md §4.1 S-4, review/PLAN.md §7c)
 
@@ -87,8 +88,10 @@ def TreeBounded {μ : Type} {lim : Limits} (s : Host.State μ lim) : Prop :=
 
 /-- PRIMARY SPEC
 S-4. No scene of a program puts a tree beyond the limits into a session: in every initialized run of one
-window and of a set of windows, ordinary or restricted, after every input, failure and retry, the installed
-tree and the retained tree in the session are within them. For one window the tree that the next view is
+window and of a set of windows, after every input, failure and retry, the installed
+tree and the retained tree in the session are within them. A set of windows is ordinary or has a profile that allows
+kinds of requests. `kept_tree_depth` is about the launch with a grant for each transfer and about Wayland, Win32 and
+AppKit. For one window the tree that the next view is
 reconciled with is so too, after local edits and scrolling. `area_view_exists` and `first_view_exists` show
 that such runs do install trees. -/
 def accepted_tree_depth : Prop :=
@@ -101,7 +104,9 @@ def accepted_tree_depth : Prop :=
       ∀ (o : WindowRoster.Owner) (w : Windows.WindowState μ lim), m.state.windows[o]? = some w → TreeBounded w.host
 
 /-- PRIMARY SPEC
-S-4. The same after any calls of an embedded session, of the headless hosts and of both X11 hosts. -/
+S-4. The same after any calls of an embedded session, of the headless hosts, of the X11 host with one window and of
+the X11 host with several, if it was started without a grant for each transfer. The other starts are in
+`kept_tree_depth`. -/
 def accepted_tree_depth_hosts : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
     (mode : Runtime.Mode μ),
@@ -114,5 +119,17 @@ def accepted_tree_depth_hosts : Prop :=
     (∀ profile negotiated (m : Windows.Machine σ μ ε ρ lim) entries,
       X11.Multi.Installation.Recorded profile p mode negotiated (some m) entries →
       ∀ (o : WindowRoster.Owner) (w : Windows.WindowState μ lim), m.state.windows[o]? = some w → TreeBounded w.host)
+
+/-- PRIMARY SPEC
+S-4. The same in every state that a host can reach: for every window of a set of windows, after every start of the
+X11 host, also the one with a grant for each clipboard transfer, and for the one window of Wayland, Win32 and
+AppKit, also after the last output. The tree that the next view is reconciled with is within the limits too. -/
+def kept_tree_depth : Prop :=
+  (∀ (σ μ ε ρ : Type) (lim : Limits) (m : Windows.Machine σ μ ε ρ lim), KeptWindows m →
+    ∀ (o : WindowRoster.Owner) (w : Windows.WindowState μ lim), m.state.windows[o]? = some w →
+      TreeBounded w.host ∧ ∀ r, w.tree = some r → Nested.Fits lim r) ∧
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) running (rt : Runtime.State σ μ lim) waiting left,
+    NativeWindow p running rt waiting left →
+      TreeBounded rt.host ∧ ∀ r, rt.tree = some r → Nested.Fits lim r
 
 end LeanGtk.Spec
