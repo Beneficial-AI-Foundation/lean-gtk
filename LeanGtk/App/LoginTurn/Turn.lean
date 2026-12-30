@@ -8,7 +8,8 @@ import LeanGtk.App.HistoryAdmission
 waits then, and close the turn. Here these parts are joined: `Login.accept_related`, `Login.staged_related` and
 `Login.Related.closing`.
 
-**The publication over all windows is still a premise here** (`Login.Publishes`). Nothing in this module proves it.
+**The publication over all windows is a premise here** (`Login.Publishes`). `Login.publishes` in `App/LoginTurn/Published.lean`
+proves it.
 
 No running code uses this module. -/
 
@@ -126,7 +127,7 @@ theorem advance_related [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host) (sa
     (left : History.Run profile (program account c) cfg .ordinary serialize m entries) (brings : ∀ e ∈ entries, Brings e)
     (right : History.Run profile (program account d) cfg .ordinary serialize n entries') (brings' : ∀ e ∈ entries', Brings e)
     {i j : Input} (inputs : Input.Related m n i j) (new : i.Gives fun _ => Msg.Plain) (new' : j.Gives fun _ => Msg.Plain)
-    (publishes : ∀ t u e f, Windows.accept m i = .ok (t,e) → Windows.accept n j = .ok (u,f) → Publishes profile account c d t u)
+    (publishes : m.busy = false → ∀ t u e f, Windows.accept m i = .ok (t,e) → Windows.accept n j = .ok (u,f) → Publishes profile account c d t u)
     (answer : ∀ x y, advance profile (program account c) m i .ordinary = .ok x → advance profile (program account d) n j .ordinary = .ok y →
       answers c m.state.model (x.2.processed.map Prod.snd) = answers d n.state.model (y.2.processed.map Prod.snd)) :
     Both Turned (advance profile (program account c) m i .ordinary) (advance profile (program account d) n j .ordinary) := by
@@ -165,7 +166,7 @@ theorem advance_related [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host) (sa
       have answer := answer _ _ rfl rfl
       dsimp only at answer
       rw [← (accept_admitted first).model,← (accept_admitted second).model] at answer
-      have turn := proceed_related quiet next at_ at' (publishes t u e e first second) answer
+      have turn := proceed_related quiet next at_ at' (publishes idle t u e e first second) answer
       have out := turn.outputs.map (fun o => {o with errors := e.toArray ++ o.errors}) fun _ _ _ => rfl
       exact .ok ⟨turn.machines,out,Windows.Machine.permit_alike turn.machines.machine out,
         fun call => turn.machines.look_alike (fun o v here => by rw [at_.proceed_settings quiet o v here]; exact quiet.toDiscreet) call out⟩

@@ -1,4 +1,5 @@
 import LeanGtk.App.LoginDrawable
+import LeanGtk.App.LoginTurn.Published
 import LeanGtk.Spec.Privacy.LoginStep
 import LeanGtk.Text.Unicode.TableFacts
 
@@ -106,5 +107,25 @@ theorem login_step_commands : Spec.login_step_commands := by
   have bare := reached.bare quiet
   have next := bare.staged (profile := profile) (account := account) (check := check) (reached.routed quiet)
   exact ⟨⟨bare.waiting,next.waiting⟩,next.flush profile⟩
+
+theorem login_step_shown : Spec.login_step_shown := by
+  have := Unicode.lineEndsAlone
+  intro lim account check profile cfg serialize m quiet reached o w here i waits
+  exact reached.shown quiet here waits
+
+theorem login_public_step : Spec.login_public_step := by
+  have := Unicode.lineEndsAlone
+  intro lim account c d profile cfg serialize m n quiet same
+  refine ⟨fun es fs left right brings brings' i j inputs new => ?_,fun left right => ?_⟩
+  · intro x y answer
+    have new' : j.Gives fun _ => Login.Msg.Plain := by
+      cases inputs with
+      | native | pasted => trivial
+      | same => exact new
+    refine ⟨Login.advance_related quiet same left brings right brings' inputs new new' (fun busy t u e f first second => ?_) answer,
+      fun e _ => same.look (fun o v here => ?_) _ _⟩
+    · exact Login.publishes quiet (.accepted left brings busy first new) (.accepted right brings' (same.machine.busy ▸ busy) second new')
+    · rw [(Login.Reached.run left brings).settings.2 o v here]; exact quiet.toDiscreet
+  · exact fun answer => Login.proceed_related quiet same left right (Login.publishes quiet left right) answer
 
 end LeanGtk.Proofs
