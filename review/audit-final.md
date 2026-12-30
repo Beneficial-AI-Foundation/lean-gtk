@@ -11,3 +11,4 @@ Work in progress, on commit 849654b6. Notes in the order in which they were foun
 * All five findings of `review/audit-login.md` are repaired or named (read).
 * Run: a protected button that is mostly clipped away (only "Pa" and "50" of "Pay 5000" to be seen) takes a click, and a clip that comes while it is held does not cancel. No document says so.
 * All 76 theorems of PresentedInput, PresentedGrab, PresentedNative, PaintedScreen, SecureActions and `settings_never_change`: only the three standard axioms.
+* Fault 1, planted: the X11 host (`State.config` in `Backend/X11/Multi.lean` and `Backend.lean`) drops `routing.secure` of the application. `lake build` passes, 3595 jobs, so **no proof notices**. The tests do: `x11.latencyLoop` (300 failures), `x11.shmLoop` (3). Taken out.
