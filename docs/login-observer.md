@@ -470,13 +470,14 @@ not come. There `Login.tells` is the one that stops them.) In "Test" are the che
 | **Error.** `TextInput.guarded` passes on the error of the ordinary edit. | `TextInput.guarded_error`; without it `TextInput.Alike.preedit`, `Route.native_typed`, and then `paste_guarded` | `app.login.channels`: "a refusal tells the number of characters only" and "a refusal of a secret is no failure". `app.login.trace`: only the pair "a full field" |
 | **Schedule.** `Route.deadline` wakes the window half a second later if the password has an "a". | `Route.deadline_alike` | `app.login.channels`: "selection, copy, undo, …" and "no request from outside sets a secret". `app.login.trace`: three pairs |
 | **Effect.** The command `announce "weak"` if the password has an "a". | `login_no_commands`, `Login.tells` | `app.login.trace`: three pairs |
-| **Effect with the password as its content**, after every message. | `login_no_commands`, `Login.tells` | **no check of `app.login.trace` or `app.login.channels`**; only "sign in, and the secret is gone" in `app.login` |
+| **Effect with the password as its content**, after every message. | `login_no_commands`, `Login.tells` | `app.login.trace`: "no request is hidden from the comparison", all four pairs, all three launches. The comparison itself notices nothing |
 | **Leak in the default restricted launch.** `Scoped.available` refuses the paste into the field if the password has an "a". | **none, the whole library builds** | `app.login.trace`: "every call shows the same" and "the runs did what they are for", three pairs, only "restricted with grants" |
 
 What this shows, and what it does not:
 
 * **The effect with the password as its content is what the observer cannot see.** He keeps only the class of such a request (`LoginObserver.Request.other`), so
   both runs look the same to him. It is `login_no_commands` and `login_channels` that exclude it, and not the comparison of two runs.
+  The suite looks for such requests in each run by a check of its own, which was added after this fault.
 * **The last row is the open gap of "Which launches are covered".** No statement about two runs covers the default restricted launch, so a
   leak there leaves `login_public_trace` true and proved. The runs of `app.login.trace` are all that notices it, for the inputs they have.
 * **A proof that breaks is no evidence of a leak by itself.** Four harmless twins were planted too. A title that depends on
