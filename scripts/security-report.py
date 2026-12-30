@@ -766,6 +766,14 @@ program see [a pinned installation](restricted-linux.md#a-pinned-installation), 
 """
 
 
+def plain(v):
+    """Words of the registry and of the sources, so that they stay words on the page. Otherwise a sentence that ends in
+    `<!--` hides its own exceptions."""
+    if isinstance(v, dict):
+        return {k: plain(w) for k, w in v.items()}
+    return [plain(w) for w in v] if isinstance(v, list) else re.sub(r"([\\`*\[\]|<>&~$])", r"\\\1", v) if isinstance(v, str) else v
+
+
 def link(path, text):
     return f"[{text}]({path[5:] if path.startswith('docs/') else '../' + path})"
 
@@ -797,6 +805,7 @@ def evidence_rows(c):
 
 def page(data, order):
     """docs/security.md from the stable part."""
+    data = plain(data)
     out = [HEAD, "## The questions\n\n| Question | Short answer | Exceptions |\n|---|---|---|\n"]
     for key in order:
         c = data["claims"][key]
@@ -832,13 +841,15 @@ def page(data, order):
 
 
 def broken_links(text, folder):
-    """Links of a page that lead nowhere in this repository."""
+    """Links of a page that lead nowhere in this repository, also those to a file that only this checkout has."""
+    known = set(git("ls-files", "-z").split("\0"))
     def headings(t):
         return {re.sub(r"[^\w\- ]", "", h.lower()).replace(" ", "-") for h in re.findall(r"^#+ (.*)$", t, re.M)}
-    for target in re.findall(r"\]\(([^)]*)\)", text):
+    for target in re.findall(r"(?<!\\)\]\(([^)]*)\)", text):
         path, _, anchor = target.partition("#")
         file = folder / path
-        if path and (not file.resolve().is_relative_to(ROOT) or not file.is_file()):
+        if path and (not file.resolve().is_relative_to(ROOT) or not file.is_file()
+                     or Path(os.path.normpath(file)).relative_to(ROOT).as_posix() not in known):
             yield target
         elif anchor and anchor not in headings(file.read_text(encoding="utf-8") if path else text):
             yield target
