@@ -211,6 +211,7 @@ the reader, not a boundary.
 | Two runs | `login_relation_start`, `login_relation_focus`, `login_relation_reflexive`, `login_relation_plain`, `login_answers` | – |
 | The editor in two runs | `secret_pair_edits`, `secret_pair_messages`: equal caret, count, success and number of messages, for every step of the undo history | – |
 | The host between two turns | `login_step_changes`, `login_changes_exact`: every `History.Change` | – |
+| One window before its picture | `login_step_window`, `login_step_level`, `login_step_end`, `login_step_telling` | `login_step_level` for Tab, the pointer, events of the window, the clock and the answer of a task; two of its conditions for every run |
 | What one run keeps | `login_origin`, `login_origin_needed`, `login_origin_settings`: in every machine of a run only the password field sends an edit of the password | that a waiting edit has the text of the editor; that the editor holds no line ends |
 | One turn of the runtime | – | `login_public_step` for `step` and `resume` |
 | A whole run | `Windows.History.Run` gives the runs | `login_public_trace` |
@@ -379,7 +380,10 @@ def login_public_trace : Prop :=
 * A turn needs related machines, and each of them must be one that a run with quiet settings reaches (`login_origin`).
 * **A waiting edit has the text of the editor.** `settled` compares the editor with the secret that the model will have
   when all waiting messages have arrived (`Login.latest`). It follows the step of the program, so an edit of an older field
-  counts for nothing. 4b.turn has to show that a turn keeps this.
+  counts for nothing. `login_step_level` proves that a text, a key other than Tab and a paste keep this, with one portion of
+  messages after them. 4b.turn has to show it for all other inputs, and has to prove for every run that no waiting message
+  belongs to a view (`Login.Unowned`), that the field with the keyboard is the current one or the secret is about to be empty
+  (`Login.Current`), and that no window hears a subscription.
 * **The router** (4b.route, [App/LoginRoute.lean](../LeanGtk/App/LoginRoute.lean)): two alike routes stay alike. This is
   proved for the answer to a paste (`login_route_paste`), a text event (`login_route_text`), a key (`login_route_keys`), a
   refused cut (`login_route_refused_cut`), a request for the focus (`login_route_request_focus`), the clock and the time of
