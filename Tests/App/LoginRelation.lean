@@ -101,7 +101,7 @@ private def pair (face : Face lim) (u v : User) : Result Bool := do
   let b ← run face (fun s => if s == "nothing" then .refused else .accepted) v.acts
   return a.length == b.length && (a.zip b).all fun (m,n) => agree m n
 
-/-- `Route.State.Seated`, which is no theorem yet: an editor is there only while a view has the keyboard. -/
+/-- `Route.State.Seated`, which `single_line_seated` proves: an editor is there only while a view has the keyboard. -/
 private def seated {α : Type} (s : Route.State Login.Msg lim α) : Bool :=
   s.editor.isNone || ((Route.focused s).bind fun t => Lifecycle.owner? s.session t.id).isSome
 

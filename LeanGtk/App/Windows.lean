@@ -6721,10 +6721,10 @@ private theorem cutInput_says [Unicode.LineEndsAlone] (cfg : Restricted.Profile)
     split at eq <;> try contradiction
     dsimp only at eq
     split at eq <;> cases eq
-    have out := Route.refusedCut_says (Host.routing_gives h.2.2.2 h.2.2.1) (h.1.1.arm s.stagedDrag)
+    have out := Route.refusedCut_says (Host.routing_gives h.2.2.2 h.2.2.1) (h.1.1.1.arm s.stagedDrag)
       s.dispatchHost.clock.now _ _ (by assumption)
     refine Host.enqueueTransactions_says (P := P) (Q := Q) ?_ fun x mem => out.2 x.1 (List.mem_map_of_mem mem)
-    exact ⟨out.1,h.1.2⟩
+    exact ⟨⟨out.1,h.1.1.2⟩,h.1.2⟩
 
 /-- **The first half of a turn**, in both profiles: the program gets messages with `Q`, and what waits after it
 has the two properties again. -/
@@ -6892,8 +6892,9 @@ private theorem windowSubs_gives {R : μ → Prop} (key : WindowKey) {subs : Lis
 
 private theorem fresh_every {o : Owner} {cfg : Runtime.Config μ lim} (given : cfg.host.routing.Gives (Q o))
     (now : Instant) (a : Appearance) : Runtime.State.Every (P o) (Q o) (fresh cfg now a) :=
-  ⟨⟨⟨fun _ no => (nomatch no),Lifecycle.empty_every,fun _ no => (nomatch no),fun _ no => (nomatch no),
-    fun _ no => (nomatch no),fun _ no => (nomatch no),fun _ no => (nomatch no)⟩,by simp [fresh],by simp [fresh]⟩,
+  ⟨⟨⟨⟨fun _ no => (nomatch no),Lifecycle.empty_every,fun _ no => (nomatch no),fun _ no => (nomatch no),
+    fun _ no => (nomatch no),fun _ no => (nomatch no),fun _ no => (nomatch no)⟩,
+    fun no => (nomatch no)⟩,by simp [fresh],by simp [fresh]⟩,
     fun _ no => (nomatch no),fun _ no => (nomatch no),given⟩
 
 private def Posting.Every (P : Owner → Handlers μ → Prop) (Q : Owner → μ → Prop) (a : Posting μ ε ρ lim) : Prop :=
@@ -7081,7 +7082,7 @@ private theorem assist_every (gives : ∀ o h, P o h → h.Gives (Q o)) {m : Mac
     obtain ⟨root,shown,_,_,_,_,_,_,⟨r,a'⟩,performed,rfl,rfl,rfl,rfl⟩ := reply
     have ok {α : Type} {x : Result α} {y : α} (h : x.toOption = some y) : x = .ok y := by
       cases x <;> cases h; rfl
-    exact A11y.performTransaction_gives (gives o) ((h.windows o _ stored).1.1.1 root shown) (ok performed)
+    exact A11y.performTransaction_gives (gives o) ((h.windows o _ stored).1.1.1.1 root shown) (ok performed)
   · rename_i w _ id _ reply
     have own : Runtime.State.Every (P o) (Q o) w := by
       simp only [assistReply] at reply
@@ -7164,7 +7165,7 @@ theorem Machine.fileDrop_every (gives : ∀ o h, P o h → h.Gives (Q o)) {m t :
   cases eq
   refine ⟨h.windows,fun x mem => ?_,h.waiting,h.declared,h.global,h.subscriptions,h.policies⟩
   cases List.mem_singleton.mp mem
-  exact List.forall_mem_singleton.mpr (Route.deliver_says (gives o) (h.windows o w there).1.1 targets d said)
+  exact List.forall_mem_singleton.mpr (Route.deliver_says (gives o) (h.windows o w there).1.1.1 targets d said)
 
 end
 

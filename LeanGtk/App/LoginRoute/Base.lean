@@ -4,9 +4,9 @@ import LeanGtk.App.SecretPairs
 /-! # What the router does in two runs of the sign-in program (Plan.md §4.9 X-6, §4.11 C-5, review/PLAN.md §4b.route)
 
 Two routes are alike if they differ in the characters of a secret alone (`State.Alike`). Here every public function of
-`App/Route.lean` gets one lemma, `…_alike`, in the file for its class of events. This file has what they share. From alike routes and related inputs it makes alike routes. The same errors are
-reported, the clipboard is asked for the same, and the program gets the same number of messages, which differ in the
-secret alone (`Output.Alike`).
+`App/Route.lean` gets one lemma, `…_alike`, in the file for its class of events. This file has what they share. From alike routes and related inputs the
+function makes alike routes. The same errors are reported, the clipboard is asked for the same, and the program gets the
+same number of messages, which differ in the secret alone (`Output.Alike`).
 
 What the lemmas need besides `State.Alike`:
 
@@ -241,11 +241,6 @@ theorem multiline_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Co
     | exact ⟨rfl,.quiet same⟩
     | exact ⟨rfl,same.many _,⟨rfl,fun _ _ _ no => by cases no⟩,rfl,rfl⟩
     | exact ⟨rfl,same.many _,told_alike views fun _ _ => refl _,rfl,rfl⟩
-
-/-- An editor of one line is there only while a view has the keyboard. `focusAt` makes the editor for the view with the
-keyboard and takes it away otherwise. That every reachable route has this property is **not proved yet**. -/
-def State.Seated (s : State μ lim α) : Prop :=
-  s.editor.isSome = true → ((focused s).bind fun t => Lifecycle.owner? s.session t.id).isSome = true
 
 /-- In a seated route the text of one line is that of the live field, or a field of several lines has the keyboard. -/
 theorem State.Seated.live {s : State μ lim α} (seated : s.Seated) {ed : Editor lim} (here : s.editor = some ed)

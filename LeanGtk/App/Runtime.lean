@@ -3800,7 +3800,7 @@ private theorem sizeNews_gives {subs : List (Sub μ)} (heard : ∀ x ∈ subs, x
     | simp
 
 private theorem State.Every.dispatch {s : State σ μ lim} (h : s.Every P Q) : s.dispatchHost.Every P Q :=
-  ⟨h.1.1.arm _,h.1.2⟩
+  ⟨⟨h.1.1.1.arm _,h.1.1.2⟩,h.1.2⟩
 
 /-- What an input leaves for the update. `effects` is about the answers to the effects of the program. -/
 theorem receiveInput_says [Unicode.LineEndsAlone] {p : Program σ μ ε ρ} {s : State σ μ lim} (gives : ∀ h, P h → h.Gives Q)
@@ -3881,7 +3881,7 @@ private theorem focus_every [Unicode.LineEndsAlone] {s : State σ μ lim} (h : s
   unfold applyFocus
   split
   · exact h
-  · exact ⟨⟨(Route.requestFocus_says (Q := Q) h.1.1 _).1,h.1.2⟩,h.2⟩
+  · exact ⟨⟨⟨(Route.requestFocus_says (Q := Q) h.1.1.1 _).1,Route.requestFocus_seated _ _ _⟩,h.1.2⟩,h.2⟩
 
 private theorem install_says [Unicode.LineEndsAlone] {p : Program σ μ ε ρ} {s : State σ μ lim} (gives : ∀ h, P h → h.Gives Q)
     (h : s.Every P Q) (heard : ∀ x ∈ p.subscriptions s.model, x.Gives Q) (f : Rendered σ μ ε lim)

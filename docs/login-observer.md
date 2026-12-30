@@ -335,9 +335,8 @@ def login_public_trace : Prop :=
   counts for nothing. 4b.turn has to show that a turn keeps this.
 * **The router** (4b.route, [App/LoginRoute.lean](../LeanGtk/App/LoginRoute.lean)): two alike routes stay alike. This is
   proved for the answer to a paste (`login_route_paste`) and for a text event (`login_route_text`). Open are keys, the
-  pointer, the clock, a new view, a new scale, the focus and the end of a window. The statement about text has a condition
-  that is not proved for all runs yet: an editor of one line is there only while a view has the keyboard
-  (`Route.State.Seated`). A test looks at it in real runs.
+  pointer, the clock, a new view, a new scale, the focus and the end of a window. The statement about text asks that an
+  editor of one line is there only while a view has the keyboard. `single_line_seated` proves this for every run.
 * Turns without a visible result stay in the trace. This is stricter, and is the reason why the number of inputs
   is public.
 * The order is: 4b, 4b.edit, 4b.frame, 4b.change, 4b.inv, 4b.line, 4b.route, 4b.host, 4b.turn, 4c.

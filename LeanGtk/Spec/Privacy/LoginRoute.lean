@@ -32,9 +32,9 @@ X-6, C-5. **A text event**, from the keyboard or an input method. If the passwor
 take each other's place there (`Route.TextAlike`), and otherwise they are equal. Then nobody can tell the two routes apart
 after it, nor what the router has sent.
 
-One condition is **not proved for all runs yet**: the first route has an editor of one line only while a view has the
-keyboard (`State.Seated`). Without it an editor could stay behind that no view shows, and the same text could be too long for one
-of the two. -/
+The first route has an editor of one line only while a view has the keyboard (`State.Seated`). This is so in every run
+(`single_line_seated`). Without it an editor could stay behind that no view shows, and the same text could be too long for
+one of the two. -/
 def login_route_text : Prop :=
   ∀ {lim : Limits} {α : Type} (cfg : Config Login.Msg lim α) (s t : State Login.Msg lim α) (k : Nat)
     (o : WindowRoster.Owner) (now : Instant) (x y : TextEvent), cfg.Blind → s.Alike t →

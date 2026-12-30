@@ -220,11 +220,10 @@ private theorem any_sub (x : Sub μ) : x.Gives fun _ => True := by
   | every => exact trivial
   | _ => intro; intros; exact trivial
 
-/-- **The text of a field of one line has no line end**, now and in each step of its undo history, in every window of every
-machine that a run of any program reaches. -/
-theorem Run.lined [Unicode.LineEndsAlone] (run : Run profile p cfg .ordinary serialize m entries) {o : Owner}
-    {w : WindowState μ lim} (here : m.state.windows[o]? = some w) {ed : Route.Editor lim}
-    (editor : w.host.route.editor = some ed) : ed.input.history.Lined := by
+-- What the origin of messages says about any program, when nothing is asked of its messages.
+private theorem Run.keeps [Unicode.LineEndsAlone] (run : Run profile p cfg .ordinary serialize m entries) {o : Owner}
+    {w : WindowState μ lim} (here : m.state.windows[o]? = some w) :
+    w.host.route.Every (fun _ => True) ∧ w.host.route.Seated := by
   have command (c : Cmd μ ε) : c.Gives fun _ => True := by cases c <;> trivial
   have tells : p.Tells (fun _ _ _ => True) fun _ _ _ => True :=
     { silent := fun _ _ => trivial
@@ -242,7 +241,18 @@ theorem Run.lined [Unicode.LineEndsAlone] (run : Run profile p cfg .ordinary ser
       · rename_i i _ _ _; cases i <;> exact trivial
       · exact trivial
       · exact trivial)
-  exact (every.windows o w here).1.1.2.2.2.2.2.2 ed editor
+  exact (every.windows o w here).1.1
+
+/-- **The text of a field of one line has no line end**, now and in each step of its undo history, in every window of every
+machine that a run of any program reaches. -/
+theorem Run.lined [Unicode.LineEndsAlone] (run : Run profile p cfg .ordinary serialize m entries) {o : Owner}
+    {w : WindowState μ lim} (here : m.state.windows[o]? = some w) {ed : Route.Editor lim}
+    (editor : w.host.route.editor = some ed) : ed.input.history.Lined := (run.keeps here).1.2.2.2.2.2.2 ed editor
+
+/-- **An editor of one line has a view with the keyboard**, in every window of every machine that a run of any program
+reaches. So no text stays in an editor that no view shows. -/
+theorem Run.seated [Unicode.LineEndsAlone] (run : Run profile p cfg .ordinary serialize m entries) {o : Owner}
+    {w : WindowState μ lim} (here : m.state.windows[o]? = some w) : w.host.route.Seated := (run.keeps here).2
 
 end Windows.History
 end LeanGtk
