@@ -92,4 +92,24 @@ elab "libraryCalls% " "[" roots:ident,* "]" : term => do
       if library.deep f cs && !found.contains (source f) then found := found.push (source f)
   return toExpr (found.qsort (· < ·)).toList
 
+/-- `modulesRead% [A, B]` are the modules `A`, `A.…`, `B`, `B.…` that this file imports, directly or not. Only these
+are read above. A suite compares them with the files, so that a new module cannot stay unread. -/
+elab "modulesRead% " "[" roots:ident,* "]" : term => do
+  let roots := roots.getElems.map (·.getId)
+  let names := (← getEnv).header.moduleNames.filter fun name => roots.any (·.isPrefixOf name)
+  return toExpr ((names.map toString).qsort (· < ·)).toList
+
+/-- `tailLoops% [A, B]` are the functions of these modules whose compiled code calls itself directly and only as the
+last action. The compiler makes a jump of such a call. So the function runs in constant stack for as many rounds as
+there are, also for ever. A function that calls itself through a closure as well is in both lists: here because of
+its loop, and in `deepCalls%` because of the other call. -/
+elab "tailLoops% " "[" roots:ident,* "]" : term => do
+  let roots := roots.getElems.map (·.getId)
+  let table := Table.read (← getEnv) fun name => roots.any (·.isPrefixOf name)
+  let mut found : Array String := #[]
+  for (f,cs) in Std.HashMap.toArray table do
+    let own := cs.filter (·.1 == f)
+    if !own.isEmpty && own.all (·.2) && !found.contains (source f) then found := found.push (source f)
+  return toExpr (found.qsort (· < ·)).toList
+
 end Tests.Kit

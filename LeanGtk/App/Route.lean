@@ -76,6 +76,28 @@ def tellKeys (token : Option UserActivation) :
   | b :: bs, f :: fs => {b with message := chosen token f b.message} :: tellKeys token bs fs
   | bs, _ => bs
 
+-- An application can have as many shortcuts as it likes, and `tellKeys` uses stack for each one.
+private def tellKeysGo (token : Option UserActivation) :
+    List (Shortcut.Binding μ) → List (Option (UserActivation → μ)) → List (Shortcut.Binding μ) →
+      List (Shortcut.Binding μ)
+  | b :: bs, f :: fs, rev => tellKeysGo token bs fs ({b with message := chosen token f b.message} :: rev)
+  | bs, _, rev => rev.reverseAux bs
+
+private def tellKeysLoop (token : Option UserActivation) (bs : List (Shortcut.Binding μ))
+    (fs : List (Option (UserActivation → μ))) : List (Shortcut.Binding μ) := tellKeysGo token bs fs []
+
+@[csimp] private theorem tellKeys_eq_loop : @tellKeys = @tellKeysLoop := by
+  funext μ token bs fs
+  have go : ∀ (bs : List (Shortcut.Binding μ)) fs rev,
+      tellKeysGo token bs fs rev = rev.reverseAux (tellKeys token bs fs) := by
+    intro bs fs
+    induction bs, fs using tellKeys.induct with
+    | case1 b bs f fs ih => intro rev; rw [tellKeysGo,ih,tellKeys]; rfl
+    | case2 bs fs no =>
+      intro rev
+      rw [tellKeysGo.eq_2 _ _ _ _ no,tellKeys.eq_2 _ _ _ no]
+  exact (go bs fs []).symm
+
 /-- `Command.activated` of the command at this place of the table. -/
 def _root_.LeanGtk.ChosenCommands.find (a : ChosenCommands μ) (ref : CommandRef) :
     Option (UserActivation → μ) :=
