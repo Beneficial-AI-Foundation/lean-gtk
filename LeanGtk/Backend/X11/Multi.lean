@@ -282,6 +282,22 @@ private def Action.due : Action → Nat
 for its pixels. -/
 def State.due (s : State σ μ ε ρ lim) : Nat := (s.actions.map Action.due).sum
 
+/-- Bytes of the pixels of one frame. -/
+def framePixels (ops : Array PresentOp) : Nat := ops.foldl (fun n op => n + op.bytes.size) 0
+
+private def Action.pixels : Action → Nat
+  | .metadata f => framePixels f.present
+  | .upload _ ops => framePixels ops
+  | _ => 0
+
+/-- Bytes of the pixels of the frames that have not reached the session yet. -/
+def State.stagedPixels (s : State σ μ ε ρ lim) : Nat := (s.actions.map Action.pixels).sum
+
+/-- Bytes of the pixels that the host copies into shared memory now. Its frame and its plan have them both, so
+this counts them twice. -/
+def State.copyingPixels (s : State σ μ ε ρ lim) : Nat :=
+  (s.transfer.map fun f => framePixels f.ops + (f.uploads.map (·.bytes.size)).sum).getD 0
+
 /-- One input of the frame clock. -/
 private def State.tell (s : State σ μ ε ρ lim) (i : Vsync.Input) : State σ μ ε ρ lim :=
   {s with vsync := s.vsync.map fun v => (v.step i).1}
@@ -495,6 +511,23 @@ private def State.config (s : State σ μ ε ρ lim) (wire : MultiSession.State 
     target := {raster with background := s.cfg.background}
     host := s.cfg.host,controlMotion := s.cfg.controlMotion,applicationName := s.cfg.applicationName}
 
+-- There is a place for each frame, and none has more pixels than the largest surface.
+private def framesFit (lim : Limits) (frames : Array Windows.Frame) : Result Unit := do
+  lim.check .eventQueue frames.size
+  if frames.any fun f => 4*(lim.side*lim.side) < framePixels f.present then
+    throw (.invalidArgument "X11 frame area limit")
+
+private theorem framesFit_ok {frames : Array Windows.Frame} (ok : framesFit lim frames = .ok ()) :
+    frames.size ≤ lim.eventQueue ∧ ∀ f ∈ frames.toList, framePixels f.present ≤ 4*(lim.side*lim.side) := by
+  simp only [framesFit,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i fits
+  split at ok <;> try contradiction
+  rename_i none
+  refine ⟨(Limits.check_eq_ok_iff ..).mp fits,fun f mem => Nat.le_of_not_lt fun big => none ?_⟩
+  rw [← Array.any_toList,List.any_eq_true]
+  exact ⟨f,mem,decide_eq_true big⟩
+
 private def State.install (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim)
     (out : Windows.Output μ ε) : Result (State σ μ ε ρ lim) := do
   let ime := if rt.state.stopping || out.exit.isSome then none
@@ -510,7 +543,7 @@ private def State.install (s : State σ μ ε ρ lim) (rt : Windows.Machine σ �
   if s.stopped then return next
   let next ← next.arm rt
   lim.check .eventQueue (out.removed.length + out.added.length)
-  lim.check .eventQueue out.frames.size
+  framesFit lim out.frames
   let actions := out.removed.map Action.remove ++ out.added.map Action.create ++
     out.frames.toList.map Action.metadata
   return {next with actions}
@@ -11059,8 +11092,8 @@ private theorem commit {rt : Windows.Machine σ μ ε ρ lim} {out : Windows.Out
   refine ⟨fun h => (nomatch k.1 h),.inr ⟨by simpa using lives,
     Option.isSome_iff_ne_none.mpr fun h => (nomatch k.1 h),?_⟩⟩
   have a := (Limits.check_eq_ok_iff ..).mp first
-  have b := (Limits.check_eq_ok_iff ..).mp second
-  simp only [Limits.get] at a b
+  have b := (framesFit_ok second).1
+  simp only [Limits.get] at a
   simp only [List.length_append,List.length_map,Array.length_toList]
   omega
 
@@ -11315,6 +11348,653 @@ theorem run_within {outs : List (Windows.Output μ ε)} (opened : Kept.Opened s)
   | step _ ok ih => exact step_within ih ok
 
 end Staging
+
+/-! ## Bytes that wait: unread input and pixels (Plan.md §4.1 S-7, review/PLAN.md §7b) -/
+
+namespace Waits
+
+variable {σ μ ε ρ : Type} {lim : Limits} {s t : State σ μ ε ρ lim}
+
+-- The invariant. No frame has more pixels than the largest surface.
+private structure Held (s : State σ μ ε ρ lim) : Prop where
+  unread : s.reader.remaining ≤ lim.displayReply
+  each : ∀ a ∈ s.actions, a.pixels ≤ 4*(lim.side*lim.side)
+  all : (s.actions.map Action.pixels).sum ≤ lim.eventQueue*(4*(lim.side*lim.side))
+  copying : s.copyingPixels ≤ 2*(4*(lim.side*lim.side))
+  ended : s.stopped = true → s.transfer = none
+
+private theorem fresh : (Reader.ofBytes .empty "X11").remaining = 0 := rfl
+
+private theorem stopped (s : State σ μ ε ρ lim) (lost : Bool) : Held (s.stop lost) :=
+  ⟨Nat.zero_le _,fun _ no => (nomatch no),Nat.zero_le _,Nat.zero_le _,fun _ => rfl⟩
+
+private theorem enqueued {xs : List (Queued μ ρ)} (h : Held s) (ok : s.enqueue xs = .ok t) : Held t := by
+  simp only [State.enqueue,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩)
+
+private theorem refreshed {old : State σ μ ε ρ lim} (h : Held s) (ok : s.refresh old = .ok t) : Held t := by
+  unfold State.refresh at ok
+  dsimp only at ok
+  split at ok
+  · cases ok; exact h
+  · exact enqueued h ok
+
+private theorem appended {r u : Reader} {bytes : ByteArray} (ok : Client.append lim r bytes = .ok u) :
+    u.remaining ≤ lim.displayReply := by
+  unfold Client.append at ok
+  split at ok
+  · contradiction
+  rename_i fits
+  cases ok
+  have part : (r.bytes.extract r.pos r.stop).size = r.remaining := by
+    rw [ByteArray.size_extract,Nat.min_eq_left r.stop_le_size]; rfl
+  simp only [Reader.ofBytes,Reader.remaining,ByteArray.size_append,Nat.sub_zero] at part ⊢
+  simp only [Reader.remaining] at fits
+  omega
+
+private theorem accepted {i : Input μ ρ} (h : Held s) (ok : Admitted s i t) : Held t := by
+  unfold Admitted State.accept at ok
+  cases i <;> simp only [State.offer,bind,Except.bind,pure,Except.pure] at ok <;>
+    repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact h)
+    | (cases ok; exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩)
+    | (cases ok; exact ⟨h.unread,h.each,h.all,Nat.zero_le _,fun _ => rfl⟩)
+    | (cases ok; exact stopped _ _)
+    | (rename_i added; cases ok; exact ⟨appended added,h.each,h.all,h.copying,h.ended⟩)
+    | (refine enqueued ?_ ok; exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩)
+    | (refine refreshed ?_ ok; exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩)
+
+private theorem relink (h : Held s) : Held s.relink := by
+  unfold State.relink
+  dsimp only
+  repeat' split
+  all_goals exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩
+
+private theorem heard (n : Option Vsync.Notice) (h : Held s) : Held (s.hear n) := by
+  cases n
+  · exact h
+  · have k := relink h
+    exact ⟨k.unread,k.each,k.all,k.copying,k.ended⟩
+
+private theorem need {n : Nat} (h : Held s) (ok : s.need n = .ok t) : Held t := by
+  simp only [State.need,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩)
+
+-- Reading a packet never gives back more than there was.
+private theorem received {wire u : MultiSession.State lim} {r rest : Reader} {msg events answer}
+    (ok : s.receivePointed wire r = .ok (.ready u msg events rest,answer)) : rest.remaining < r.remaining := by
+  have plain {u msg events rest answer} (ok : s.receive wire r = .ok (.ready u msg events rest,answer)) :
+      rest.remaining < r.remaining := by
+    unfold State.receive at ok
+    split at ok
+    · exact MultiSession.State.receivePaced_shrinks ok
+    · cases got : wire.receiveBatches r with
+      | error e => rw [got] at ok; contradiction
+      | ok p =>
+        rw [got] at ok
+        cases ok
+        exact MultiSession.State.receiveBatches_shrinks got
+  simp only [State.receivePointed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i got
+  split at ok
+  · split at ok <;> cases ok <;> exact plain got
+  · cases ok; exact plain got
+
+private theorem tail (h : Held s) (wire : MultiSession.State lim) {rest : Reader}
+    (less : rest.remaining ≤ s.reader.remaining) : Held (s.tail wire rest) := by
+  refine ⟨?_,h.each,h.all,h.copying,h.ended⟩
+  simp only [State.tail]
+  split
+  · exact Nat.zero_le _
+  · exact Nat.le_trans less h.unread
+
+private theorem read (h : Held s) (ok : s.read = .ok t) : Held t := by
+  simp only [State.read,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    · exact need h ok
+    · rename_i wire msg events rest answer _
+      have base := tail h wire (Nat.le_of_lt (received ‹s.receivePointed _ _ = .ok (.ready wire msg events rest,answer)›))
+      have kept : Held (State.hear {s.tail wire rest with
+          driveDrops := wire.xdndOwner?.isSome,pointer := s.pointer.hear msg} answer) :=
+        heard answer ⟨base.unread,base.each,base.all,base.copying,base.ended⟩
+      revert ok kept
+      generalize State.hear _ answer = u
+      intro ok kept
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; exact stopped _ _)
+        | exact enqueued kept ok
+        | (rename_i e _; cases ok; exact enqueued kept e)
+        | (rename_i e _ _; exact enqueued (enqueued kept e) ok)
+        | (rename_i e _ _; exact refreshed (enqueued kept e) ok)
+  · split at ok <;> try contradiction
+    rename_i got
+    split at ok
+    · exact need h ok
+    · cases ok
+      exact tail h _ (MultiSession.connect_shrinks got)
+
+private theorem stage {wire : MultiSession.State lim} (h : Held s) (live : s.stopped = false) (ok : s.stage wire = .ok t) : Held t := by
+  simp only [State.stage,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  case h_2 => contradiction
+  rename_i a rest actions
+  have each := h.each
+  have all := h.all
+  simp only [actions,List.forall_mem_cons,List.map_cons,List.sum_cons] at each all
+  have less := Nat.le_trans (Nat.le_add_left ..) all
+  split at ok
+  case h_4 =>
+    split at ok <;> try contradiction
+    rename_i v done
+    obtain ⟨_,transfer⟩ := v
+    cases ok
+    refine ⟨h.unread,each.2,less,?_,fun stop => nomatch live.symm.trans stop⟩
+    cases transfer with
+    | none => exact Nat.zero_le _
+    | some f =>
+      have same := (MultiSession.State.prepare_frame _ _ _ _ _ done).2.1
+      have plan := MultiSession.State.prepare_pixels done
+      have own := each.1
+      simp only [Action.pixels] at own
+      simp only [State.copyingPixels,Option.map_some,Option.getD_some,same]
+      omega
+  all_goals
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok; exact ⟨h.unread,each.2,less,h.copying,h.ended⟩)
+      | (cases ok; exact ⟨h.unread,List.forall_mem_cons.mpr each,all,h.copying,h.ended⟩)
+
+private theorem filter (h : Held s) (ok : s.filter = .ok t) : Held t := by
+  simp only [State.filter,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩)
+
+private theorem finish (h : Held s) (ok : s.finish = .ok t) : Held t := by
+  simp only [State.finish,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩)
+
+private theorem drop (h : Held s) (ok : s.dropDrive = .ok t) : Held t := by
+  simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩)
+
+private theorem arm {rt : Windows.Machine σ μ ε ρ lim} (h : Held s) (ok : s.arm rt = .ok t) : Held t := by
+  simp only [State.arm,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok <;> try contradiction
+  all_goals cases ok
+  all_goals first
+    | exact h
+    | exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩
+    | exact relink h
+    | (have k := relink h; exact ⟨k.unread,k.each,k.all,k.copying,k.ended⟩)
+
+private theorem commit {rt : Windows.Machine σ μ ε ρ lim} {out : Windows.Output μ ε} (h : Held s)
+    (ok : s.commit rt out = .ok t) : Held t := by
+  replace ok := (commit_split ok).2
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; exact ⟨h.unread,fun _ no => (nomatch no),Nat.zero_le _,h.copying,h.ended⟩
+  split at ok
+  · cases ok; exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩
+  split at ok <;> try contradiction
+  rename_i armed
+  have k := arm (by exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩) armed
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i fits
+  cases ok
+  have fits := framesFit_ok fits
+  refine ⟨k.unread,?_,?_,k.copying,k.ended⟩
+  · intro a mem
+    simp only [List.mem_append,List.mem_map] at mem
+    rcases mem with (⟨_,_,rfl⟩ | ⟨_,_,rfl⟩) | ⟨f,hf,rfl⟩
+    · exact Nat.zero_le _
+    · exact Nat.zero_le _
+    · exact fits.2 f hf
+  · have none (l : List Owner) (g : Owner → Action) (zero : ∀ o, (g o).pixels = 0) :
+        ((l.map g).map Action.pixels).sum = 0 := by
+      induction l with
+      | nil => rfl
+      | cons _ _ ih => simp only [List.map_cons,List.sum_cons,zero,ih]
+    have some : ∀ l : List Windows.Frame, (∀ f ∈ l, framePixels f.present ≤ 4*(lim.side*lim.side)) →
+        ((l.map Action.metadata).map Action.pixels).sum ≤ l.length*(4*(lim.side*lim.side)) := by
+      intro l
+      induction l with
+      | nil => exact fun _ => Nat.zero_le _
+      | cons f l ih =>
+        intro small
+        have here := small f (.head _)
+        have rest := ih fun g mem => small g (.tail _ mem)
+        simp only [List.map_cons,List.sum_cons,List.length_cons,Nat.succ_mul,Action.pixels] at rest ⊢
+        omega
+    simp only [List.map_append,List.sum_append]
+    rw [none _ _ fun _ => rfl,none _ _ fun _ => rfl,Nat.zero_add]
+    exact Nat.le_trans (some _ fits.2) (Nat.mul_le_mul_right _ (by simpa using fits.1))
+
+private theorem deliver {rt : Windows.Machine σ μ ε ρ lim} {e : Windows.Input μ ρ} {out : Windows.Output μ ε}
+    (h : Held s) (ok : s.deliver rt e = .ok (t,out)) : Held t := by
+  simp only [State.deliver,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i committed
+  cases ok
+  exact commit h committed
+
+private theorem timed (h : Held s) (rt : Windows.Machine σ μ ε ρ lim) (time : Instant) :
+    Held (s.timed rt time).1 := by
+  unfold State.timed
+  have k := relink h
+  dsimp only
+  split <;> exact ⟨k.unread,k.each,k.all,k.copying,k.ended⟩
+
+private theorem ordinary {rt : Windows.Machine σ μ ε ρ lim} {out : Windows.Output μ ε} (h : Held s)
+    (ok : s.ordinary rt = .ok (t,out)) : Held t := by
+  simp only [State.ordinary,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i x _
+  split at ok
+  · cases ok; exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩
+  refine deliver ?_ ok
+  have base : Held {s with inputs := x.rest} := ⟨h.unread,h.each,h.all,h.copying,h.ended⟩
+  cases x.input <;> first
+    | exact timed base _ _
+    | exact ⟨base.unread,base.each,base.all,base.copying,base.ended⟩
+
+private theorem run {out : Windows.Output μ ε} (h : Held s) (ok : s.run = .ok (t,out)) : Held t := by
+  unfold State.run at ok
+  split at ok <;> try contradiction
+  rename_i rt runtime
+  by_cases busy : rt.busy
+  · simp only [busy,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i committed
+    cases ok
+    exact commit h committed
+  simp only [busy,Bool.false_eq_true,↓reduceIte] at ok
+  by_cases tick : s.tick
+  · simp only [tick,↓reduceIte] at ok
+    have k := timed h rt (s.now-s.epoch)
+    refine deliver ?_ ok
+    exact ⟨k.unread,k.each,k.all,k.copying,k.ended⟩
+  simp only [tick,Bool.false_eq_true,↓reduceIte,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩)
+    | (refine ordinary ?_ ok; exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩)
+    | (refine deliver ?_ ok; exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩)
+
+private theorem clipboard {out : Windows.Output μ ε} (h : Held s) (ok : s.clipboard = .ok (t,out)) : Held t := by
+  simp only [State.clipboard,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first
+    | contradiction
+    | (cases ok; exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩)
+    | (rename_i done _ _ c; cases ok; refine commit ?_ c; exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩)
+    | split at ok
+
+private theorem settled {wire : MultiSession.State lim} {rt : Windows.Machine σ μ ε ρ lim} {o : Owner}
+    {failed : Option Error} {out : Windows.Output μ ε} (h : Held s)
+    (ok : s.settle wire rt o failed = .ok (t,out)) : Held t := by
+  simp only [State.settle,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i c
+  cases ok
+  refine commit ?_ c
+  exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩
+
+private theorem grant {out : Windows.Output μ ε} (h : Held s) (ok : s.grant = .ok (t,out)) : Held t := by
+  cases State.grant_ok ok with
+  | submit | stall => exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩
+  | refuse _ _ _ _ _ _ _ done => exact settled h done
+  | lapse _ _ _ _ _ _ _ _ done => exact settled h done
+  | reject _ _ _ _ _ _ _ _ _ done => exact settled h done
+  | reply _ _ _ _ _ _ _ _ _ _ _ _ _ _ done => exact settled h done
+
+private theorem iteration_held {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+    (h : Held b.1) (ok : iteration b = .ok r) : Held r.value.1 := by
+  have live : b.1.work = .stage → b.1.stopped = false := by
+    intro kind
+    cases live : b.1.stopped with
+    | false => rfl
+    | true =>
+      simp only [State.work,live,↓reduceIte,Id.run,pure] at kind
+      split at kind <;> contradiction
+  simp only [iteration,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  all_goals
+    rename_i kind
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok; exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩)
+      | (rename_i e; have k := filter h e; cases ok; exact ⟨k.unread,k.each,k.all,k.copying,k.ended⟩)
+      | (rename_i e; have k := drop h e; cases ok; exact ⟨k.unread,k.each,k.all,k.copying,k.ended⟩)
+      | (rename_i e; have k := finish h e; cases ok; exact ⟨k.unread,k.each,k.all,k.copying,k.ended⟩)
+      | (rename_i e; have k := stage h (live kind) e; cases ok; exact ⟨k.unread,k.each,k.all,k.copying,k.ended⟩)
+      | (rename_i e; have k := run h e; cases ok; exact ⟨k.unread,k.each,k.all,k.copying,k.ended⟩)
+      | (rename_i e; have k := clipboard h e; cases ok; exact ⟨k.unread,k.each,k.all,k.copying,k.ended⟩)
+      | (rename_i e; have k := grant h e; cases ok; exact ⟨k.unread,k.each,k.all,k.copying,k.ended⟩)
+      | (rename_i c; have k := commit (by exact ⟨h.unread,h.each,h.all,h.copying,h.ended⟩) c; cases ok
+         exact ⟨k.unread,k.each,k.all,k.copying,k.ended⟩)
+      | (rename_i e; have k := read h e; cases ok; exact ⟨k.unread,k.each,k.all,k.copying,k.ended⟩)
+      | (rename_i e _; have k := read h e; cases ok; exact ⟨k.unread,k.each,k.all,k.copying,k.ended⟩)
+
+private theorem step_held {i : Input μ ρ} {out : Output μ ε} (h : Held s) (ok : step s i = .ok (t,out)) :
+    Held t := by
+  obtain ⟨a,got,last,loop,done⟩ := step_body ok
+  rw [Std.Legacy.Range.forIn_eq_forIn_range'] at loop
+  have k := loop_keeps (fun b : Batch σ μ ε ρ lim => Held b.1) (fun _ => iteration)
+    (fun _ _ _ inv call => iteration_held inv call) _ _ _ (accepted h got) loop
+  simp only [completeBatch,pure,Except.pure] at done
+  repeat' split at done
+  all_goals
+    cases done
+    refine relink ?_
+    exact ⟨k.unread,k.each,k.all,k.copying,k.ended⟩
+
+private theorem start_held {p : Program σ μ ε ρ} {cfg name data mode now} {out : Output μ ε}
+    (ok : start p cfg name data mode now = .ok (s,out)) : Held s := by
+  simp only [start,bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact ⟨Nat.zero_le _,fun _ no => (nomatch no),Nat.zero_le _,Nat.zero_le _,fun _ => rfl⟩)
+
+private theorem opened_held (h : Kept.Opened s) : Held s := by
+  induction h with
+  | ordinary ok => exact start_held ok
+  | inputMethod ok =>
+    simp only [startWithInputMethod,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok <;> try contradiction
+    rename_i launched
+    have k := start_held launched
+    cases ok
+    exact ⟨k.unread,k.each,k.all,k.copying,k.ended⟩
+  | profile ok =>
+    unfold startProfile startScoped startRestricted at ok
+    simp only [bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (rename_i launched; have k := start_held launched; cases ok; exact ⟨k.unread,k.each,k.all,k.copying,k.ended⟩)
+  | switches _ _ _ _ ih => exact ⟨ih.unread,ih.each,ih.all,ih.copying,ih.ended⟩
+
+private theorem run_all {outs : List (Windows.Output μ ε)} (opened : Kept.Opened s) (run : Turns s outs t) :
+    Held t := by
+  induction run with
+  | refl => exact opened_held opened
+  | step _ ok ih => exact step_held ih ok
+
+/-- After every run of successful steps, from every start: the unread input fits `displayReply`, at most
+`eventQueue` frames wait with the pixels of at most one surface each, and the frame that is copied into shared
+memory now is counted twice. -/
+theorem run_held {outs : List (Windows.Output μ ε)} (opened : Kept.Opened s) (run : Turns s outs t) :
+    t.buffered ≤ lim.displayReply ∧ t.stagedPixels ≤ lim.eventQueue*(4*(lim.side*lim.side)) ∧
+      t.copyingPixels ≤ 2*(4*(lim.side*lim.side)) ∧ (t.halted = true → t.copyingPixels = 0) := by
+  have k := run_all opened run
+  refine ⟨k.unread,k.all,k.copying,fun stop => ?_⟩
+  rw [State.copyingPixels,k.ended stop]
+  rfl
+
+end Waits
+
+/-! ## The session after the connection was lost
+
+It is kept for the last turns of the application, but nothing is added to it any more. -/
+
+namespace Afterwards
+
+variable {σ μ ε ρ : Type} {lim : Limits} {s t : State σ μ ε ρ lim}
+
+-- After the end the application does not touch the session, and before it does not end the connection.
+private def Steady (s t : State σ μ ε ρ lim) : Prop :=
+  (s.stopped = true → t.session = s.session) ∧ t.stopped = s.stopped
+
+private theorem relink (s : State σ μ ε ρ lim) : Steady s s.relink := by
+  unfold State.relink
+  dsimp only
+  repeat' split
+  all_goals exact ⟨fun _ => rfl,rfl⟩
+
+private theorem timed (s : State σ μ ε ρ lim) (rt : Windows.Machine σ μ ε ρ lim) (time : Instant) :
+    Steady s (s.timed rt time).1 := by
+  unfold State.timed
+  dsimp only
+  split <;> exact relink s
+
+private theorem commit {rt : Windows.Machine σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (ok : s.commit rt out = .ok t) : Steady s t := by
+  replace ok := (commit_split ok).2
+  simp only [State.install,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · cases ok; exact ⟨fun _ => rfl,rfl⟩
+  split at ok
+  · cases ok; exact ⟨fun _ => rfl,rfl⟩
+  rename_i lives
+  split at ok <;> try contradiction
+  rename_i armed
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  cases ok
+  refine ⟨fun stop => absurd stop lives,?_⟩
+  simp only [State.arm,bind,Except.bind,pure,Except.pure] at armed
+  repeat' split at armed <;> try contradiction
+  all_goals cases armed
+  all_goals first | rfl | exact (relink _).2
+
+private theorem deliver {rt : Windows.Machine σ μ ε ρ lim} {e : Windows.Input μ ρ}
+    {out : Windows.Output μ ε} (ok : s.deliver rt e = .ok (t,out)) : Steady s t := by
+  simp only [State.deliver,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i committed
+  cases ok
+  exact commit committed
+
+private theorem Steady.trans {u : State σ μ ε ρ lim} (a : Steady s u) (b : Steady u t) : Steady s t :=
+  ⟨fun stop => (b.1 (a.2.trans stop)).trans (a.1 stop),b.2.trans a.2⟩
+
+private theorem ordinary {rt : Windows.Machine σ μ ε ρ lim} {out : Windows.Output μ ε}
+    (ok : s.ordinary rt = .ok (t,out)) : Steady s t := by
+  simp only [State.ordinary,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i x _
+  split at ok
+  · cases ok; exact ⟨fun _ => rfl,rfl⟩
+  refine Steady.trans ?_ (deliver ok)
+  have base : Steady s {s with inputs := x.rest} := ⟨fun _ => rfl,rfl⟩
+  cases x.input <;> first | exact base.trans (timed _ _ _) | exact ⟨fun _ => rfl,rfl⟩
+
+private theorem run {out : Windows.Output μ ε} (ok : s.run = .ok (t,out)) : Steady s t := by
+  unfold State.run at ok
+  split at ok <;> try contradiction
+  rename_i rt runtime
+  by_cases busy : rt.busy
+  · simp only [busy,↓reduceIte,bind,Except.bind,pure,Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i committed
+    cases ok
+    exact commit committed
+  simp only [busy,Bool.false_eq_true,↓reduceIte] at ok
+  by_cases tick : s.tick
+  · simp only [tick,↓reduceIte] at ok
+    have k := deliver ok
+    exact (timed s rt (s.now-s.epoch)).trans k
+  simp only [tick,Bool.false_eq_true,↓reduceIte,pure,Except.pure] at ok
+  cases live : s.stopped with
+  | true =>
+    simp only [live,Bool.not_true,Bool.and_false,Bool.false_eq_true,↓reduceIte] at ok
+    refine ⟨fun _ => ?_,?_⟩
+    all_goals
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; first | rfl | exact live.symm)
+        | (have k := (ordinary ok).1 live; exact k)
+        | (have k := (deliver ok).1 rfl; exact k)
+        | (have k := (ordinary ok).2; exact k)
+        | (have k := (deliver ok).2; exact k.trans live.symm)
+  | false =>
+    refine ⟨fun stop => (nomatch live.symm.trans stop),?_⟩
+    repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok; rfl)
+      | (have k := (ordinary ok).2; exact k)
+      | (have k := (deliver ok).2; exact k)
+
+private theorem settled {wire : MultiSession.State lim} {rt : Windows.Machine σ μ ε ρ lim} {o : Owner}
+    {failed : Option Error} {out : Windows.Output μ ε}
+    (ok : s.settle wire rt o failed = .ok (t,out)) : t.stopped = s.stopped := by
+  simp only [State.settle,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i c
+  cases ok
+  exact (commit c).2
+
+private theorem grant {out : Windows.Output μ ε} (ok : s.grant = .ok (t,out)) : t.stopped = s.stopped := by
+  cases State.grant_ok ok with
+  | submit | stall => rfl
+  | refuse _ _ _ _ _ _ _ done => exact settled done
+  | lapse _ _ _ _ _ _ _ _ done => exact settled done
+  | reject _ _ _ _ _ _ _ _ _ done => exact settled done
+  | reply _ _ _ _ _ _ _ _ _ _ _ _ _ _ done => exact settled done
+
+private theorem clipboard {out : Windows.Output μ ε} (ok : s.clipboard = .ok (t,out)) :
+    t.stopped = s.stopped := by
+  simp only [State.clipboard,bind,Except.bind,pure,Except.pure] at ok
+  repeat' first
+    | contradiction
+    | (cases ok; rfl)
+    | (rename_i done _ _ c; have k := (commit c).2; cases ok; exact k)
+    | split at ok
+
+private theorem stage {wire : MultiSession.State lim} (ok : s.stage wire = .ok t) : t.stopped = s.stopped := by
+  simp only [State.stage,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+private theorem filter (ok : s.filter = .ok t) : t.stopped = s.stopped := by
+  simp only [State.filter,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+private theorem finish (ok : s.finish = .ok t) : t.stopped = s.stopped := by
+  simp only [State.finish,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+private theorem drop (ok : s.dropDrive = .ok t) : t.stopped = s.stopped := by
+  simp only [State.dropDrive,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first | contradiction | (cases ok; rfl)
+
+/-- An iteration that ends without a connection either began without one, and then the session is as before, or
+it read the packet that ended the connection. -/
+theorem iteration_ended {b : Batch σ μ ε ρ lim} {r : ForInStep (Batch σ μ ε ρ lim)}
+    (ok : iteration b = .ok r) (stop : r.value.1.halted = true) :
+    (b.1.halted = true ∧ r.value.1.session = b.1.session) ∨
+      (b.1.halted = false ∧ Admission.Read b.1 r.value.1 true) := by
+  change r.value.1.stopped = true at stop
+  have dead : b.1.stopped = true → b.1.work = .idle ∨ b.1.work = .runtime := by
+    intro stop
+    simp only [State.work,stop,↓reduceIte,Id.run,pure]
+    split <;> simp
+  have reading {t : State σ μ ε ρ lim} (live : b.1.stopped = false) (e : b.1.read = .ok t)
+      (stop : t.stopped = true) : Admission.Read b.1 t true := by
+    obtain ⟨stopped,path⟩ := Admission.read e
+    cases stopped with
+    | true => exact path
+    | false =>
+      have same : t.halted = b.1.halted := by
+        cases path.link with
+        | more wait => exact wait.halted
+        | connected _ _ kept | events _ _ _ kept => exact kept.halted
+      exact nomatch (same.trans live).symm.trans stop
+  cases live : b.1.stopped with
+  | true =>
+    refine .inl ⟨live,?_⟩
+    rcases dead live with kind | kind <;>
+      simp only [iteration,kind,bind,Except.bind,pure,Except.pure] at ok <;>
+      repeat' split at ok
+    all_goals first
+      | contradiction
+      | (cases ok; rfl)
+      | (rename_i e; have k := (run e).1 live; cases ok; exact k)
+  | false =>
+    refine .inr ⟨live,?_⟩
+    have no {t : State σ μ ε ρ lim} (k : t.stopped = b.1.stopped) (stop : t.stopped = true) : False :=
+      nomatch (k.trans live).symm.trans stop
+    simp only [iteration,bind,Except.bind,pure,Except.pure] at ok
+    split at ok
+    all_goals
+      repeat' split at ok
+      all_goals first
+        | contradiction
+        | (cases ok; exact (no rfl stop).elim)
+        | (rename_i e; have k := filter e; cases ok; exact (no k stop).elim)
+        | (rename_i e; have k := drop e; cases ok; exact (no k stop).elim)
+        | (rename_i e; have k := finish e; cases ok; exact (no k stop).elim)
+        | (rename_i e; have k := stage e; cases ok; exact (no k stop).elim)
+        | (rename_i e; have k := (run e).2; cases ok; exact (no k stop).elim)
+        | (rename_i e; have k := clipboard e; cases ok; exact (no k stop).elim)
+        | (rename_i e; have k := grant e; cases ok; exact (no k stop).elim)
+        | (rename_i c; have k := (commit c).2; cases ok; exact (no k stop).elim)
+        | (rename_i e; cases ok; exact reading live e stop)
+        | (rename_i e _; cases ok; exact reading live e stop)
+
+/-- Input after the connection was lost, or the end itself, changes only the selections, the drags and the
+client of the session, which was there before. -/
+theorem admitted_ended {i : Input μ ρ} {outs : List (Windows.Output μ ε)} {first : State σ μ ε ρ lim}
+    (opened : Kept.Opened first) (earlier : Turns first outs s) (ok : Admitted s i t) (stop : t.halted = true) :
+    ∀ v, t.session = some v → ∃ w client selections drops, s.session = some w ∧
+      v = {w with client,selections,drops} := by
+  intro v found
+  have none := (Waits.run_all opened earlier).ended
+  have queue {u : State σ μ ε ρ lim} {xs} (ok : u.enqueue xs = .ok t) : t.session = u.session := by
+    simp only [State.enqueue,bind,Except.bind,pure,Except.pure] at ok
+    repeat' split at ok
+    all_goals first | contradiction | (cases ok; rfl)
+  have fresh {u old : State σ μ ε ρ lim} (ok : u.refresh old = .ok t) : t.session = u.session := by
+    unfold State.refresh at ok
+    dsimp only at ok
+    split at ok
+    · cases ok; rfl
+    · exact queue ok
+  have mapped {f : MultiSession.State lim → MultiSession.State lim} (same : t.session = s.session.map f)
+      (g : ∀ w, ∃ client selections drops, f w = {w with client,selections,drops}) :
+      ∃ w client selections drops, s.session = some w ∧ v = {w with client,selections,drops} := by
+    obtain ⟨w,here,rfl⟩ := Option.map_eq_some_iff.mp (same.symm.trans found)
+    obtain ⟨c,a,d,e⟩ := g w
+    exact ⟨w,c,a,d,here,e⟩
+  have kept (same : t.session = s.session) :
+      ∃ w client selections drops, s.session = some w ∧ v = {w with client,selections,drops} :=
+    ⟨v,_,_,_,same.symm.trans found,rfl⟩
+  change t.stopped = true at stop
+  unfold Admitted State.accept at ok
+  cases i <;> simp only [State.offer,bind,Except.bind,pure,Except.pure] at ok <;>
+    repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; exact kept rfl)
+    | (have k := queue ok; exact kept k)
+    | (have k := fresh ok; exact kept k)
+    | (cases ok; exact mapped rfl fun _ => ⟨_,_,_,rfl⟩)
+    | (have k := queue ok; exact mapped k fun _ => ⟨_,_,_,rfl⟩)
+    | (cases ok; exact nomatch (none stop).symm.trans ‹s.transfer = some _›)
+
+end Afterwards
 
 /-! ## The output of one step
 

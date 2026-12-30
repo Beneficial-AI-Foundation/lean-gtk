@@ -521,7 +521,7 @@ a judgement from reading the code, not a proof. The statements called `display_�
 | Tile scheduler and tile cache | A driver keeps neither. No driver imports `App/Tasks`, and `App/Fast/Scroll` uses only functions of `Fast/Tiles`. A program that keeps one keeps it in its model. The structure bounds each one: slots times the largest tile (`tile_cache_bounds`) | **No.** Exclude them with the model |
 | `Windows.Output`, `Embed.Batch` | Receipts are bounded. Events, errors, processed messages and frames of one turn have no common statement | Yes for frames. Errors and events of one turn come from one input and are dropped with the output |
 | Transcripts of `Headless.Multi.answer`, `fullScreen` and `replay` | They grow with the script | **No.** Only tests keep them. Exclude them |
-| X11: reader, stages, requests, output, partial writes, shared memory | Counts and bytes on the wire are stated in `DisplayBounds` | Yes |
+| X11: reader, stages, requests, output, partial writes, shared memory | Counts and bytes on the wire are stated in `DisplayBounds`, bytes that wait in `X11Waiting` | Yes |
 | X11: key map, monitors, settings, icons, input method, drag and drop, cursors | Nothing. Stated in `X11KeptBounds`. The settings, the size hints and the watch on the settings have types of fixed size. The setup reply and the icons come once, at the start | Yes |
 | X11: contents of a transfer | Nothing. At most eight byte strings of `clipboard` bytes (`x11_contents_bounded`) | Yes |
 | X11: the older `Backend/X11/Backend` for one window | No driver runs it. Its `Config` is shared with `Multi`. `State`, `step` and `start` are used only by `Backend/X11/SingleHistory`, by parts of the statements in `TreeDepth`, `Recursion`, `PresentedInput` and `ActivationHistory`, and by the tests `X11/Backend` and `Backend/Conformance` | **No.** Exclude it. Retire it in a task of its own, which moves `Config` and drops those parts of the statements |
@@ -539,7 +539,7 @@ a judgement from reading the code, not a proof. The statements called `display_�
 ## The parts of the sum (for 7b.total)
 
 Every quantity that a program with one connection keeps between two turns, with its bound. 7b.total has to add
-these rows, after the two of the list "Missing" are stated. Q, D, C, P, S, N, K and H are as at the top. W is the number of window states, at
+these rows. Q, D, C, P, S, N, K and H are as at the top. W is the number of window states, at
 most 2K (`window_roster_bounded`), and 1 for the hosts of one window. A row "for each window" counts W times.
 Bytes, records and pixels are different units, so the sum has one line for each. The columns say what is proved, not
 how large Lean's objects are.
@@ -571,12 +571,16 @@ how large Lean's objects are.
 | Quantity | At most | Unit | Statement | Shared, or counted elsewhere |
 |---|---|---|---|---|
 | Inputs that wait, all windows | Q | records | `multi_pending_input_bounded` | |
-| Changes of windows | 2Q | records | `display_changes_bounded` | At most Q of them are frames. A frame holds a picture of its window. See "Missing" below |
-| Requests not sent, requests without an answer, events that wait for keys | Q, Q, Q | records | `display_changes_bounded` | Their bytes: see "Missing" below |
+| Changes of windows | 2Q | records | `display_changes_bounded` | At most Q of them are frames, see the next row |
+| Pixels of the frames that wait, and of the frame that is copied into shared memory now | Q · 4S², 2 · 4S² | bytes | `x11_frame_pixels_bounded` | Copies of the pictures. The copied frame is counted for itself and for its plan |
+| Requests not sent, requests without an answer, events that wait for keys | Q, Q, Q | records | `display_changes_bounded`, after the end of the connection `x11_session_bounded` | |
+| Bytes of the requests not sent | Q · D | bytes | `x11_request_bytes_bounded` | Texts, properties and pixels. The pixels are copies of the picture |
+| Windows of the session, those that wait for the last answer included | 2K | records | `x11_request_bytes_bounded` | |
+| Pixels that wait for their request in shared memory | 2K · 4S² | bytes | `x11_request_bytes_bounded` | |
 | Pixels in the requests of one frame | 4S² | bytes | `frame_pixels_bounded` | Copies of the picture |
 | Output with the rest of a cut write | D | bytes | `partial_write_bounded` | |
 | Outputs, finished uploads and new segments of a step | Q, Q, 2 | records | `display_output_bounded` | Gone after the step |
-| Unread and half decoded bytes | D | bytes | `partial_write_reads` | Only while an output waits. For the other moments see "Missing" below |
+| Unread and half decoded bytes | D | bytes | `x11_unread_bounded`, while an output waits `partial_write_reads` | |
 | Shared memory | 2 segments for each open window. A step adds at most 4S² bytes | segments, bytes | `shared_memory_bounded`, `shared_memory_step` | |
 | Key table, answers for the next one, monitors | D, 2D, D | bytes on the wire | `x11_tables_bounded` | One key table for all windows |
 | Contents of transfers | 8, 8C | strings, bytes | `x11_contents_bounded` | Not the clipboard slot |
@@ -624,14 +628,6 @@ They are accessibility, dialogs and notifications, settings of the portal, and t
 | Pulse: bytes to send | 8 · `audioQueue` · `audioStreams` + 65536 | bytes | `pulse_loop_queue_bounded` | Copies of the sound |
 | Pulse: incomplete packet, requests | `audioReply` + 19, max(1, 8 · `audioStreams`) | bytes, records | `pulse_client_bounded` | |
 | Voices of a pool | 64 waiting frames and one clip of `audioClip` bytes for each | frames, bytes | `audio_copies_bounded` | A pool is part of the model, so this is not in the sum |
-
-### Missing: checked in the code, without a statement over every run
-
-* X11, bytes of the waiting requests and pictures of the waiting frames. The code checks each packet against D and each
-  surface against S, and the numbers are stated. A statement needs the size of each request in the invariant of
-  the session, and then the bound is the number times the size.
-* X11, unread bytes while no output waits. `Client.append` refuses more than D. A statement needs that no decoder gives
-  back more than it got.
 
 ### Not in the sum
 

@@ -261,8 +261,14 @@ def State.installScale (s : State lim) (o : Owner) (scale : Scale) : State lim :
     translation.scale := scale
     logicalSize := ⟨convert w.logicalSize.w,convert w.logicalSize.h⟩}
 
-private def State.add (s : State lim) (jobs : List Job) (front := false) : Result (State lim) := do
+/-- Whether these requests may wait too: there is a place for each, and each carries at most `displayReply`
+bytes. A larger one could not be sent. -/
+private def State.room (s : State lim) (jobs : List Job) : Result Unit := do
   lim.check .eventQueue (s.pending + jobs.length)
+  lim.check .displayReply (jobs.foldl (fun n j => max n j.op.payload) 0)
+
+private def State.add (s : State lim) (jobs : List Job) (front := false) : Result (State lim) := do
+  s.room jobs
   return {s with jobs := if front then jobs ++ s.jobs else s.jobs ++ jobs}
 
 private def wait (op : Sequence.Operation) (ticket : Ticket) : Job :=
@@ -335,6 +341,7 @@ def State.openWindow (s : State lim) (o : Owner) (title : String)
     throw (.invalidArgument "stale or duplicate window")
   let recent := if s.latest == o.birth then s.recent else []
   lim.check .eventQueue (recent.length+1)
+  if 2*lim.children < s.slots.length+1 then throw (.limitExceeded .children (s.slots.length+1) (2*lim.children))
   if let .named name := o.key then lim.check .paragraphBytes name.utf8ByteSize
   -- Probe the actual (possibly sparse) grant for both IDs before committing
   -- either create. Throw the provisional handles away. Only poll mints them.
@@ -677,6 +684,23 @@ def State.prepare (s : State lim) (o : Owner) (ops : Array PresentOp) :
   | none =>
     let s ← (s.setShare o share).add (detaching s o old)
     return (← s.present o ops,none)
+
+/-- The pixels that a frame for the segments stands for are at most four bytes for each pixel of the largest
+surface. -/
+theorem State.prepare_pixels {s t : State lim} {o : Owner} {ops : Array PresentOp} {f : Shm.Frame Owner}
+    (ok : s.prepare o ops = .ok (t,some f)) :
+    (f.uploads.map (·.bytes.size)).sum ≤ 4*(lim.side*lim.side) := by
+  simp only [prepare,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · split at ok <;> cases ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok
+  · rename_i planned
+    cases ok
+    exact Shm.Share.plan_few planned
+  · split at ok <;> try contradiction
+    split at ok <;> cases ok
 
 /-- Without the grant, the extension or after a refusal, a frame is exactly `present`. -/
 theorem State.prepare_reference (s : State lim) (o : Owner) (ops : Array PresentOp)
@@ -8614,7 +8638,7 @@ private theorem Shared.replaced (h : Shared s.slots s.keymap) {w next : Slot} (m
     · exact h v hv
 
 private structure Counted (s : State lim) : Prop where
-  jobs : s.jobs.length ≤ lim.eventQueue
+  jobs : s.jobs.length ≤ lim.eventQueue ∧ ∀ j ∈ s.jobs, j.op.payload ≤ lim.displayReply
   tickets : s.tickets.length ≤ lim.eventQueue
   deferred : s.deferred.size ≤ lim.eventQueue
   tables : Tables lim s.keymap s.refresh s.monitors
@@ -8639,6 +8663,27 @@ private theorem Quiet.trans (a : Quiet s u) (b : Quiet u t) : Quiet s t :=
     b.shares.trans a.shares,b.released.trans a.released,fun o h => a.ending o (b.ending o h),
     b.counted ∘ a.counted⟩
 
+private theorem largest (l : List Job) (n : Nat) :
+    n ≤ l.foldl (fun n j => max n j.op.payload) n ∧
+      ∀ j ∈ l, j.op.payload ≤ l.foldl (fun n j => max n j.op.payload) n := by
+  induction l generalizing n with
+  | nil => exact ⟨Nat.le_refl _,fun _ no => nomatch no⟩
+  | cons x l ih =>
+    have k := ih (max n x.op.payload)
+    refine ⟨Nat.le_trans (Nat.le_max_left ..) k.1,fun j mem => ?_⟩
+    rcases List.mem_cons.mp mem with rfl | mem
+    · exact Nat.le_trans (Nat.le_max_right ..) k.1
+    · exact k.2 j mem
+
+private theorem room_ok {jobs : List Job} (ok : s.room jobs = .ok ()) :
+    s.jobs.length + jobs.length ≤ lim.eventQueue ∧ ∀ j ∈ jobs, j.op.payload ≤ lim.displayReply := by
+  simp only [State.room,bind,Except.bind] at ok
+  split at ok
+  · contradiction
+  rename_i fits
+  exact ⟨by simpa [Limits.get,State.pending] using (Limits.check_eq_ok_iff ..).mp fits,
+    fun j mem => Nat.le_trans ((largest jobs 0).2 j mem) ((Limits.check_eq_ok_iff ..).mp ok)⟩
+
 private theorem add_ok {jobs : List Job} {front} (ok : s.add jobs front = .ok t) :
     t = {s with jobs := if front then jobs ++ s.jobs else s.jobs ++ jobs} ∧
       s.jobs.length + jobs.length ≤ lim.eventQueue := by
@@ -8647,14 +8692,27 @@ private theorem add_ok {jobs : List Job} {front} (ok : s.add jobs front = .ok t)
   · contradiction
   rename_i fits
   cases ok
-  exact ⟨rfl,by simpa [Limits.get,State.pending] using (Limits.check_eq_ok_iff ..).mp fits⟩
+  exact ⟨rfl,(room_ok fits).1⟩
+
+private theorem add_small {jobs : List Job} {front} (ok : s.add jobs front = .ok t) :
+    ∀ j ∈ jobs, j.op.payload ≤ lim.displayReply := by
+  simp only [State.add,bind,Except.bind,pure,Except.pure] at ok
+  split at ok
+  · contradiction
+  rename_i fits
+  exact (room_ok fits).2
 
 private theorem Counted.add {jobs : List Job} {front} (h : Counted s) (ok : s.add jobs front = .ok t) :
     Counted t := by
+  have small := add_small ok
   obtain ⟨rfl,fits⟩ := add_ok ok
-  refine ⟨?_,h.tickets,h.deferred,h.tables,h.shared,h.recent⟩
-  dsimp only
-  split <;> rw [List.length_append] <;> omega
+  have few := h.jobs
+  refine ⟨⟨?_,?_⟩,h.tickets,h.deferred,h.tables,h.shared,h.recent⟩
+  · dsimp only
+    split <;> rw [List.length_append] <;> omega
+  · dsimp only
+    split <;> exact fun j mem => (List.mem_append.mp mem).elim (by first | exact small j | exact few.2 j)
+      (by first | exact few.2 j | exact small j)
 
 private theorem ending_add {jobs : List Job} {front} (ok : s.add jobs front = .ok t) (o : Owner)
     (h : Ending t o) : Ending s o ∨ o ∈ jobs.filterMap lastJob? := by
@@ -8950,6 +9008,8 @@ private structure Sound (s : State lim) : Prop where
   owners : (s.shares.map Prod.fst).Nodup
   live : ∀ x ∈ s.shares, ∃ w ∈ s.slots, w.owner = x.1 ∧ w.closing = false
   sane : ∀ x ∈ s.shares, Sane x.2
+  /-- With the window that is being opened. -/
+  places : s.slots.length + (s.opening.map (·.owner)).toList.length ≤ 2*lim.children
 
 private theorem face_mem {a b : List Slot} (same : a.map face = b.map face) {w} (mem : w ∈ a) :
     ∃ v ∈ b, v.owner = w.owner ∧ v.closing = w.closing := by
@@ -8976,7 +9036,9 @@ private theorem Sane.same {x y : Shm.Share lim} (h : Sane x) (a : y.handles = x.
 
 private theorem Sound.quiet (h : Sound s) (q : Quiet s t) : Sound t := by
   have own := face_owners q.slots
-  refine ⟨q.counted h.counted,own ▸ h.unique,?_,?_,?_,?_,?_,?_⟩
+  have count := congrArg List.length q.slots
+  simp only [List.length_map] at count
+  refine ⟨q.counted h.counted,own ▸ h.unique,?_,?_,?_,?_,?_,?_,by rw [count,q.opening]; exact h.places⟩
   · intro o eq
     rw [q.opening] at eq
     exact ⟨own ▸ (h.fresh o eq).1,fun e => (h.fresh o eq).2 (q.ending o e)⟩
@@ -9038,7 +9100,7 @@ private theorem Good.trans (a : Good s u) (b : Good u t) : Good s t :=
   ⟨b.sound,fun id h => b.owed id (a.owed id h)⟩
 
 private theorem unshare_good (h : Sound s) : Good s s.unshare := by
-  refine ⟨⟨⟨h.counted.jobs,h.counted.tickets,h.counted.deferred,h.counted.tables,h.counted.shared,h.counted.recent⟩,h.unique,h.fresh,h.known,h.ending,?_,?_,?_⟩,?_⟩
+  refine ⟨⟨⟨h.counted.jobs,h.counted.tickets,h.counted.deferred,h.counted.tables,h.counted.shared,h.counted.recent⟩,h.unique,h.fresh,h.known,h.ending,?_,?_,?_,h.places⟩,?_⟩
   · simpa only [State.unshare,List.map_map,Function.comp_def] using h.owners
   · intro x mem
     obtain ⟨y,hy,rfl⟩ := List.mem_map.mp mem
@@ -9056,7 +9118,7 @@ private theorem setShare_good (h : Sound s) {o w} {x : Shm.Share lim} {gone : Li
     (kept : ∀ y, (o,y) ∈ s.shares → y.refused = false → ∀ k ∈ y.handles,
       k.id ∈ gone ∨ (x.refused = false ∧ k ∈ x.handles)) :
     Good s (State.setShare {s with released := s.released ++ gone} o x) := by
-  refine ⟨⟨⟨h.counted.jobs,h.counted.tickets,h.counted.deferred,h.counted.tables,h.counted.shared,h.counted.recent⟩,h.unique,h.fresh,h.known,h.ending,?_,?_,?_⟩,?_⟩
+  refine ⟨⟨⟨h.counted.jobs,h.counted.tickets,h.counted.deferred,h.counted.tables,h.counted.shared,h.counted.recent⟩,h.unique,h.fresh,h.known,h.ending,?_,?_,?_,h.places⟩,?_⟩
   · simp only [State.setShare,List.map_cons,List.nodup_cons]
     refine ⟨?_,h.owners.sublist (List.filter_sublist.map _)⟩
     rintro hit
@@ -9159,8 +9221,8 @@ private theorem plan_ok {x y : Shm.Share lim} {target ops us} (ok : x.plan targe
   rename_i p has
   split at ok
   · contradiction
-  obtain ⟨_,_,eq⟩ := Option.map_eq_some_iff.mp ok
-  cases eq
+  obtain ⟨_,_,eq⟩ := Option.bind_eq_some_iff.mp ok
+  split at eq <;> cases eq
   exact ⟨rfl,rfl,rfl,by simp [has]⟩
 
 private theorem prepare_good (h : Sound s) {o ops frame} (ok : s.prepare o ops = .ok (t,frame)) :
@@ -9228,7 +9290,7 @@ private theorem revoke_same (h : Sound s) {w} (mem : w ∈ s.slots) (gone : List
     (add : t = {s with
       jobs := t.jobs,shares := s.shares.filter (·.1 != w.owner),released := s.released ++ gone
       ticker := t.ticker,selections := t.selections,drops := t.drops,client := t.client})
-    (few : t.jobs.length ≤ lim.eventQueue)
+    (few : t.jobs.length ≤ lim.eventQueue ∧ ∀ j ∈ t.jobs, j.op.payload ≤ lim.displayReply)
     (ends : ∀ o, Ending t o → Ending s o ∨ o = w.owner) :
     Good s (t.replace {w with closing := true}) := by
   have slots : (t.replace {w with closing := true}).slots =
@@ -9249,7 +9311,8 @@ private theorem revoke_same (h : Sound s) {w} (mem : w ∈ s.slots) (gone : List
   have latest : (t.replace {w with closing := true}).latest = s.latest := by rw [add]; rfl
   have recent : (t.replace {w with closing := true}).recent = s.recent := by rw [add]; rfl
   have there : w.owner ∈ s.slots.map (·.owner) := List.mem_map_of_mem mem
-  refine ⟨⟨⟨few,?_,?_,?_,?_,?_⟩,own ▸ h.unique,?_,?_,?_,?_,?_,?_⟩,?_⟩
+  have places := h.places
+  refine ⟨⟨⟨few,?_,?_,?_,?_,?_⟩,own ▸ h.unique,?_,?_,?_,?_,?_,?_,by rw [opening,slots,List.length_map]; exact places⟩,?_⟩
   · rw [add]; exact h.counted.tickets
   · rw [add]; exact h.counted.deferred
   · rw [add]; exact h.counted.tables
@@ -9322,8 +9385,9 @@ private theorem release_good (h : Sound s) {w} (mem : w ∈ s.slots) (ok : s.rel
   · intro y hy no k hk
     rw [lookup_share h.owners hy]
     simpa [no] using ⟨k,hk,rfl⟩
-  · rw [eq]
-    simpa using fits
+  · refine (Counted.add (s := {s with
+      client := _,selections := _,drops := _,shares := _,released := _,ticker := _}) ?_ added).jobs
+    exact ⟨h.counted.jobs,h.counted.tickets,h.counted.deferred,h.counted.tables,h.counted.shared,h.counted.recent⟩
   · intro o e
     rcases ending_add added o e with e | e
     · exact .inl e
@@ -9407,7 +9471,8 @@ private theorem openWindow_good (h : Sound s) {o title options}
     obtain ⟨rfl,_⟩ := add_ok added
     have few := (Limits.check_eq_ok_iff ..).mp ‹lim.check .eventQueue (_ + 1) = .ok _›
     refine ⟨⟨⟨count.jobs,count.tickets,count.deferred,count.tables,count.shared,?_⟩,h.unique,?_,?_,
-      fun v e => h.ending v (ends v e),h.owners,h.live,h.sane⟩,fun _ => id⟩
+      fun v e => h.ending v (ends v e),h.owners,h.live,h.sane,by
+        simp only [Option.map_some,Option.toList_some,List.length_cons,List.length_nil]; omega⟩,fun _ => id⟩
     · by_cases eq : (s.latest == o.birth) = true
       all_goals
         simp only [eq,ite_true,ite_false,Bool.false_eq_true] at few ⊢
@@ -9495,7 +9560,10 @@ private theorem popped {j tail} (jobs : s.jobs = j :: tail) (c) :
       split
       · exact e
       · exact List.mem_cons_of_mem _ e) id,
-    fun h => ⟨by have := h.jobs; rw [jobs] at this; exact Nat.le_of_succ_le this,h.tickets,h.deferred,
+    fun h => ⟨by
+        have := h.jobs
+        rw [jobs] at this
+        exact ⟨Nat.le_of_succ_le this.1,fun j mem => this.2 j (List.mem_cons_of_mem _ mem)⟩,h.tickets,h.deferred,
       h.tables,h.shared,h.recent⟩⟩
 
 private theorem advance_good (h : Sound s) {j tail w} (jobs : s.jobs = j :: tail)
@@ -9550,7 +9618,7 @@ private theorem advance_good (h : Sound s) {j tail w} (jobs : s.jobs = j :: tail
     cases ok
     have k := g.sound
     have new := k.fresh a.owner (by rw [show State.opening {s with jobs := tail,client := w.state} = _ from opening]; rfl)
-    refine g.trans ⟨⟨⟨k.counted.jobs,k.counted.tickets,k.counted.deferred,k.counted.tables,?_,k.counted.recent⟩,?_,?_,?_,?_,k.owners,?_,k.sane⟩,
+    refine g.trans ⟨⟨⟨k.counted.jobs,k.counted.tickets,k.counted.deferred,k.counted.tables,?_,k.counted.recent⟩,?_,?_,?_,?_,k.owners,?_,k.sane,?_⟩,
       fun _ => id⟩
     · intro v hv
       rcases List.mem_append.mp hv with hv | hv
@@ -9580,6 +9648,9 @@ private theorem advance_good (h : Sound s) {j tail w} (jobs : s.jobs = j :: tail
     · intro x hx
       obtain ⟨v,hv,r⟩ := k.live x hx
       exact ⟨v,List.mem_append_left _ hv,r⟩
+    · have := k.places
+      rw [show State.opening {s with jobs := tail,client := w.state} = _ from opening] at this
+      simpa using this
 
 private theorem poll_good (h : Sound s) {w} (ok : s.poll = .ok (some w)) : Good s w.state := by
   simp only [State.poll,bind,Except.bind,pure,Except.pure] at ok
@@ -9953,7 +10024,8 @@ private theorem response_good (h : Sound s) {d} (small : ∀ x, d.response = .re
         k.unique.sublist (List.filter_sublist.map _),
         fun v e => ⟨fun hit => (k.fresh v e).1 (sub v hit),(k.fresh v e).2⟩,
         fun v c => k.known v (c.imp (sub v) id),
-        fun v e w hw => k.ending v e w (List.mem_filter.mp hw).1,k.owners,?_,k.sane⟩
+        fun v e w hw => k.ending v e w (List.mem_filter.mp hw).1,k.owners,?_,k.sane,
+        Nat.le_trans (Nat.add_le_add_right (List.length_filter_le ..) _) k.places⟩
       intro x hx
       obtain ⟨w,hw,a,b⟩ := h.live x hx
       refine ⟨w,List.mem_filter.mpr ⟨hw,?_⟩,a,b⟩
@@ -9994,8 +10066,9 @@ private theorem batch_good (h : Sound s) {r msg events next}
   split at ok
   · rename_i closed
     cases ok
-    refine ⟨⟨⟨Nat.zero_le _,Nat.zero_le _,Nat.zero_le _,.cleared h.counted.tables.keymap,.nil,h.counted.recent⟩,List.nodup_nil,?_,?_,?_,
-        List.nodup_nil,?_,?_⟩,
+    refine ⟨⟨⟨⟨Nat.zero_le _,fun _ no => nomatch no⟩,Nat.zero_le _,Nat.zero_le _,
+        .cleared h.counted.tables.keymap,.nil,h.counted.recent⟩,List.nodup_nil,?_,?_,?_,
+        List.nodup_nil,?_,?_,Nat.zero_le _⟩,
       fun live => by exact absurd (closed.symm.trans live) (by simp)⟩
     · intro o e; cases e
     · intro o c
@@ -10093,7 +10166,7 @@ private theorem step_good (step : PacketStep s t) (h : Sound s) : Sound t ∧
   | localCall call => exact good (local_good h call)
   | release =>
     refine ⟨⟨⟨h.counted.jobs,h.counted.tickets,h.counted.deferred,h.counted.tables,h.counted.shared,h.counted.recent⟩,h.unique,h.fresh,h.known,h.ending,
-      h.owners,h.live,h.sane⟩,fun _ => .inl rfl⟩
+      h.owners,h.live,h.sane,h.places⟩,fun _ => .inl rfl⟩
   | batch read =>
     have g := batch_good h read
     exact ⟨g.1,fun live => .inr (g.2 live)⟩
@@ -10128,9 +10201,9 @@ private theorem start_sound {cfg client} (ok : start cfg client = .ok s) : Sound
     intro j hj
     obtain ⟨i,_,rfl⟩ := List.mem_mapIdx.mp hj
     split <;> (split <;> rfl))
-  refine Sound.quiet (s := {client,config := cfg}) ⟨⟨Nat.zero_le _,Nat.zero_le _,Nat.zero_le _,
+  refine Sound.quiet (s := {client,config := cfg}) ⟨⟨⟨Nat.zero_le _,fun _ no => nomatch no⟩,Nat.zero_le _,Nat.zero_le _,
       .cleared fun _ e => (Option.some_ne_none _ e.symm).elim,.nil,Nat.zero_le _⟩,List.nodup_nil,?_,?_,?_,
-    List.nodup_nil,?_,?_⟩ q
+    List.nodup_nil,?_,?_,Nat.zero_le _⟩ q
   · intro o e; cases e
   · intro o c
     rcases c with c | (c | c) | c <;> cases c
@@ -10182,7 +10255,79 @@ limit, each on its own. -/
 theorem PacketReachable.queues {s : State lim} (path : PacketReachable s) :
     s.pending ≤ lim.eventQueue ∧ s.awaited ≤ lim.eventQueue ∧ s.postponed ≤ lim.eventQueue :=
   let h := (Keeping.sound path).counted
-  ⟨h.jobs,h.tickets,h.deferred⟩
+  ⟨h.jobs.1,h.tickets,h.deferred⟩
+
+/-- What is left unread is shorter than before. -/
+theorem State.receivePaced_shrinks {s t : State lim} {r next msg events answer}
+    (ok : s.receivePaced r = .ok (.ready t msg events next,answer)) : next.remaining < r.remaining := by
+  rcases (s.receivePaced_ok _ _ _ ok).1 with read | ⟨_,_,_,_,_,_,read,_,_,_,same⟩
+  · obtain ⟨_,keyed⟩ := batch_keyed read
+    exact Client.State.receiveKeyed_shrinks keyed
+  · cases same
+    obtain ⟨_,keyed⟩ := batch_keyed read
+    exact Client.State.receiveKeyed_shrinks keyed
+
+/-- The same without a clock of the display. -/
+theorem State.receiveBatches_shrinks {s t : State lim} {r next msg events}
+    (ok : s.receiveBatches r = .ok (.ready t msg events next)) : next.remaining < r.remaining :=
+  (batch_keyed ok).elim fun _ keyed => Client.State.receiveKeyed_shrinks keyed
+
+/-- And for the reply to the setup. -/
+theorem connect_shrinks {cfg : Startup.Config} {r next : Reader} {s : State lim}
+    (ok : connect lim cfg r = .ok (.ready s next)) : next.remaining ≤ r.remaining := by
+  simp only [connect,Client.connect,bind,Except.bind,pure,Except.pure] at ok
+  repeat' split at ok
+  all_goals first
+    | contradiction
+    | (cases ok; done)
+    | skip
+  all_goals
+    cases ok
+    rename_i made _ _
+    revert made
+    split
+    · exact fun made => nomatch made
+    rename_i read
+    split
+    case h_2 | h_3 => exact fun made => nomatch made
+    split
+    · exact fun made => nomatch made
+    intro made
+    cases made
+    rw [(Setup.read_step read).1.remaining.2]
+    exact Nat.sub_le ..
+
+/-- Bytes that the requests carry which are not sent yet. -/
+def State.pendingBytes (s : State lim) : Nat := (s.jobs.map (·.op.payload)).sum
+
+/-- Bytes of the pixels that the requests for shared memory still stand for, in all windows. -/
+def State.sharedPixels (s : State lim) : Nat :=
+  (s.shares.map fun x => (x.2.pending.map (·.bytes.size)).sum).sum
+
+private theorem sum_le {α : Type} (f : α → Nat) {n : Nat} : ∀ l : List α, (∀ x ∈ l, f x ≤ n) → (l.map f).sum ≤ l.length*n
+  | [],_ => Nat.zero_le _
+  | x :: l,h => by
+    have here := h x (.head _)
+    have rest := sum_le f l fun y mem => h y (.tail _ mem)
+    simp only [List.map_cons,List.sum_cons,List.length_cons,Nat.succ_mul]
+    omega
+
+/-- The requests that wait carry at most `displayReply` bytes each. The windows, those that wait for the server's
+last answer included, are at most twice `children`. Each has pixels of at most one frame in its uploads. -/
+theorem PacketReachable.carried {s : State lim} (path : PacketReachable s) :
+    s.pendingBytes ≤ lim.eventQueue*lim.displayReply ∧ s.slots.length ≤ 2*lim.children ∧
+      s.shares.length ≤ s.slots.length ∧ s.sharedPixels ≤ 2*lim.children*(4*(lim.side*lim.side)) := by
+  have h := Keeping.sound path
+  have slots : s.slots.length ≤ 2*lim.children := Nat.le_trans (Nat.le_add_right ..) h.places
+  have shares : s.shares.length ≤ s.slots.length := by
+    have sub : s.shares.map Prod.fst ⊆ s.slots.map (·.owner) := by
+      intro o mem
+      obtain ⟨x,hx,rfl⟩ := List.mem_map.mp mem
+      obtain ⟨w,hw,own,_⟩ := h.live x hx
+      exact List.mem_map.mpr ⟨w,hw,own⟩
+    simpa using h.owners.length_le_of_subset sub
+  exact ⟨Nat.le_trans (sum_le _ _ h.counted.jobs.2) (Nat.mul_le_mul_right _ h.counted.jobs.1),slots,shares,
+    Nat.le_trans (sum_le _ _ fun x _ => x.2.few) (Nat.mul_le_mul_right _ (Nat.le_trans shares slots))⟩
 
 /-- How many keys of the newest generation of windows are remembered. -/
 def State.remembered (s : State lim) : Nat := s.recent.length

@@ -904,6 +904,49 @@ theorem State.receive_ok (s : State lim) (r : Reader) (p : Progress lim)
     simp [e,terminal]
 
 
+private theorem decoded_shrinks {s : State lim} {r next : Reader} {t : State lim} {m : Message}
+    (read : Read s r (.ready t m next)) : next.remaining < r.remaining := by
+  have packet {p : Packet} {u : Reader} (ok : Packet.read lim r = .ok (p,u)) : u.remaining < r.remaining :=
+    (Packet.inspect_ok (Packet.read_ok ok)).2.2.2.2.2.2.2
+  rcases read with ⟨d,ok,_⟩ | ⟨e,ok,_⟩
+  · unfold Sequence.State.read at ok
+    dsimp only at ok
+    repeat' split at ok
+    all_goals try contradiction
+    · cases ok
+      have reply := ‹Reply.read lim _ r = .ok _›
+      unfold Reply.read at reply
+      repeat' split at reply
+      all_goals first | contradiction | skip
+      dsimp only at reply
+      split at reply <;> cases reply
+      exact packet (by assumption)
+    · cases ok
+      have reply := ‹ServerError.read lim r = .ok _›
+      unfold ServerError.read at reply
+      repeat' split at reply
+      all_goals first | contradiction | (cases reply; exact packet (by assumption))
+  · unfold ServerEvent.read at ok
+    repeat' split at ok
+    all_goals first | contradiction | skip
+    dsimp only at ok
+    split at ok <;> cases ok
+    exact packet (by assumption)
+
+/-- Each packet that this connection takes leaves fewer bytes unread. -/
+theorem State.receiveKeyed_shrinks {s t : State lim} {r next : Reader} {msg : Message}
+    (ok : s.receiveKeyed r = .ok (.ready t msg next)) : next.remaining < r.remaining := by
+  obtain ⟨_,_,ok,_⟩ := State.receiveKeyed_ok _ _ _ _ _ ok
+  obtain ⟨_,_,ok,_⟩ := State.receivePeers_ok _ _ _ _ _ ok
+  obtain ⟨_,ok,_⟩ := State.receiveShared_ok _ _ _ _ _ ok
+  simp only [receiveSettings,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i progress first
+  have k := (State.receive_ok _ _ _ first).2
+  repeat' split at ok
+  all_goals cases ok
+  all_goals exact decoded_shrinks k
+
 /-- Accept only the pending conversion of this exact owner generation.
 The session must supply its confirmed board or none for a refusal, e.g.
 when a timestamp falls outside the ownership interval. -/
