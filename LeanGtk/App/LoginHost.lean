@@ -351,6 +351,14 @@ private theorem Quiet.speaks {cfg : Host.Config Msg lim} (quiet : Quiet lim cfg)
     rw [quiet.keyReply] at answer
     exact (Route.Config.Gives.default (lim := lim) (α := Unit) Msg.Plain).keyReply t key r m own answer said
 
+/-- Quiet settings bring no edit of the password. -/
+theorem Quiet.gives_plain {cfg : Host.Config Msg lim} (quiet : Quiet lim cfg) : cfg.routing.Gives Msg.Plain where
+  subscriptions := by rw [quiet.subscriptions]; simp
+  commands := quiet.speaks.commands
+  handler := quiet.speaks.handler
+  onGesture := quiet.speaks.onGesture
+  keyReply := quiet.speaks.keyReply
+
 /-- What the lemmas about one route ask of the settings holds for quiet settings. -/
 theorem Quiet.plain {cfg : Host.Config Msg lim} (quiet : Quiet lim cfg) :
     (Host.routing cfg []).Plain Msg.Plain where
