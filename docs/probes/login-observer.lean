@@ -123,6 +123,8 @@ def readers (f : Field) (constants : List (Name × ConstantInfo)) (ok : Name →
     if (f.reads value).run' {} |>.run then found := privateToUserName n :: found
   return found
 
+-- The work grows with the number of definitions in the library.
+set_option maxHeartbeats 1000000 in
 run_meta do
   for ((type,name),expected) in allowed do
     let found ← readers (← field type name) (← getEnv).constants.map₁.toList code
