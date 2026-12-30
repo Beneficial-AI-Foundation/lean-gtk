@@ -322,6 +322,26 @@ def Sub.total {μ : Type} (subs : List (Sub μ)) : Nat
 
 What a list of subscriptions counts for `Limits.nodes`.
 
+### `CommandSet.Gives`
+
+```lean
+structure CommandSet.Gives {μ : Type} (Q : μ → Prop) (set : CommandSet μ) : Prop
+```
+
+Every message of these commands satisfies `Q`, with the token of the user's action or without it.
+
+- `shortcuts : ∀ (b : Shortcut.Binding μ), b ∈ set.shortcuts.bindings → Q b.message` — A proof.
+- `keys : ∀ (f : UserActivation → μ) (token : UserActivation), some f ∈ set.activated.keys → Q (f token)` — A proof.
+- `rows : ∀ (ref : CommandRef) (f : UserActivation → μ) (token : UserActivation), (ref, some f) ∈ set.activated.rows → Q (f token)` — A proof.
+
+### `Sub.Gives`
+
+```lean
+def Sub.Gives {μ : Type} (Q : μ → Prop) : Sub μ → Prop
+```
+
+Every message of this subscription satisfies `Q`.
+
 ## LeanGtk.App.Scene
 
 Defined in [LeanGtk/App/Scene.lean](../../LeanGtk/App/Scene.lean).
