@@ -500,10 +500,15 @@ def apart(listener, conn, proc, p):
 def nobody(conn, proc, p, what):
     """There is a polkit, and it must not hear anything. The run before ended in order, so this one begins with keys."""
     c_ = Window(conn, proc)
-    before = names(p)
+    deadline = time.monotonic() + 6
+    while names(p) != p.alone:  # The connection of the run before may still be open.
+        assert time.monotonic() < deadline, (what, "the run before keeps its connection", names(p), p.alone)
+        time.sleep(0.01)
     c_.start(wl.NUMBERS)
-    time.sleep(0.5)
-    assert names(p) == before, (what, "the system bus was opened")
+    until = time.monotonic() + 0.5
+    while time.monotonic() < until:
+        assert names(p) == p.alone, (what, "the system bus was opened", names(p), p.alone)
+        time.sleep(0.01)
     c_.key(47)
     line = c_.line()
     assert line == "unavailable", (what, line)

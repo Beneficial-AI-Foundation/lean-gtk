@@ -126,6 +126,12 @@ def event (lim : Limits) (s : Hold) (now : Instant) (e : RawEvent) : Hold × Boo
   | .pointer _ => (if pressed e && s.questions.isEmpty then {s with since := none} else s,true)
   | _ => (if e.resets then {s with focused := false,down := ∅} else s,true)
 
+/-- The rule after this event, if there is one and it is kept away. -/
+def withheld (lim : Limits) (s : Hold) (now : Instant) (e : Option RawEvent) : Option Hold :=
+  match e with
+  | none => none
+  | some e => let next := s.event lim now e; if next.2 then none else some next.1
+
 /-- What the program sees of an event that passes. While keys are kept away it says nothing about the modifiers. -/
 def shown (s : Hold) (e : RawEvent) : RawEvent :=
   if s.holding then
@@ -820,6 +826,55 @@ theorem rest_later {lim : Limits} {s : Hold} {now d : Instant} (h : (s.rest lim 
   · rename_i early
     rw [h] at early
     simpa using early
+
+/-- It was a key or a text, and the program does not get it. -/
+theorem withheld_event {lim : Limits} {s t : Hold} {now : Instant} {e : Option RawEvent}
+    (h : s.withheld lim now e = some t) :
+    ∃ x, e = some x ∧ typed x = true ∧ s.event lim now x = (t,false) := by
+  cases e with
+  | none => cases h
+  | some x =>
+    simp only [withheld] at h
+    split at h
+    · cases h
+    · rename_i stop
+      have stop : (s.event lim now x).2 = false := by simpa using stop
+      refine ⟨x,rfl,?_,Prod.ext (Option.some.inj h) stop⟩
+      cases x with
+      | key _ | text _ => rfl
+      | window w =>
+        cases w with
+        | focus on => cases on <;> cases stop
+        | _ => cases stop
+      | _ => cases stop
+
+/-- It leaves the questions and the focus, and keys are kept away after it if they were before. -/
+theorem withheld_same {lim : Limits} {s t : Hold} {now : Instant} {e : Option RawEvent}
+    (h : s.withheld lim now e = some t) :
+    t.questions = s.questions ∧ t.holding = s.holding ∧ t.focused = s.focused ∧ t.since = (s.touch now).since := by
+  obtain ⟨x,_,key,eq⟩ := withheld_event h
+  have eq := (congrArg Prod.fst eq).symm
+  dsimp only at eq
+  cases x with
+  | key k =>
+    simp only [event] at eq
+    split at eq <;> subst eq <;> exact ⟨rfl,touch_holding ..,rfl,rfl⟩
+  | text x => subst eq; exact ⟨rfl,touch_holding ..,rfl,rfl⟩
+  | _ => cases key
+
+/-- The quiet time is not over earlier than before. -/
+theorem withheld_later {lim : Limits} {s t : Hold} {now d : Instant} {e : Option RawEvent}
+    (h : s.withheld lim now e = some t) (due_ : t.due lim = some d) : ∃ c, s.due lim = some c ∧ c ≤ d := by
+  obtain ⟨questions,_,focus,since⟩ := withheld_same h
+  unfold due at due_ ⊢
+  rw [questions,focus,since] at due_
+  split at due_
+  · rename_i open_
+    rw [ite_eq_left open_]
+    simp only [touch,Option.map_map,Option.map_eq_some_iff,Function.comp] at due_ ⊢
+    obtain ⟨a,has,rfl⟩ := due_
+    exact ⟨_,⟨a,has,rfl⟩,Nat.add_le_add_right (Nat.le_max_right ..) _⟩
+  · cases due_
 
 end Hold
 end LeanGtk.Authentication

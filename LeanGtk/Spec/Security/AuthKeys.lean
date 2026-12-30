@@ -111,6 +111,8 @@ The Wayland backend keeps this rule, in every run from its start and for every n
 * In that time no event that the runtime reports as handled has a modifier, of whatever kind it is. This is said for
   the whole time in which a question is open, and after it for every turn at whose start no press of the pointer waits.
   For the turn with the press see `auth_modifiers_kept`.
+* In that time a key that is held gives the program no turn when it repeats (`repeated`), not even one with the time. So a letter
+  that is held looks like Shift, which does not repeat. It is said for keys that are still kept away after the look at that time.
 * Keys pass again only after a press of the pointer that came from the display server, or after `repeated` at a time
   that is late enough, and never while a question is open.
 
@@ -133,6 +135,7 @@ def wayland_keys_kept : Prop :=
           ∃ k, e.raw = .key k ∧ k.down = false ∧ s.keys.down.contains k.physical = true) ∧
         (s.keys.holding = true → (s.keys.questions ≠ [] ∨ ∀ e, s.Heard e → pressed e.raw = false) →
           ∀ host ∈ out.outputs, ∀ e ∈ host.events, Bare e.raw) ∧
+        (∀ now, op = .repeated now → (s.keys.rest lim (s.time now)).holding = true → out.outputs = #[]) ∧
         (s.keys.holding = true → t.keys.holding = false → s.keys.questions = [] ∧
           ((∃ e q b, s.Heard e ∧ e.synthetic = false ∧ e.raw = .pointer q ∧ q.action = .down b) ∨
             ∃ now since, op = .repeated now ∧ s.keys.focused = true ∧ s.keys.since = some since ∧

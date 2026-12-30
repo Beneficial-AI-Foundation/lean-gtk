@@ -76,6 +76,9 @@ theorem present_free (cfg : Config μ lim) (subs : List (Sub μ)) {s : State μ 
 theorem close_free (cfg : Config μ lim) {s : State μ lim} (h : s.Free) : (close cfg s).Free :=
   transactions_free (s := {armed {s with commands := _} [] with route := _}) (armed_free (s := {s with commands := _}) h []) _
 
+theorem withdraw_free (cfg : Config μ lim) {s : State μ lim} (h : s.Free) (first : List μ) : (withdraw cfg s first).Free :=
+  transactions_free (s := {s with commands := _,route := _}) h _
+
 private def sampled (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim) (drive : Scheduler.Drive) :
     State μ lim × List μ :=
   match s.frameAnchor,drive.pace s.paced cfg.interval with
@@ -242,7 +245,7 @@ private theorem publishWindow_new (mode : Mode μ) (s : State Unit μ lim) (w : 
       cases ok
       exact ⟨_,_,rfl⟩
     · intro yes
-      conv at yes => lhs; whnf
+      rw [fallback_published] at yes
       cases yes
   · simp only [publish]
     split
@@ -252,17 +255,26 @@ private theorem publishWindow_new (mode : Mode μ) (s : State Unit μ lim) (w : 
     split
     · split
       · intro yes
-        conv at yes => lhs; whnf
+        rw [fallback_published] at yes
         cases yes
       · exact fun _ => ⟨_,_,rfl⟩
     · exact nofun
 
-/-- What a publication without one is: nothing, the end of the window, the old view with an error, or a new focus. -/
+/-- What a publication without one is: nothing, the end of the window, the old view with an error, its
+withdrawal, or a new focus. -/
 theorem publishWindow_plain (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ) (subs : List (Sub μ))
     (no : (publishWindow mode s w subs).published = false) :
     (publishWindow mode s w subs) = {state := s} ∨ (publishWindow mode s w subs) = shutdown s ∨
-    (∃ e, (publishWindow mode s w subs) = failedFrame s e) ∨ (publishWindow mode s w subs) =
+    (∃ e, (publishWindow mode s w subs) = failedFrame s e) ∨
+    (∃ e, (publishWindow mode s w subs) = withdrawFrame s e) ∨ (publishWindow mode s w subs) =
         {state := (applyFocus s).1,errors := (applyFocus s).2} := by
+  have fell (p : Program Unit μ Empty Unit) (e : Error) : fallback mode p s e = {state := s} ∨ fallback mode p s e = shutdown s ∨
+      (∃ e', fallback mode p s e = failedFrame s e') ∨ (∃ e', fallback mode p s e = withdrawFrame s e') ∨
+      fallback mode p s e = {state := (applyFocus s).1,errors := (applyFocus s).2} := by
+    unfold fallback
+    split
+    · exact .inr (.inr (.inr (.inl ⟨e,rfl⟩)))
+    · exact .inr (.inr (.inl ⟨e,rfl⟩))
   revert no
   unfold publishWindow
   dsimp only
@@ -277,7 +289,7 @@ theorem publishWindow_plain (mode : Mode μ) (s : State Unit μ lim) (w : Window
       cases ok
       conv at no => lhs; whnf
       cases no
-    · exact fun _ => .inr (.inr (.inl ⟨_,rfl⟩))
+    · exact fun _ => fell _ _
   · simp only [publish]
     split
     · exact fun _ => .inl rfl
@@ -285,11 +297,12 @@ theorem publishWindow_plain (mode : Mode μ) (s : State Unit μ lim) (w : Window
     · exact fun _ => .inr (.inl rfl)
     split
     · split
-      · exact fun _ => .inr (.inr (.inl ⟨_,rfl⟩))
+      · exact fun _ => fell _ _
       · intro no
         conv at no => lhs; whnf
         cases no
-    · exact fun _ => .inr (.inr (.inr rfl))
+    · exact fun _ => .inr (.inr (.inr (.inr rfl)))
+
 /-- **A window that ends leaves no message that belongs to a view.** -/
 theorem shutdown_free {s : State Unit μ lim} (h : s.host.Free) :
     ∀ x ∈ (shutdown s).state.host.queue.items.toList ++ (shutdown s).retry, x.owner = none := Host.close_free s.cfg.host h
@@ -321,21 +334,23 @@ theorem publishWindow_free (mode : Mode μ) {s : State Unit μ lim} (h : s.host.
     · exact moved.retry x mem
     · exact shown.retry x mem
   | false =>
-    rcases publishWindow_plain mode s w subs drawn with eq | eq | ⟨e,eq⟩ | eq <;> rw [eq]
+    rcases publishWindow_plain mode s w subs drawn with eq | eq | ⟨e,eq⟩ | ⟨e,eq⟩ | eq <;> rw [eq]
     · intro x mem; exact h x (by simpa using mem)
     · exact shutdown_free h
     · exact Host.enqueue_free (s := s.host) h s.restoredNews
+    · exact Host.withdraw_free s.cfg.host h s.restoredNews
     · dsimp only; rw [applyFocus_queue]; intro x mem; exact h x (by simpa using mem)
 
 /-- **A window without a new view keeps only what it had.** The declaration that it did not draw adds nothing. -/
 theorem publishWindow_undrawn [Unicode.LineEndsAlone] (mode : Mode μ) {s : State Unit μ lim} (gives : ∀ h, P h → h.Gives Q)
     (h : s.Every P Q) (w : WindowSpec μ) (subs : List (Sub μ)) (no : (publishWindow mode s w subs).published = false) :
     (publishWindow mode s w subs).Says P Q := by
-  rcases publishWindow_plain mode s w subs no with eq | eq | ⟨e,eq⟩ | eq <;> rw [eq]
+  rcases publishWindow_plain mode s w subs no with eq | eq | ⟨e,eq⟩ | ⟨e,eq⟩ | eq <;> rw [eq]
   · exact ⟨h,by simp⟩
   · exact shutdown_says gives h
   · have kept := keepView_says h
     exact ⟨⟨⟨kept.1.1.1,kept.1.1.2⟩,h.2⟩,kept.2⟩
+  · exact withdrawFrame_says gives h e
   · refine ⟨?_,by simp⟩
     dsimp only
     unfold applyFocus
@@ -373,9 +388,10 @@ theorem publishWindow_timed {Q : μ → Prop} (mode : Mode μ) {s : State Unit �
                                      cfg := _}) ?_
     exact Host.present_timed s.cfg.host (Host.rescale_timed _ _ (by exact h) _) _ _
   | false =>
-    rcases publishWindow_plain mode s w [] drawn with eq | eq | ⟨e,eq⟩ | eq <;> rw [eq]
+    rcases publishWindow_plain mode s w [] drawn with eq | eq | ⟨e,eq⟩ | ⟨e,eq⟩ | eq <;> rw [eq]
     · exact h
     · exact fun t no => by cases no
+    · exact h
     · exact h
     · exact focus_timed h
 

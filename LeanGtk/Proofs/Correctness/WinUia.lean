@@ -21,10 +21,17 @@ private theorem cleared (lim : Limits) (s n : Uia.State lim) (h : s.clear = .ok 
 
 /-- A new picture has a new tree. -/
 theorem win_uia_fresh : Spec.win_uia_fresh := by
+  refine ⟨?_, fun σ μ lim s n rt broken wanted blank h => ?_⟩
+  rotate_left
+  · simp only [Uia.State.follow, wanted, blank, Bool.not_true, Bool.false_eq_true, Bool.not_false,
+      Bool.and_self, Option.isNone_none, Bool.or_true, ↓reduceIte, bind, Except.bind, pure, Except.pure] at h
+    split at h
+    · contradiction
+    · rename_i clear; cases h; exact cleared lim s n clear
   intro σ μ lim s n rt broken wanted closed closing front h
   have shown : rt.front.isNone = false := by cases f : rt.front <;> simp_all
   simp only [Uia.State.follow, wanted, closed, closing, shown, Bool.not_true, Bool.false_eq_true,
-    ↓reduceIte, Bool.or_self, Bool.and_false, bind, Except.bind, pure, Except.pure] at h
+    ↓reduceIte, Bool.or_self, Bool.and_false, Bool.false_and, bind, Except.bind, pure, Except.pure] at h
   split at h
   next snapshot tree made => cases h; exact .inl ⟨rfl, rfl, tree, made, rfl⟩
   next e made =>

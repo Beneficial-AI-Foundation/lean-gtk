@@ -64,6 +64,16 @@ theorem presentation_steps : Spec.presentation_steps :=
     fun s w subs => Runtime.publishWindow_kept mode s w subs,
     fun profile m o => Windows.History.stage_steady profile mode p m o⟩
 
+/-- By `Runtime.publish_withdrawn` and `Runtime.publish_left`, and the same for a slot. -/
+theorem presentation_withdrawn : Spec.presentation_withdrawn := by
+  refine ⟨fun p mode incoming w => ⟨?_,Runtime.publish_left mode p incoming w⟩,
+    fun mode s w subs => ⟨?_,Runtime.publishWindow_left mode s w subs⟩,fun p mode s => s.outlived_iff mode p,
+    fun r i => Retained.mem_secrets i r⟩
+  · rw [Runtime.publish_withdrawn]
+    simp only [Bool.and_eq_true,Bool.not_eq_true',Bool.or_eq_false_iff,List.isEmpty_iff,Array.isEmpty_iff,and_assoc]
+  · rw [Runtime.publishWindow_withdrawn]
+    simp only [Bool.and_eq_true,Bool.not_eq_true',Bool.or_eq_false_iff,Array.isEmpty_iff,and_assoc]
+
 /-- Both faster steps share the publisher with the ordinary one. -/
 theorem presentation_incremental : Spec.presentation_incremental :=
   fun p mode delivery s cs _ prior =>
@@ -121,7 +131,7 @@ theorem first_view_presented : Spec.first_view_presented := by
     (Runtime.History.seed cfg p.init.1) .pump p.init.2 (a := .blank) ⟨rfl,rfl⟩
   have last := Replay.snoc (next := Outcome.next) (start := Screen.blank) .nil did
   cases did with
-  | ended no _ | kept no _ => exact Bool.noConfusion (published.symm.trans no)
+  | ended no _ | withdrawn no _ _ | kept no _ _ => exact Bool.noConfusion (published.symm.trans no)
   | drawn _ _ =>
     refine ⟨_,last,holds.1,?_⟩
     intro accept at' n eligible front

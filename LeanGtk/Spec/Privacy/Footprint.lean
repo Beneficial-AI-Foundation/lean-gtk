@@ -16,14 +16,14 @@ open LeanGtk.Runtime
 accepted receipts, cancellations, continuations, diagnostics and scheduling.
 The refused commands are named by diagnostics that are in the error list too. The shape of the mouse
 pointer is one of thirteen names that the system draws.
-The load of the new commands is two numbers for the host itself.
+The load of the new commands is two numbers for the host itself. Whether the view was withdrawn is one bit.
 Use the constructor explicitly so adding a channel requires review. -/
 def NativeFootprint {μ ε : Type} (o : HostOutput μ ε) : Prop :=
   o = HostOutput.mk .empty o.present
     (o.records.filterMap fun r => Commands.effect? r.request).toArray
     (o.records.filterMap fun r => Commands.task? r.request).toArray
     o.cancelTasks o.records o.retryCommands o.retry o.events o.processed o.errors
-    o.blockedSlots o.published o.frame o.wakeAt o.exit o.refused o.pointer o.added ∧
+    o.blockedSlots o.published o.withdrawn o.frame o.wakeAt o.exit o.refused o.pointer o.added ∧
   o.refused.Sublist o.errors
 
 /-- PRIMARY SPEC

@@ -580,6 +580,85 @@ private def modifiers (fonts : LayoutFonts lim) : Check Unit := do
   let kept ← lift (shifted fonts true)
   need s!"while keys are kept away: {repr kept}" (kept == story 'a' {})
 
+/-- A program that says each key and each frame. -/
+private def framed : Program Nat String String Nat where
+  init := (0,[])
+  update what n := (n,[.app what])
+  scene _ := Window "Test" (Text "x")
+  subscriptions _ := [
+    .rawKeys fun k => s!"{if k.down then "down" else "up"} {k.physical}{if k.repeat then " again" else ""}",
+    .frames fun f => s!"frame {f.time}"]
+
+/-- Two letters, 30 and 48, and Shift, 42. -/
+private def letters : ByteArray :=
+  "xkb_keymap{xkb_keycodes{<A>=38;<S>=50;<B>=56;};xkb_symbols{key <A>{[a,A]};key <S>{[Shift_L]};key <B>{[b,B]};};};\x00".toUTF8
+
+/-- One call and all that follows from it: what the program says in each turn, and when it wants the clock. -/
+private def turns (input : LeanGtk.Result (B × LeanGtk.Backend.Output String String)) :
+    LeanGtk.Result (B × List (List String) × Option Instant) := do
+  let mut said := []
+  let mut (s,out) ← (input : LeanGtk.Result (B × LeanGtk.Backend.Output String String))
+  for _ in [:200] do
+    said := said ++ out.outputs.toList.map fun o =>
+      o.records.filterMap fun r => match r.request with | .app _ e => some e | _ => none
+    if !out.more then return (s,said,out.wakeAt)
+    (s,out) ← Backend.step s .pump
+  throw (.protocol "test" "never idle")
+
+/-- The window has the keyboard, and these keys go down and up. With `asks` the press of 30 is a question to the
+authentication service. -/
+private def typing (fonts : LayoutFonts lim) (asks : Bool) (keys : List (Nat × Nat)) :
+    LeanGtk.Result (B × List (List String) × Option Instant) := do
+  let (s,_) ← Backend.start framed {fonts,width := 32,height := 32} (asks := fun e => asks && e == "down 30")
+  let (s,_) ← turns (Backend.step s (.clock 1000000000))
+  let (s,_) ← turns (Backend.step s (.display opening))
+  let (s,_) ← turns (Backend.step s (.display devices))
+  let (s,_) ← turns (Backend.step s (.display (header letters.size)))
+  let (s,_) ← turns (Backend.keymap s letters)
+  turns (Backend.step s (.display ((keys.map fun (code,on) => wire false 12 3 [7,1000,code,on]).foldl (· ++ ·)
+    (wire false 12 1 [5,8,0]))))
+
+/-- A key goes down after the key 30 and stays down. Then the same calls come: twice at the time of a repeat, and the clock
+a second later. The turns of the program in each. -/
+private def heldKey (fonts : LayoutFonts lim) (asks : Bool) (code : Nat) : LeanGtk.Result (List (List (List String))) := do
+  let (s,_) ← typing fonts asks [(30,1),(30,0),(code,1)]
+  let (s,one,_) ← turns (Backend.repeated s 1660000000)
+  let (s,two,_) ← turns (Backend.repeated s 1700000000)
+  let (_,three,_) ← turns (Backend.step s (.clock 2700000000))
+  return [one,two,three]
+
+/-- While keys are kept away, a letter that is held gives the program no more turns than Shift or a key that the keymap does not
+have. Without the question it does. -/
+private def silent (fonts : LayoutFonts lim) : Check Unit := do
+  let still := [[],[],[["frame 0"]]]
+  let kept ← lift ([48,42,99].mapM (heldKey fonts true))
+  need s!"kept away: {repr kept}" (kept == [still,still,still])
+  let free ← lift ([48,42,99].mapM (heldKey fonts false))
+  need s!"without a question: {repr free}" (free.drop 1 == [still,still] &&
+    (free.headD []).all (·.length > 0) && (free.headD []).flatten.flatten.contains "down 48 again")
+
+/-- The key that asks stays down. The program had got it, but its repeats are kept away too, and the frames keep their
+time. After the answer a press of the pointer lets keys pass, and the next repeat comes. After each one the next is
+later. -/
+private def resumed (fonts : LayoutFonts lim) : Check Unit := do
+  let (s,said,wake) ← lift (typing fonts true [(30,1)])
+  need s!"the question: {repr said}" (said.flatten == ["down 30"] && s.keys.holding && wake.isSome)
+  let mut s := s
+  for at_ in [1660000000,1700000000] do
+    need "a repeat is due" (s.repeatAt.any (· ≤ at_))
+    let (t,said,next) ← lift (turns (Backend.repeated s at_))
+    need s!"kept away: {repr said}" (said == [] && t.keys.holding)
+    need "the frames keep their time" (next == wake)
+    need "the next is later" (t.repeatAt.any (at_ < ·))
+    s := t
+  let some id := s.keys.questions[0]? | throw "no question"
+  let (t,_) ← lift (turns (Backend.step s (.acknowledge id)))
+  let (t,_) ← lift (turns (Backend.step t (.display (wire false 11 0 [6,8,512,768] ++ wire false 11 5 [] ++
+    wire false 11 3 [9,1004,0x110,1] ++ wire false 11 5 []))))
+  need "keys pass" !t.keys.holding
+  let (t,said,_) ← lift (turns (Backend.repeated t 1740000000))
+  need s!"it goes on: {repr said}" (said.flatten.contains "down 30 again" && t.repeatAt.any (1740000000 < ·))
+
 private def exactly {α : Type} (what : String) (want : Error) : LeanGtk.Result α → Check Unit
   | .ok _ => throw s!"{what}: accepted"
   | .error e => need s!"{what}: {e}" (e == want)
@@ -773,6 +852,8 @@ def suite : Suite where
         ("a send without a source ends the backend",backend (LayoutFonts.single face)),
         ("the events of the seat cut at every byte",Raw.pieces (LayoutFonts.single face)),
         ("no modifier from a password prompt",Raw.modifiers (LayoutFonts.single face)),
+        ("no turn from the repeat of a key for a password prompt",Raw.silent (LayoutFonts.single face)),
+        ("a repeat goes on after a password prompt",Raw.resumed (LayoutFonts.single face)),
         ("the bytes of a keymap in the backend",Raw.descriptor (LayoutFonts.single face)),
         ("a keymap in the loop",Raw.loop (LayoutFonts.single face) start)] do
       let why := match result with | .ok () => "" | .error e => s!" ({e})"

@@ -15,7 +15,7 @@ theorem native_publication : Spec.native_publication := by
     holds.1.1,holds.1.2,fun v shown => ⟨run.scaled ?_,replay.last.1.last shown⟩⟩
   have last := replay.last.1
   cases look : watch.screen with
-  | blank | ended _ => rw [look] at shown; cases shown
+  | blank | withdrawn _ | ended _ => rw [look] at shown; cases shown
   | shown w => rw [look] at shown last; cases shown; exact last
 
 /-- `hit_geometry` and `hit_topmost` on the replayed tree. -/
@@ -307,7 +307,7 @@ theorem native_first_view : Spec.native_first_view := by
     (a := .blank) ⟨rfl,rfl⟩
   have last := Replay.snoc (next := Outcome.next) (start := Screen.blank) .nil did
   cases did with
-  | ended no _ | kept no _ => exact Bool.noConfusion (published.symm.trans no)
+  | ended no _ | withdrawn no _ _ | kept no _ _ => exact Bool.noConfusion (published.symm.trans no)
   | drawn _ _ => exact ⟨_,last,holds.1⟩
 
 /-- By `History.native`, and `Recorded.clocked` for a reading. -/

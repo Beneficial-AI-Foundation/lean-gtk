@@ -310,6 +310,7 @@ import LeanGtk.Spec.Security.AuthAdapter
 import LeanGtk.Proofs.Security.AuthAdapter
 import LeanGtk.Backend.Authentication.Hold
 import LeanGtk.Backend.Wayland.HoldHistory
+import LeanGtk.Backend.Wayland.AuthSession
 import LeanGtk.Spec.Security.AuthKeys
 import LeanGtk.Proofs.Security.AuthKeys
 import LeanGtk.Backend.X11.Ended
@@ -318,6 +319,9 @@ import LeanGtk.Proofs.Stability.X11Waiting
 import LeanGtk.Spec.Stability.Total
 import LeanGtk.Proofs.Stability.Total
 import LeanGtk.Tree.Cover
+import LeanGtk.Tree.Secrets
+import LeanGtk.Spec.Privacy.AuthObservation
+import LeanGtk.Proofs.Privacy.AuthObservation
 import LeanGtk.App.LoginFrame
 import LeanGtk.App.LoginChange
 import LeanGtk.Spec.Privacy.LoginFrame
@@ -1077,6 +1081,7 @@ import LeanGtk.App.Samples
 import LeanGtk.App.Deliveries
 import LeanGtk.App.EditorRenewed
 import LeanGtk.App.LoginDrawable
+import LeanGtk.App.LoginLogout
 import LeanGtk.App.LoginHost.Publish
 import LeanGtk.App.LoginPublish
 import LeanGtk.App.LoginRun

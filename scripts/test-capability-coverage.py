@@ -131,7 +131,7 @@ REVIEWED = (
     ("App/CapabilityPolicy", "command Policy.check",
      "c816eacc2ca81e67776bb42ffd008e8a540e8eaee7e335fa6ea7988587643e0e"),
     ("App/Capabilities", "privileged request receipt slot host windows",
-     "90a96d554cf56db8352faa875569defcd99b50f8cd4803100c183b5a3604b2dc"),
+     "6d8ecb31e7f83300f4bddccd4496a2f8f63b5b9ddd47dcc5e1d842f36ecde0dc"),
     ("App/Route", "cutTarget? refusedCut",
      "4a17d855e51eb55e62027546fd69d2e362cd9f706060782423f77475ca208c6b"),
     ("App/Windows", "issue checkedAsk checkedFlush release pasteDenied "

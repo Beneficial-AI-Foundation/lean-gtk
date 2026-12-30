@@ -358,6 +358,7 @@ theorem State.Alike.drawn (same : s.Alike r t) : s.Ready (veiled lim) t := by
     cfg := same.part (·.cfg), animation := same.part (·.animation), transitions := same.part (·.transitions)
     front := same.part (·.front), tree, title := same.part (·.title), scrollFix := same.part (·.scrollFix)
     queue := same.host.idle, closed := same.part (·.closed), closing := same.part (·.closing), dirty := same.part (·.dirty)
+    renewal := same.part (·.renewal)
     route := ⟨⟨route.ids,route.frame,route.births⟩,root,route.part (·.scrollTo),route.part (·.barDrag)⟩ }
 
 /-- **`failedFrame`**: the new view cannot be drawn. -/
@@ -378,6 +379,23 @@ theorem failedFrame_related (refl : ∀ m, r m m) (same : s.Alike r t) (e : Erro
     dsimp only
     conv => lhs; rw [rest]
   · rfl
+
+/-- **`withdrawFrame`**: the new view cannot be drawn, and the old one is taken away. -/
+theorem withdrawFrame_related (refl : ∀ m, r m m) (same : s.Alike r t) (quiet : s.cfg.host.Discreet []) (e : Error) :
+    (withdrawFrame s e).Related r (withdrawFrame t e) := by
+  have cfg : s.cfg = t.cfg := same.part (·.cfg)
+  have news : s.restoredNews = t.restoredNews := same.part (·.restoredNews)
+  have out := Host.withdraw_alike refl quiet same.host t.restoredNews
+  unfold withdrawFrame
+  dsimp only
+  rw [news,← cfg]
+  refine ⟨⟨out.state,rfl,?_⟩,out.retry,?_⟩
+  · have back := (rollbackScale_alike same).rest
+    dsimp only
+    conv => lhs; rw [back]
+    rw [same.part (·.front),same.part (·.animation)]
+  · dsimp only
+    rw [out.errors,out.cancelTasks]
 
 /-- The next view has the texts that the program has now: it is new, or the one on the screen is up to date. After a refused
 declaration the machine draws the old declaration again, and then neither holds. -/
@@ -573,6 +591,7 @@ theorem publishWindow_related [Unicode.LineEndsAlone] {s t : State Unit μ lim} 
       ⟨part each' fun _ h => h.1,fun t mem => (t.nature_of_mem each' mem).2.1⟩ (fun now => part each fun _ h => h.2.2 now)
       (fun now => part each' fun _ h => h.2.2 now) step
   | failed e => exact ⟨failedFrame_related refl same e,step⟩
+  | withdrawn e => exact ⟨withdrawFrame_related refl same silent e,rfl⟩
   | waits => exact ⟨⟨same,.nil,rfl⟩,step⟩
   | ends => exact ⟨shutdown_alike refl same silent ready ready'.every,rfl⟩
   | focus clean =>
@@ -624,26 +643,32 @@ theorem publishWindow_hushed [Unicode.LineEndsAlone] {s : State Unit μ lim} (w 
         (s.beforeScale.map fun old => old.scale.factor / s.cfg.context.scale.factor)
       exact (Route.present_hushed hush moved.every _ own).2 _ (List.mem_map_of_mem told)
   | false =>
-    rcases publishWindow_plain .ordinary s w [] drawn with eq | eq | ⟨e,eq⟩ | eq <;> rw [eq]
+    have none_ : s.restoredNews = [] := by
+      unfold State.restoredNews; rw [deaf]; repeat' split
+      all_goals first | rfl | (unfold sizeNews; repeat' split)
+      all_goals rfl
+    have said : ∀ y ∈ (Route.close (Host.routing s.cfg.host []) s.host.route).emissions, Q y.1 := fun y told =>
+      (Route.close_hushed hush ready.every).2 _ (List.mem_map_of_mem told)
+    rcases publishWindow_plain .ordinary s w [] drawn with eq | eq | ⟨e,eq⟩ | ⟨e,eq⟩ | eq <;> rw [eq]
     · intro x mem; rw [empty] at mem; cases mem
     · intro x mem
-      have said : ∀ y ∈ (Route.close (Host.routing s.cfg.host []) s.host.route).emissions, Q y.1 := fun y told =>
-        (Route.close_hushed hush ready.every).2 _ (List.mem_map_of_mem told)
       change x ∈ (Host.close s.cfg.host s.host).state.queue.items.toList ++ (Host.close s.cfg.host s.host).retry at mem
       rw [Host.close_order,empty] at mem
       obtain ⟨y,told,rfl⟩ := List.mem_map.mp mem
       exact said y told
     · intro x mem
-      have none_ : s.restoredNews = [] := by
-        unfold State.restoredNews; rw [deaf]; repeat' split
-        all_goals first | rfl | (unfold sizeNews; repeat' split)
-        all_goals rfl
       dsimp only [failedFrame,State.keepView] at mem
       rw [none_] at mem
       have := Host.offer_order s.host []
       change _ ∈ (Host.offer s.host []).state.queue.items.toList ++ (Host.offer s.host []).retry at mem
       rw [this,empty] at mem
       cases mem
+    · intro x mem
+      change x ∈ (Host.withdraw s.cfg.host s.host s.restoredNews).state.queue.items.toList ++
+        (Host.withdraw s.cfg.host s.host s.restoredNews).retry at mem
+      rw [Host.withdraw_order,empty,none_] at mem
+      obtain ⟨y,told,rfl⟩ := List.mem_map.mp mem
+      exact said y told
     · intro x mem
       dsimp only at mem
       rw [applyFocus_queue,empty] at mem

@@ -434,6 +434,8 @@ It also goes over from one run of the driver to the next.
 * **It begins** in the turn in which the request leaves the program, before the driver sends it.
 * **What it drops:** presses, repeats, text and unfinished text of an input method. Nothing of it comes later. A release passes only if the program got the
   press. So no key hangs, and the program does not see the release of the last key of a password. The pointer passes, and so does a text that the program pastes.
+* **A key that is held** gives the program no turn while its repeats are dropped, so its frames do not show that a letter is held and not Shift. The loop still wakes for
+  each repeat until the release, because each one starts the 2 seconds anew. If the program had got the press, the repeats go on when keys pass again.
 * **What it changes:** an event that passes has no modifiers. Shift that is held for a capital letter of the password would otherwise be in every motion of the
   pointer and every step of the wheel. A release that passes has the character of its press, because the layout gives another one with Shift. The press of the pointer
   that ends this time has no modifiers either: the keys that are down then can still be those of the password. So Control with that click is a plain click.

@@ -88,6 +88,17 @@ theorem close_alike (refl : ∀ m, r m m) (unread : cfg.Unread) (tells : cfg.Tel
     root := rfl, ids := session.ids, callbacks := fun _ => rfl, frame := session.frame, births := session.births
     editor := .none, grab := rfl, pinch := rfl, hover := rfl, contest := rfl, shapeless := rfl, rest := rfl }
 
+/-- **`Route.withdraw`.** The view is taken away. -/
+theorem withdraw_alike (refl : ∀ m, r m m) (unread : cfg.Unread) (tells : cfg.Tells) (same : s.Alike t) :
+    (withdraw cfg s).Alike r (withdraw cfg t) := by
+  have out := close_alike refl unread tells same
+  refine {out with state := ?_}
+  unfold withdraw
+  dsimp only
+  rw [same.part (·.stream),same.part (·.tickets)]
+  exact {out.state with rest := congrArg (fun w : State μ lim α =>
+    {w with stream := t.stream,tickets := t.tickets,behind := true}) out.state.rest}
+
 private theorem State.Alike.moved {a b u v : State μ lim α} (same : a.Alike b) (old : u.Alike v) {p q : Option Point}
     (place : p = q) {x y : Validator.State} (events : x = y) {c d : Activation.State} (clock : c = d) :
     ({a with
