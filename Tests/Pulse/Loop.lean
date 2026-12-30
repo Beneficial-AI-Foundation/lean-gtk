@@ -189,6 +189,7 @@ private def World.fire (w : World) (e : Event) : World :=
     if plan.wait = some 0 then some "a deadline that is due at once"
     else if plan.write ∧ r.state.unsentSize = 0 then some "waits to write nothing"
     else if maxUnsent lim < r.state.unsentSize then some "too much waits to be written"
+    else if 2 * r.state.unsentSize < r.state.offer.1.size then some "too much is kept that was written"
     else if count ≠ (match e with | .request _ => 1 | _ => 0) then some "number of answers"
     else w.server.fault
   r.ops.foldl World.op { w with loop := r.state, wrong := w.wrong <|> broken }

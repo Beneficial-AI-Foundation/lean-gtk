@@ -17,7 +17,8 @@ theorem windows_kept_bounded : Spec.windows_kept_bounded := by
   exact ⟨Nat.le_trans (List.length_filterMap_le _ _) tidy.listed.roster,tidy.listed.windows,tidy.stored,tidy.slot,
     tidy.room.1,tidy.pastes,tidy.present⟩
 
-private theorem win_session {σ μ ε ρ τ : Type} {lim : Limits} {s : Win.Loop.State σ μ ε ρ τ lim}
+/-- A loop with a backend has a session with it. -/
+theorem win_session {σ μ ε ρ τ : Type} {lim : Limits} {s : Win.Loop.State σ μ ε ρ τ lim}
     {b : Win.Backend.State σ μ ε ρ lim} (h : s.backend? = some b) : ∃ out, s.session? = some (b,out) := by
   unfold Win.Loop.State.backend? at h
   unfold Win.Loop.State.session?
@@ -25,7 +26,8 @@ private theorem win_session {σ μ ε ρ τ : Type} {lim : Limits} {s : Win.Loop
   rename_i eq
   exact ⟨_,by rw [eq]⟩
 
-private theorem mac_session {σ μ ε ρ τ : Type} {lim : Limits} {s : Mac.Loop.State σ μ ε ρ τ lim}
+/-- A loop with a program has a session with it. -/
+theorem mac_session {σ μ ε ρ τ : Type} {lim : Limits} {s : Mac.Loop.State σ μ ε ρ τ lim}
     {b : Mac.Backend.State σ μ ε ρ lim} (h : s.program = some b) : ∃ out, s.session? = some (b,out) := by
   unfold Mac.Loop.State.program at h
   unfold Mac.Loop.State.session?

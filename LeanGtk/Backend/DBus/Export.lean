@@ -115,10 +115,9 @@ def Table.Small (lim : Limits) (t : Table) : Prop :=
   t = empty ∨ ∃ methods, build lim methods = .ok t ∧ methods.length ≤ lim.nodes ∧
     (methods.map Method.bytes).sum ≤ lim.displayReply
 
-/-- S-6. Every table that `build` makes. -/
-theorem build_small {lim : Limits} {methods : List Method} {t : Table} (ok : build lim methods = .ok t) :
-    t.Small lim := by
-  refine .inr ⟨methods,ok,?_⟩
+/-- S-6. `build` accepts at most `nodes` methods, with declarations of at most `displayReply` bytes together. -/
+theorem build_bounds {lim : Limits} {methods : List Method} {t : Table} (ok : build lim methods = .ok t) :
+    methods.length ≤ lim.nodes ∧ (methods.map Method.bytes).sum ≤ lim.displayReply := by
   simp only [build,bind,Except.bind,pure,Except.pure] at ok
   split at ok <;> try contradiction
   rename_i few
@@ -136,5 +135,9 @@ theorem build_small {lim : Limits} {methods : List Method} {t : Table} (ok : bui
         Method.bytes,h.1]
       omega) loop
   exact h.1 ▸ h.2
+
+/-- S-6. Every table that `build` makes. -/
+theorem build_small {lim : Limits} {methods : List Method} {t : Table} (ok : build lim methods = .ok t) :
+    t.Small lim := .inr ⟨methods,ok,build_bounds ok⟩
 
 end LeanGtk.DBus.Export
