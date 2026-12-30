@@ -35,7 +35,7 @@ beside it and links to what it rests on. [security.json](security.json) says the
 |---|---|---|
 | [Does restricted Hello request the clipboard?](#helloclipboard) | The restricted X11 backend issues no clipboard read, paste or ownership request for Hello. | Incoming selection events and protocol replies remain possible. Native code and the display server are outside the pure proof. |
 | [Can Copy or Cut put this password on the clipboard?](#passwordcopy-cut) | The built-in password field issues no clipboard write for Copy or Cut. | An application that knows the text can request a separate write. Paste can request a read. |
-| [Can this encoder request recording?](#pulserecording) | **Not reviewed yet: unknown.** Proposed sentence: “The PulseAudio request encoder excludes the command that creates a recording stream.” | Other APIs, processes and the sound server are outside the encoder proof. |
+| [Can this encoder request recording?](#pulserecording) | The PulseAudio request encoder excludes the command that creates a recording stream. | Other APIs, processes and the sound server are outside the encoder proof. |
 | [Can this executable access my camera?](#hellocamera) | **Not reviewed yet: unknown.** Proposed sentence: “Camera access is unknown for this unrestricted build.” | The command list cannot establish device isolation. Receiving a supplied picture is a separate operation. |
 | [Can this program open my camera?](#sealed-hellocamera) | **Not reviewed yet: unknown.** Proposed sentence: “No, not by itself, for an installation that profile-evidence.py verify accepts. Otherwise unknown.” | Programs on the same X11 screen are not isolated from it. Receiving a supplied picture is a separate operation. The kernel, launcher, loader, C library, Lean runtime, root and other processes of the user are trusted. The evidence file has no signature. |
 
@@ -89,11 +89,11 @@ The built-in password field issues no clipboard write for Copy or Cut.
 
 **Can this encoder request recording?**
 
-**Not reviewed yet: unknown.** Proposed sentence: “The PulseAudio request encoder excludes the command that creates a recording stream.”
+The PulseAudio request encoder excludes the command that creates a recording stream.
 
 **Exceptions.** Other APIs, processes and the sound server are outside the encoder proof.
 
-* **Status:** unknown. Nobody has reviewed this sentence.
+* **Status:** supported. The sentence was reviewed by a person (maintainer) on 2026-12-30, at commit 6fd53be80d0c9f6b608fccaeac9e5e1c909e2f69.
 * **About:** `lean-gtk`, `pulse-request-encoder`. Creation of a recording stream in a successfully encoded request.
 * **System:** Any system that lean-gtk supports, since this is about one part of the program code. Everywhere else: unknown.
 * **May still differ:** Packet payloads and encoding limits may vary.

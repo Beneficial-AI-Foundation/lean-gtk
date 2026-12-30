@@ -363,7 +363,7 @@
    "status": "supported"
   },
   "pulse.recording": {
-   "answer": "unknown",
+   "answer": "The PulseAudio request encoder excludes the command that creates a recording stream.",
    "capabilities": [],
    "dependencies": [],
    "evidence": {
@@ -438,9 +438,7 @@
     "scripts/specgraph.lean"
    ],
    "limits": [],
-   "missing": [
-    "review: nobody has reviewed the sentence"
-   ],
+   "missing": [],
    "permitted_differences": [
     "Packet payloads and encoding limits may vary."
    ],
@@ -451,7 +449,7 @@
      "verdict": "PROVED"
     }
    ],
-   "proposed_sentence": "The PulseAudio request encoder excludes the command that creates a recording stream.",
+   "proposed_sentence": null,
    "question": "Can this encoder request recording?",
    "refused": [],
    "scope": {
@@ -461,9 +459,9 @@
     "platform": "lean",
     "profile": "pulse-request-encoder"
    },
-   "sentence_review": "Nobody has reviewed this sentence.",
+   "sentence_review": "The sentence was reviewed by a person (maintainer) on 2026-12-30, at commit 6fd53be80d0c9f6b608fccaeac9e5e1c909e2f69.",
    "stated_at": "b873802b10c98bd73e134c5ae4fc432a546743e4",
-   "status": "unknown"
+   "status": "supported"
   },
   "sealed-hello.camera": {
    "answer": "unknown",

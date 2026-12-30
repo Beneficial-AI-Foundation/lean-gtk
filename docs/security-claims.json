@@ -546,7 +546,56 @@
       "files": ["scripts/check-hygiene.sh", "scripts/check-specs.sh", "scripts/envscan.lean", "scripts/hygiene.py", "scripts/make_specs_csv.py", "scripts/specgraph.lean"],
       "question": "Can this encoder request recording?",
       "answer": "The PulseAudio request encoder excludes the command that creates a recording stream.",
-      "text_review": "pending",
+      "text_review": {
+        "by": "maintainer",
+        "date": "2026-12-30",
+        "fingerprint": {
+          "claim": "4e0955e905e419ac1898a7aa6f9a34d10ddb7cbe726b7e9ae0110ffdbd49affc",
+          "definitions": {
+            "LeanGtk.Audio.Format": "a09e0dbd38e56abd",
+            "LeanGtk.Backend.Pulse.Wire.Frame": "52f578fdb3698e0b",
+            "LeanGtk.Backend.Pulse.Wire.Request": "5dfec82479455639",
+            "LeanGtk.Backend.Pulse.Wire.Value": "934123d8d1279148",
+            "LeanGtk.Core.Bytes.Reader": "5be82f84cbb14d1a",
+            "LeanGtk.Core.Bytes.Writer": "f02dfc3d3f451a68",
+            "LeanGtk.Core.Error": "324b817831c62142",
+            "LeanGtk.Core.Fold": "4100152ab9f42a0a",
+            "LeanGtk.Core.Limits": "a1932879666e41aa",
+            "LeanGtk.Spec.Privacy.AudioFootprint": "655574de2776283b"
+          },
+          "files": {
+            "scripts/check-hygiene.sh": "74b132406611385a",
+            "scripts/check-specs.sh": "09370d63a3c995d5",
+            "scripts/envscan.lean": "5edfca648907ebcf",
+            "scripts/hygiene.py": "d97042adfcd5414b",
+            "scripts/make_specs_csv.py": "e49235433ee93e4f",
+            "scripts/specgraph.lean": "9c81c3182a935307"
+          },
+          "policy": null,
+          "tests": {
+            "Tests/Kit/Gen.lean": "314adfedc6e45a98",
+            "Tests/Kit/Prop.lean": "4b58e32bc2b24146",
+            "Tests/Kit/Suite.lean": "e23444bba7361ea2",
+            "Tests/Pulse/Request.lean": "3358256294ac5980"
+          },
+          "theorems": {
+            "LeanGtk.Proofs.pulse_closed_commands": {
+              "axioms": [
+                "Classical.choice",
+                "Quot.sound",
+                "propext"
+              ],
+              "docstring": "4e42a1bdb715ec7ae198318d077233de6e7e68dd899568658f4b7a4eab927347",
+              "label": "PRIMARY",
+              "statement": "be2395634d7780515b3d353715f0329bbc0db3f71cfb0f5ff76f24a1e3f9c61b"
+            }
+          },
+          "toolchain": "leanprover/lean4:v4.36.0",
+          "total": "b0a90096523fbafbba371d7254a06907c20194307a6f5c4c945a28840f2bfa40"
+        },
+        "kind": "person",
+        "revision": "6fd53be80d0c9f6b608fccaeac9e5e1c909e2f69"
+      },
       "evidence": {
         "lean": {"status": "required", "theorems": ["LeanGtk.Proofs.pulse_closed_commands"]},
         "static": {"status": "required", "checks": ["check-hygiene", "check-specs"]},
