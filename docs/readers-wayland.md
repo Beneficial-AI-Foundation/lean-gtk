@@ -2,7 +2,7 @@
 
 This is the specification and caller audit for [8b](../review/PLAN.md#8-protocol-readers)
 at 41e614a, covering B-1, B-6 and B-7 where applicable. It is a reading of the code. The
-statements called *proposed* below are neither elaborated nor proved.
+statements called *proposed* below were neither elaborated nor proved then. They are proved now.
 
 The format comes from `wayland.xml` of libwayland 1.23.1 (`wl_seat`, `wl_pointer`, `wl_keyboard`,
 all at version 9 there), the [wire format](https://wayland.freedesktop.org/docs/book/Protocol.html#wire-format)
@@ -140,7 +140,12 @@ Tests: suites `wayland.xkb`, `wayland.seat`, `wayland.keyrepeat`, `wayland.sessi
 and `wayland.loop`; `fuzz wayland` with a second keymap reader and a model of the seat; the C tests
 `WaylandTransport.c`, `WaylandLean.c` and `ShimPaths.c`; `scripts/test-wayland-driver.sh`.
 
-**Open.** No theorem says anything about an accepted keymap. None relates a delivered pointer, key or
+**Done since then**, in `Spec/Stability/WaylandInputReaders.lean`: an accepted keymap (`wayland_keymap_accepted`,
+`wayland_keymap_checked`), its bytes in every phase (`wayland_keymap_framed`), delivered events and their frames
+(`seat_event_checked`, `seat_event_delivered`), capabilities and `repeat_info` (`seat_state_checked`), and the work
+bounds ([Work](#work)). So nothing of the following paragraph is open any more. It is the state at 41e614a.
+
+**Open at 41e614a.** No theorem says anything about an accepted keymap. None relates a delivered pointer, key or
 focus event to the arguments of its frame, except for the pointer enter and the repeat. None states
 what capabilities do to the devices. There are no work bounds. `Running.keymap` assumes a running
 program, but the first keymap usually comes before the first configure; `Waiting.keymap` covers that
@@ -148,6 +153,9 @@ phase without naming the payload. `repeat_info` itself is linked to the timer on
 the theorems about the seat say which key may repeat, not that rate and delay are those of the last event.
 
 ## Proposed statements
+
+All of them are proved now, under these names or those of the section before. The text is the proposal, and
+`Spec/Stability/WaylandInputReaders.lean` has the statements as they are.
 
 They belong in `Stability/WaylandInputReaders`. Existing names: `Seat.State.receive`, `Seat.Lookup`,
 `Seat.Output`, `Seat.Delivery`, `Client.State.presentable`, `Registry.State.resolve`,

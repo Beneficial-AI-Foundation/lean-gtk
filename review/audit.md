@@ -20,6 +20,7 @@ apart from stale documents.
    bound: a view that is too deep is refused before it is laid out.
    *Repair:* one more statement over `KeptWindows` and `NativeWindow`, as `kept_screen_bounded` has it. Until then
    correct the exit table, the descriptions, row S-4 of `docs/property-map.md` and row 7c of `docs/resource-bounds.md`.
+   **Repaired** in 3d2efa8c (`kept_tree_depth`, `kept_hit_work`, `headless_windows_kept`, `tree_hit_work`).
 
 2. **Nothing notices if the restricted Hello is no longer restricted.** I changed `apps/RestrictedHello.lean` to start
    the program with the ordinary `App.run`. The build, the coverage script, the check of the claims' form, the
@@ -27,6 +28,11 @@ apart from stale documents.
    the test sees the same with and without a restriction. The claim `hello.clipboard` is about this program. The file is
    correct today. *Repair:* put the launch line under the digests of `scripts/test-capability-coverage.py`, or state in Lean
    that `main` is the restricted launch.
+   **Repaired** in 10.fix.guards, in both ways. `main_restricted` and `main_x11` are theorems in `apps/RestrictedHello.lean`
+   itself, so the program does not compile if `main` starts Hello in another way. `main_sealed` does the same for
+   `apps/SealedHello.lean`. The launch lines and `App.runRestricted` and `App.runSealed` have a digest with controls in
+   `scripts/test-capability-coverage.py`. The change that I had planted now stops the build and the script. The sign-in
+   program has no executable yet, so it has no launch line.
 
 3. **Two rules of the sandbox can be removed and every behaviour test passes.** Landlock is the second wall behind the
    filter for system calls. I removed its rules for abstract sockets and signals (`scopes`), and then those for TCP
@@ -35,11 +41,15 @@ apart from stale documents.
    digest in `docs/restricted-policy.json` asks for a review; no test says what is wrong. `docs/restricted-linux.md` says "Landlock refuses abstract
    sockets again" and that it refuses signals again, and does not say that this is untested in the finished program.
    *Repair:* two more mutations with a launcher whose first filter permits these calls, or a sentence in the document.
+   **Repaired** in 10.fix.guards. The mutations `no-scopes` and `no-tcp-rules` of `scripts/test-restricted.sh` start behind
+   a first filter that permits everything. With the unchanged rules Landlock alone refuses an abstract socket, a signal, and
+   `bind` and `connect` of TCP there, and each mutation is found by exactly these checks. The launcher of the product is unchanged.
 
 4. **The sandbox is never tested by CI, and the documents for users do not say so.** The Linux machine of CI is x86-64, where
    the sandbox scripts skip. All evidence comes from one aarch64 machine. The ledger says this clearly.
    `docs/restricted-linux.md` says only that one machine was tested. A change that breaks the sandbox is green
    in CI. *Repair:* one sentence there and in `docs/safety.md`, or a CI job on arm64 Linux.
+   **Repaired** in 10.fix.guards: `docs/restricted-linux.md` (limits of a pinned installation) and `docs/safety.md` say it.
 
 ## Small findings
 
@@ -48,42 +58,86 @@ Documents that are stale. Most say **less** than what is proved:
 5. `docs/property-map.md`, "Missing" of B-1, B-6 and B-7, asks for statements that exist (`seat_event_checked`,
    `ibus_text_bounded`, `mac_ax_request_checked`, `mac_pasteboard_bounded`). The ledger says the same of B-7 in the exit of section 2.
    *Repair:* write what is still missing.
+   **Repaired** in 10.fix.docs.
 6. `docs/native-calls.md`, line 168: "Its attacks (9c.test) and its record (9c.pin) are open". Both are done. *Repair:* delete.
+   **Repaired** in 10.fix.docs.
 7. `docs/readers-x11.md`, line 84: "The other writers and receiver still need preservation proofs". They have them
    (`randr_monitor_reachable`). `docs/readers-wayland.md`, line 143: "No theorem says anything about an accepted
    keymap". `wayland_keymap_accepted` does. The lists "Extend", "Open" and "proposed" there and in
    `docs/readers-mac.md` mix done and open work. *Repair:* mark each entry.
+   **Repaired** in 10.fix.docs: all of the entries are done, and each list says so.
 8. The list of trusted code in `docs/safety.md` lacks `c/lgtk_launch.c` (217 lines), `c/lgtk_seal.c` (59) and
    `c/lgtk_seal.h` (101). `docs/shims.md` has them. This one says **more** than the evidence: the trusted code looks
    smaller than it is. *Repair:* add three rows.
+   **Repaired** in 10.fix.docs.
 9. Line counts in `docs/safety.md` and `docs/shims.md` are old: `lgtk_appkit.m` 1058, now 1061; `lgtk_appkit.h` 179,
    now 199; `lgtk_appkit_lean.c` 232, now 233; `lgtk_pointer.inc` 183, now 186; `lgtk_win.c` 1294, now 1320;
    `lgtk_win.h` 97, now 101. Line 1126 of safety.md gives the drivers 631 lines without sound, its own table 1764.
    *Repair:* let a script write or check the numbers.
+   **Repaired** in 10.fix.docs. `scripts/check-property-map.py` compares each number with the file and wants a row for each C
+   file and driver module. The sums in the text are removed.
 10. `docs/property-map.md`, S-5: "golden images on two platforms" in the list, three in the table. *Repair:* three.
+    **Repaired** in 10.fix.docs.
 11. `docs/resource-bounds.md`, line 150, still calls limits "proposed" and "missing". I did not check each of them.
     *Repair:* say which exist. `review/PLAN.md`, line 7: "All ten items are open". *Repair:* point to the ledger.
+    **Repaired** in 10.fix.docs. The limits called missing exist: `window_lists_bounded`, `x11_total_bounded`,
+    `x11_driver_total_bounded`.
 
 Evidence in the ledger:
 
 12. Section 1 cites CI run 52364078202, which "passed the installer step". The step passed, but the run as a whole was
     **cancelled**. Section 1 also cites a check at 931081d with a CI run of the commit before it, 003913c. *Repair:* say both.
+    **Open here:** only the coordinator edits the ledger. The replacement text was sent with 10.fix.docs.
 13. Section 9 says "49 attempts after the seal". The script prints 48, and the policy lists 48. The exit mark of section 9 has no
     date. *Repair:* correct both.
+    **Open here:** only the coordinator edits the ledger. The replacement text was sent with 10.fix.docs.
 14. Section 8: 9 of 201 planted faults were not caught. That other checks imply them is the opinion of the worker
     who planted them. *Repair:* list the nine with the reason for each.
+    **Repaired** in 10.fix.docs. The logs of the worker name the nine. I planted them again, with all suites of the input
+    method and of RandR, and the same nine passed. Seven are implied, by my reading of the code. One is not
+    tested but proved, and one was neither:
+
+    | Fault: this check is left out | Why the tests did not see it | A proof fails |
+    |---|---|---|
+    | The editor is not secret (`Adapter.focused`) | `Service.Target.ofEditor` asks the same in the same function | yes |
+    | The window is not closed or closing (same) | **Not implied for a window that is closing**, and no test has one. The theorem `focused_public` says exactly this | yes |
+    | The view is not hidden; not disabled; both (same, three faults) | `Focus.repair` takes the focus from such a view at each presentation, and both properties are inherited | no |
+    | The ticket of the second half of a key (`InputMethod.drain`) | `sync` runs first and drops that half when the focus changes | yes |
+    | A context path has at most ten bytes behind its stem (`Wire.contextOf`) | The number is at most 2^31-1 and has to be written in the shortest way. The check only bounds the work | yes |
+    | No output is left over in a RandR reply (`RandRReply.records`) | The size has to match the counts, so bytes are left over too, and `Reply.read` refuses them | yes |
+    | What waits is dropped when no window is active (`InputMethod.drain`) | **Not implied.** The answers for a held key come after its window is closed. If they stay, nothing is read until another window has the focus. New test in `ibus.adapter-stream`: "a key that is held is given up after its window is gone" catches it | no |
+
+    **Open here:** only the coordinator edits the ledger. The replacement text was sent with 10.fix.docs.
 15. `test-restricted.sh` failed once in two checks of its part `supplied` ("gives the bytes and no descriptor"). A
     fault was planted at that time (owner of the display), but two more runs with it passed that part, as did
     seven runs of the unchanged code. So the test probably depends on timing; the cause was not found.
     *Repair:* find it, as a test that fails at random is soon ignored.
+    **Repaired** in 10.fix.docs. The fault of the test was found: it read 8 bytes after the injected call and took them for the
+    planted ones. When the display had sent an ordinary event before, it got that event. Moving the pointer first made
+    both checks fail each time, without any descriptor received. The test now reads up to the planted bytes, always
+    makes such an event, and says what it got when it fails. That this was also the cause of the one failure that I
+    saw is likely, but its output was not kept.
 
 Statements:
 
 16. The description of `program_total_bounded` says "everything that is kept". Some parts are excluded, and the Wayland
     part depends on a budget that is given to it. With the default limits the sum is about 7 * 10^22 bytes, so it shows that an end
     exists and protects no real machine. The documents say this openly. *Repair:* the first sentence of the description.
+    **Repaired** in 10.fix.docs.
 17. `multi_pending_input_bounded` covers only the ordinary X11 starts and those with IBus. `x11_total_bounded` covers the
     others. *Repair:* name it in the description.
+    **Repaired** in 10.fix.docs.
+
+18. **Statements about "every run" that leave out the default restricted launch.** Found after the audit, while finding 1 was
+    repaired. `App.runRestricted` gives each clipboard transfer its own grant unless the caller asks for less. Its history is
+    `Windows.Restricted.Scoped.Trail`, and `Windows.History.Run` has only the ordinary budgets and those of a profile that
+    allows the clipboard by class. A script unfolded all 1364 `Prop` definitions of `LeanGtk/Spec` and listed those that
+    reach a relation of runs, a start or a profile, and I read each that speaks of "restricted", "every run", "any run" or
+    "every program". The table is [below](#finding-18-which-launches-a-statement-covers). For the statements in part (c) no
+    theorem says anything about the default restricted launch. I know of no run that breaks one of them.
+    *Repair:* **descriptions repaired** in the commit that adds this finding: they name the starts and the neighbour, or what is
+    not covered. **Open:** the proofs. Rows 3.scoped (activation history, `serialized_paste_input`, window runtime),
+    4b.kept.scoped (`editor_kept`, `single_line_*`) and 4b.scoped (sign-in program).
 
 ## Faults that I planted
 
@@ -304,3 +358,40 @@ Demands that hold for every section (runs from the real start, a witness, a pair
 | 9.16 | Sanitizers and platform jobs, skips recorded | `scripts/sanitize.sh`; CI | met, limit NOT named | No CI job tests the sandbox; the user documents do not say it (finding 4) |
 | 9.17 | Another program or policy is refused | `scripts/profile-evidence.py`; `scripts/test-sealed-hello.sh` | met | Skipping the hash check was planted and caught |
 | 9.18 | Evidence for each system | `docs/restricted-linux.md` | met, limit named | One aarch64 machine. Named |
+
+### Finding 18: which launches a statement covers
+
+The question is whether the default restricted launch on X11, with a grant for each transfer, is covered (a) by the
+statement itself, (b) by another one with a name, or (c) by nothing.
+
+| Statement | Covered | By |
+|---|---|---|
+| `route_last_publication`, `route_last_publication_hosts`, `fresh_hit_presented` | (b) | `scoped_last_publication`, `scoped_presented_x11` |
+| `last_publication_witness` | (b) | `scoped_publication_witness` |
+| `presentation_steps`, last part | (b) | `scoped_input_routes` |
+| `gate_from_presentations`, `gate_from_presentations_hosts` | (b) | `scoped_gate_from_presentations`, `scoped_presented_x11` |
+| `secure_press_reachable`, `secure_release_reachable`, `secure_hold_reachable` | (b) | the statements with `scoped_` before the name |
+| `press_made` | (b) | `press_made_reachable`, second part |
+| `press_made_reachable` | (a) | |
+| `grab_trace` | (b) | `scoped_grab_trace` |
+| `handoff_has_mint`, `clipboard_handoff_prefix` | (b) | `scoped_handoff_has_mint` for the clipboard. The restricted host has no desktop service |
+| `x11_claim_write_history`, `x11_claim_slot_history`, `x11_claim_refusal_history` | (b) | the statements with `scoped_` before the name |
+| `x11_claims_marked`, `read_has_grant`, `launch_handoff_allowed`, `launch_drop_denied` | (a) | |
+| `hello_no_clipboard`, `profile_handoff_allowed`, `restricted_drop_denied` | (b) | `hello_launch_no_clipboard`, `launch_handoff_allowed`, `launch_drop_denied` |
+| `accepted_tree_depth`, `hit_work_reachable`, `screen_text_bounded`, and their `_hosts` | (b) | `kept_tree_depth`, `kept_hit_work`, `kept_screen_bounded` |
+| `field_pastes_bounded` | (b) | `windows_kept_bounded` |
+| `window_roster_bounded`, `multi_pending_input_bounded` | (b) | `windows_kept_bounded` and `x11_total_bounded` |
+| `stored_frames_bounded`, `stored_frames_bounded_hosts` | (b) | `windows_kept_bounded` |
+| `settings_never_change`, `activation_ledger_bounded`, `window_backlog_bounded`, `window_lists_bounded`, `x11_*_bounded`, `display_changes_bounded`, `shared_memory_bounded`, `partial_write_bounded`, `xsettings_published` | (a) | |
+| `randr_monitor_reachable` | (b) | `scoped_randr_monitor_reachable` |
+| `login_route` and its parts, `login_frame_now`, `login_frame_next`, `login_relation_focus`, `login_relation_reflexive`, `login_relation_plain`, `login_answers` | (a) | They are about one call or one moment. The conditions of `login_route` are proved only by `login_route_run` |
+| `window_runtime_order` and the other statements about one turn | in part | `scoped_commands` and `restricted_queue_order` have the order of the commands |
+| `editor_kept`, `single_line_editor`, `single_line_seated`, `single_line_password` | **(c)** | |
+| `login_channels`, `login_origin`, `login_route_run`, `login_step_telling` | **(c)** | |
+| `login_relation_start`, `login_step_changes`, `login_step_window`, `login_step_level` | **(c)** | |
+| `live_ledger_replay`, `serial_unique_across_windows`, `window_mint_scope`, `window_host_ledgers`, `window_history_prefix` | **(c)** | `scoped_handoff_has_mint` has the token of a command that reaches the wire, and no more |
+| `serialized_paste_input` | **(c)** | The lemma `Scoped.direct_denied` proves it, but no statement says it |
+| `window_runtime_run`, `window_runtime_source` | **(c)** | Also not for a profile that allows the clipboard by class |
+
+`window_history_projection` and `window_host_counterexample` say "ordinary" and are about that alone. The statements about
+Wayland, Windows, macOS and one window are about hosts that have no such launch, and are not in the table.

@@ -1,6 +1,6 @@
-Build completed successfully (1151 jobs).
+Build completed successfully (1171 jobs).
 tested: @LAUNCHER@ @PROGRAM@
-  after: 17.4 s
+  after: 11.6 s
   NO CONTROL, because this kernel does not have them: pkey_mprotect process_vm_readv process_vm_writev userfaultfd
   refused after the seal, on both threads: open a device [openat]
   refused after the seal, on both threads: open a device neither to read nor to write [openat]
@@ -50,26 +50,26 @@ tested: @LAUNCHER@ @PROGRAM@
   refused after the seal, on both threads: * mount [mount]
   refused after the seal, on both threads: * bpf [bpf]
   refused after the seal, on both threads: * perf_event_open [perf_event_open]
-after: 145 checks passed, 0 failed, 48 controls, 273 starts, 17 s
+after: 145 checks passed, 0 failed, 48 controls, 273 starts, 12 s
 tested: @LAUNCHER@ @PROGRAM@
-  early: 1.5 s
+  early: 1.0 s
   supplied: 0.2 s
-  remaining: 0.3 s
+  remaining: 0.2 s
   implied: 0.2 s
-  alone: 0.3 s
-  inherited: 0.3 s
-  streams: 1.6 s
-  refused: 0.1 s
-  failed: 0.9 s
-  late: 0.3 s
-  ends: 2.6 s
-  replaced: 1.1 s
-  mutations: 30.9 s
+  alone: 0.2 s
+  inherited: 0.2 s
+  streams: 1.1 s
+  refused: 0.0 s
+  failed: 0.4 s
+  late: 0.1 s
+  ends: 2.2 s
+  replaced: 0.6 s
+  mutations: 30.2 s
   NO CONTROL, because this kernel does not have them: process_vm_readv userfaultfd
-early supplied remaining implied alone inherited streams refused failed late ends replaced mutations: 256 checks passed, 0 failed, 70 controls, 124 starts, 40 s
+early supplied remaining implied alone inherited streams refused failed late ends replaced mutations: 279 checks passed, 0 failed, 74 controls, 130 starts, 36 s
 tested: @LAUNCHER@ @PROGRAM@
-  a followed start makes 599 calls, 0.15 s
-  signals: 248 points, of them 73 in the launcher
-  interrupted: 16.1 s
-interrupted: 5 checks passed, 0 failed, 0 controls, 0 starts, 16 s
+  a followed start makes 606 calls, 0.12 s
+  signals: 253 points, of them 73 in the launcher
+  interrupted: 10.1 s
+interrupted: 5 checks passed, 0 failed, 0 controls, 0 starts, 10 s
 test-restricted: all attacks refused, with their controls. A kernel feature without a control is named above

@@ -8,7 +8,7 @@ There is no outside protocol: both ends belong to this project. [shims.md](shims
 size and test coverage of the C files, not these layouts.
 
 Nothing here was built or run. Names of theorems and tests were found by reading. A statement
-marked **proposed** was not elaborated and is not proved.
+marked **proposed** was not elaborated then. Each of them is proved now, in `Spec/Stability/MacTransferReaders.lean`.
 
 Offsets start at zero. All integers are little-endian. Length arithmetic uses natural numbers
 before any narrowing. Unless said otherwise, an unused byte must be zero. CAP is 2^24, the
@@ -256,7 +256,7 @@ Two limits of the claim must be stated:
 their callers and the time of a turn (rows 8d.Pasteboard to 8d.time). The work is in the section [Work](#work). The list below is
 the state before that.
 
-**Open.** For `Transfer.decode`: layout, bounds, exact consumption. For the pasteboard: serial and operation match of
+**Open at 41e614a.** For `Transfer.decode`: layout, bounds, exact consumption. For the pasteboard: serial and operation match of
 every completion, not only of a field paste. For `Service.decode`: tag 18 in both directions, and that
 a valid menu record is accepted. For `Request.decode`: everything about the layout. For all three: work bounds. For the loop: the
 bound in time.
@@ -278,6 +278,9 @@ hold for every sequence of bytes, also a refused one.
 The search for the view and the action policy come after the reader and are not counted.
 
 ## Proposed statements
+
+All are proved now under these names. The text is the proposal, and
+[MacTransferReaders](../LeanGtk/Spec/Stability/MacTransferReaders.lean) has the statements as they are.
 
 All go to `Stability/MacTransferReaders`, one theorem each. `Transfer.Op.words` is private and `Transfer.Reply`
 has no encoder, so the first statement needs a public reference beside the decoder:

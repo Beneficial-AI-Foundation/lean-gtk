@@ -16,6 +16,9 @@ text, so it needs no build. It checks that
 * every property that is PARTLY PROVED, TESTED ONLY, DEFERRED or NOT APPLICABLE has one entry, a
   line that starts `* **ID**`, under the heading of open properties, and no PROVED one has.
 
+It also compares the numbers of lines in the tables of docs/safety.md and docs/shims.md with the files, and wants a row
+of docs/safety.md for each C file and each module of LeanGtk/Driver.
+
 It cannot judge whether a verdict is right: that is the reader's work.
 """
 import glob
@@ -32,6 +35,28 @@ ID = r"[A-Z]-\d+"
 def read(path):
     with open(path, encoding="utf-8") as f:
         return f.read()
+
+
+def line_counts(errors):
+    """`c/a.c`, `.h` | 10, 20 | in the first two cells means that c/a.c has 10 lines and c/a.h has 20."""
+    listed = {}
+    for doc in ("docs/safety.md", "docs/shims.md"):
+        for row in re.findall(r"^\| (`(?:c|scripts|LeanGtk)/.*?) \| ([\d, ]+) \|", read(os.path.join(ROOT, doc)), re.M):
+            names = re.findall(r"`([^`]+)`", row[0])
+            names = [names[0]] + [os.path.splitext(names[0])[0] + n for n in names[1:]]
+            sizes = [len(read(os.path.join(ROOT, n)).splitlines()) if os.path.isfile(os.path.join(ROOT, n)) else None
+                     for n in names]
+            if ", ".join(map(str, sizes)) != row[1]:
+                errors.append(f"{doc}: {', '.join(names)} has {sizes} lines, the table says {row[1]}")
+            listed.setdefault(doc, []).extend(names)
+    files = [os.path.relpath(f, ROOT) for f in glob.glob(os.path.join(ROOT, "c", "**", "*.*"), recursive=True)
+             if f.endswith((".c", ".h", ".m", ".inc"))]
+    drivers = [os.path.relpath(f, ROOT) for f in lean_files("LeanGtk", "Driver")]
+    for f in sorted(set(files + drivers) - set(listed["docs/safety.md"])):
+        errors.append(f"docs/safety.md: the trusted code has no row for {f}")
+    total = sum(len(read(os.path.join(ROOT, f)).splitlines()) for f in drivers)
+    if f"| **Lean driver total** | **{total}** |" not in read(os.path.join(ROOT, "docs/safety.md")):
+        errors.append(f"docs/safety.md: the Lean drivers have {total} lines")
 
 
 def lean_files(*parts):
@@ -169,6 +194,7 @@ def main():
         if name not in rows:
             errors.append(f"\"{OPEN_HEADING}\" has an entry for {name}, which has no row")
 
+    line_counts(errors)
     if errors:
         for e in errors:
             print(f"error: {e}", file=sys.stderr)

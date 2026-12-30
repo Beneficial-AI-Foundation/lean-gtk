@@ -1,5 +1,6 @@
 import LeanGtk.Event.HitWork
 import LeanGtk.App.Publication
+import LeanGtk.Spec.Stability.TreeDepth
 
 /-! # The work of pointer targets (Plan.md §4.1 S-4, S-6, review/PLAN.md §7c)
 
@@ -22,20 +23,39 @@ def hit_work_bound : Prop :=
       (hitTest t p accept = none → counted.2.tried = Nested.nodes t) ∧
       counted.2.total ≤ (Nested.depth t + 2) * Nested.nodes t
 
+/-- The tree that pointer input is tested against has at most `nodes` nodes, and one hit test takes at most
+`treeDepth / 2 + 2` steps for each of them, wherever the pointer is and whatever accepts it. -/
+def HitBounded {μ : Type} {lim : Limits} (s : Host.State μ lim) : Prop :=
+  ∀ root, s.route.root = some root → ∀ at' accept, Nested.nodes root ≤ lim.nodes ∧
+    (HitTarget.counted root at' accept).2.total ≤ (lim.treeDepth / 2 + 2) * Nested.nodes root
+
 /-- PRIMARY SPEC
-S-4, S-6. In every initialized run of one window and of a set of windows, ordinary or restricted, the tree
-that pointer input is tested against has at most `nodes` nodes, and one hit test takes at most
-`treeDepth / 2 + 2` steps for each of them. -/
+S-4, S-6. The work of a hit test is bounded (`HitBounded`) in every initialized run of one window and of a set of
+windows, ordinary or with a profile that allows kinds of requests. `kept_hit_work` is about the launch with a grant
+for each transfer and about Wayland, Win32 and AppKit. -/
 def hit_work_reachable : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
     (mode : Runtime.Mode μ),
-    let bounded (s : Host.State μ lim) : Prop := ∀ root, s.route.root = some root → ∀ at' accept,
-      Nested.nodes root ≤ lim.nodes ∧
-        (HitTarget.counted root at' accept).2.total ≤ (lim.treeDepth / 2 + 2) * Nested.nodes root
     (∀ model initial s out entries, Runtime.History.Run p cfg mode model initial s out entries →
-      bounded s.host) ∧
+      HitBounded s.host) ∧
     ∀ profile serialize (m : Windows.Machine σ μ ε ρ lim) entries,
       Windows.History.Run profile p cfg mode serialize m entries →
-      ∀ (o : WindowRoster.Owner) (w : Windows.WindowState μ lim), m.state.windows[o]? = some w → bounded w.host
+      ∀ (o : WindowRoster.Owner) (w : Windows.WindowState μ lim), m.state.windows[o]? = some w → HitBounded w.host
+
+/-- PRIMARY SPEC
+S-4, S-6. The same in every state that a host can reach: for every window of a set of windows, after every start of
+the X11 host, also the one with a grant for each clipboard transfer, and for the one window of Wayland, Win32 and
+AppKit, also after the last output. -/
+def kept_hit_work : Prop :=
+  (∀ (σ μ ε ρ : Type) (lim : Limits) (m : Windows.Machine σ μ ε ρ lim), KeptWindows m →
+    ∀ (o : WindowRoster.Owner) (w : Windows.WindowState μ lim), m.state.windows[o]? = some w → HitBounded w.host) ∧
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (p : Program σ μ ε ρ) running (rt : Runtime.State σ μ lim) waiting left,
+    NativeWindow p running rt waiting left → HitBounded rt.host
+
+/-- SECONDARY SPEC
+S-4, S-6. Wherever the tree on the screen is within the limits (`TreeBounded`), a hit test is. So the starts in
+`accepted_tree_depth_hosts`, such as an embedded session, have this bound too. -/
+def tree_hit_work : Prop :=
+  ∀ {μ : Type} {lim : Limits} (s : Host.State μ lim), TreeBounded s → HitBounded s
 
 end LeanGtk.Spec

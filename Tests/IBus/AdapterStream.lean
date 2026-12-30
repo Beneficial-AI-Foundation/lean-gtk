@@ -130,6 +130,14 @@ private def windows (s : S) (m : Machine) (o : Owner) : List (String × Bool) :=
     let gone ← close m o
     let (t,none) := t.drain (ρ := Unit) gone.state | none
     return !t.blocked),
+  ("a key that is held is given up after its window is gone",do
+    let (t,_) ← held s m o
+    let gone ← close m o
+    let t := (t.sync gone.state).step 1 .pump
+    guard (t.delivering && !t.retired)
+    let (t,none) := t.drain (ρ := Unit) gone.state | none
+    -- Else nothing is read any more until another window has the focus.
+    return !t.delivering && !t.retired && t.readLimit > 0),
   ("another window with the same place",do
     let t := (read s (commitTo 7 "é")).observe {o with birth := o.birth+1} (.window (.focus true))
     let (t,none) := t.drain (ρ := Unit) m.state | none

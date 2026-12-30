@@ -1,4 +1,5 @@
 import LeanGtk.Proofs.Security.PresentedInput
+import LeanGtk.Proofs.Stability.AppKeptBounds
 import LeanGtk.Spec.Stability.TreeDepth
 
 /-! # Levels of every tree (Plan.md §4.1 S-4, review/PLAN.md §7c) -/
@@ -149,5 +150,107 @@ theorem accepted_tree_depth_hosts : Spec.accepted_tree_depth_hosts := by
   · obtain ⟨_,_,_,_,each⟩ := windows profile negotiated m entries recorded
     obtain ⟨_,last,holds⟩ := each o w stored
     exact held holds (several last)
+
+section Connections
+open X11.Multi
+
+/-- What a start gives: the callbacks of a program without grants, or those of a scoped session, and no window. -/
+private def Begun {σ μ ε ρ : Type} {lim : Limits} (s : X11.Multi.State σ μ ε ρ lim) : Prop :=
+  (∃ profile p cfg mode now ime out, Discovering profile p cfg mode now ime s out) ∨
+    ∃ k, ScopedSlot.Tied k s [] ∧ ScopedTrail.Kept k s []
+
+private theorem begun {σ μ ε ρ : Type} {lim : Limits} {s : X11.Multi.State σ μ ε ρ lim}
+    (h : X11.Multi.Kept.Opened s) : Begun s := by
+  induction h with
+  | ordinary ok => exact .inl ⟨_,_,_,_,_,_,_,multi_callbacks_fixed (.ordinary ok)⟩
+  | inputMethod ok => exact .inl ⟨_,_,_,_,_,_,_,multi_callbacks_fixed (.inputMethod ok)⟩
+  | @profile profile access p cfg name data mode now s out ok =>
+    cases access with
+    | classOnly => exact .inl ⟨_,_,_,_,_,_,_,multi_callbacks_fixed (.restricted ok)⟩
+    | «scoped» config =>
+      let k : ScopedSlot.Launch σ μ ε ρ := ⟨profile,p,config,mode⟩
+      obtain ⟨start,_,_,_,empty⟩ := ScopedSlot.started (k := k) ok false false false
+      have deaf := ScopedSlot.started_deaf (k := k) ok false false false
+      exact .inr ⟨k,⟨start.1,start.2,start.3⟩,.fresh start.bindings empty deaf⟩
+  | switches _ shared paced latched ih =>
+    rcases ih with ⟨_,_,_,_,_,_,_,h⟩ | ⟨k,tied,kept⟩
+    · exact .inl ⟨_,_,_,_,_,_,_,h.switches shared paced latched⟩
+    · exact .inr ⟨k,⟨tied.1,tied.2,tied.3⟩,⟨kept.1,kept.2,kept.3,kept.4⟩⟩
+
+/-- The tree on the screen of a window was laid out and painted by an update of a window, whatever the start. -/
+theorem window_on_screen {σ μ ε ρ : Type} {lim : Limits} {m : Windows.Machine σ μ ε ρ lim}
+    (h : Spec.KeptWindows m) {o : WindowRoster.Owner} {w : Windows.WindowState μ lim}
+    (stored : m.state.windows[o]? = some w) {root : LaidOut μ lim} (same : w.host.route.root = some root) :
+    ∃ (mode : Runtime.Mode μ) (s : Runtime.State Unit μ lim) (spec : WindowSpec μ) (subs : List (Sub μ))
+      (x : Picture μ lim), Runtime.DrawsWindow mode s spec subs x ∧ x.root = root := by
+  have ordinary {profile p cfg mode serialize entries}
+      (run : Windows.History.Run profile p cfg mode serialize m entries) :
+      ∃ (mode : Runtime.Mode μ) (s : Runtime.State Unit μ lim) (spec : WindowSpec μ) (subs : List (Sub μ))
+        (x : Picture μ lim), Runtime.DrawsWindow mode s spec subs x ∧ x.root = root := by
+    obtain ⟨screen,last,holds⟩ := route_last_publication profile p cfg mode serialize m entries run o w stored
+    rw [holds.1] at same
+    obtain ⟨v,shown,eq⟩ := Option.map_eq_some_iff.mp same
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,made,_⟩ :=
+      (last_publication_witness profile p cfg mode serialize o entries screen last).2 v shown
+    exact ⟨_,_,_,_,_,made,eq⟩
+  cases h with
+  | run run => exact ordinary run
+  | x11 opened turns window =>
+    rcases begun opened with ⟨_,_,_,_,_,_,_,start⟩ | ⟨k,tied,kept⟩
+    · obtain ⟨_,_,_,path⟩ := Iteration.multi_run_history start turns
+      have recorded := path.history
+      rw [window] at recorded
+      cases recorded with
+      | running run => exact ordinary run
+    · obtain ⟨_,kept,_⟩ := ScopedTrail.turns tied kept turns
+      obtain ⟨_,trail,_⟩ := kept.ran m window
+      obtain ⟨screen,last,holds,_⟩ := scoped_last_publication _ _ _ _ _ m _ trail o w stored
+      rw [holds.1] at same
+      obtain ⟨v,shown,eq⟩ := Option.map_eq_some_iff.mp same
+      obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,made,_⟩ := (scoped_publication_witness _ _ _ _ o _ screen last).2 v shown
+      exact ⟨_,_,_,_,_,made,eq⟩
+
+end Connections
+
+/-- The same for the one window of the loops for Wayland, Win32 and AppKit. -/
+theorem native_on_screen {σ μ ε ρ : Type} {lim : Limits} {p : Program σ μ ε ρ} {running : Bool}
+    {rt : Runtime.State σ μ lim} {waiting left} (h : Spec.NativeWindow p running rt waiting left)
+    {root : LaidOut μ lim} (same : rt.host.route.root = some root) :
+    ∃ (mode : Runtime.Mode μ) (s : Runtime.State σ μ lim) (x : Picture μ lim),
+      Runtime.Draws mode p s x ∧ x.root = root := by
+  have all {mode cfg saved entries} (run : Runtime.Native.Run mode p cfg rt saved entries) :
+      ∃ (mode : Runtime.Mode μ) (s : Runtime.State σ μ lim) (x : Picture μ lim),
+        Runtime.Draws mode p s x ∧ x.root = root := by
+    obtain ⟨a,watched,holds,_⟩ := run.watched
+    rw [holds.1.1] at same
+    obtain ⟨v,shown,eq⟩ := Option.map_eq_some_iff.mp same
+    obtain ⟨_,_,_,_,_,_,did,_⟩ := watched.last.1.last shown
+    unfold Runtime.Native.Did at did
+    cases did with
+    | drawn _ made => exact ⟨_,_,_,made,eq⟩
+  cases h with
+  | wayland run started =>
+    obtain ⟨_,_,_,_,_,_,_,_,native⟩ := run.native started
+    exact all native
+  | win run opened =>
+    obtain ⟨_,active⟩ := win_session opened
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,native⟩ := run.native active
+    exact all native
+  | mac run opened =>
+    obtain ⟨_,active⟩ := mac_session opened
+    obtain ⟨_,_,_,_,_,_,_,_,native⟩ := run.native active
+    exact all native
+
+/-- By `window_on_screen` and `native_on_screen`. The stored tree is in `Runtime.State.Stored`. -/
+theorem kept_tree_depth : Spec.kept_tree_depth := by
+  constructor
+  · intro σ μ ε ρ lim m h o w stored
+    refine ⟨fun root same => ?_,((windows_kept_bounded _ _ _ _ _ m h).2.2.1 o w stored).tree⟩
+    obtain ⟨_,_,_,_,_,made,rfl⟩ := window_on_screen h stored same
+    exact draws_window made
+  · intro σ μ ε ρ lim p running rt waiting left h
+    refine ⟨fun root same => ?_,(native_window_kept_bounded _ _ _ _ _ _ _ _ _ _ h).tree⟩
+    obtain ⟨_,_,_,made,rfl⟩ := native_on_screen h same
+    exact draws made
 
 end LeanGtk.Proofs

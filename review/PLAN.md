@@ -4,7 +4,8 @@ Start with a concrete question about one program. Can the Hello demo ask the hos
 Follow that request from the program through the window runtime to the X11 selection code. Use the
 same method for the more difficult questions about devices, passwords and external effects.
 
-This is a proposed work list for the implementing agent. **All ten items are open.** The
+This was the work list for the implementing agent, written when all ten items were open. **The
+[ledger](progress.md) says what is done.** The
 [review](README.md) and [proof inventory](theorems.csv) describe the baseline at `e85bc07`.
 Names in the **Targets** paragraphs below are proposed. Existing results are linked to source.
 Check for changes since the snapshot before editing. In particular, account for any new Wayland

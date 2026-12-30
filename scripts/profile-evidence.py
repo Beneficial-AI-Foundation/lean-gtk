@@ -87,7 +87,7 @@ def derived():
         return " ".join(found[0].split())
     return {
         "configuration": {
-            "start": one("apps/SealedHello.lean", r"IO UInt32 :=\n(.*)$"),
+            "start": one("apps/SealedHello.lean", r"IO UInt32 :=\n(.*?)(?:\n\n|\Z)"),
             "profile": one("LeanGtk/App/Hello.lean", r"def profile : Windows\.Restricted\.Profile where\n\s*policy := (\S+[^\n]*)"),
             "environment": one("c/lgtk_launch.c", r"char \*environment\[\] = (\{.*?\});"),
             "arguments": one("c/lgtk_launch.c", r"char \*arguments\[\] = (\{.*?\});"),

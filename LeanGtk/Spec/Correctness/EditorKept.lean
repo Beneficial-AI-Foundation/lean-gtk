@@ -9,18 +9,22 @@ namespace LeanGtk.Spec
 open Presented
 
 /-- PRIMARY SPEC
-H-5, H-10, X-6. A view replaces the text of an editor only if the program has said something since the last one. Take any run
-of any program with a set of windows, ordinary or restricted, and two views of one window with none between them. Assume that
-no entry after the first view brought a new declaration of a changed model. With local state no entry may have processed a
-message either, because such a message changes the view too. What lies between can be a view that failed, a declaration that
-was refused, a rejected call, a new size or scale, and anything typed. Then each editor that is there before and after the
-second view is the same: its text, its caret, its selection, its history and everything else of the field with one line, and
-the text, caret, selection and history of each field with several lines. The state before the view is the one after all input
-of that turn.
+H-5, H-10, X-6. A view replaces the text of an editor only if the program has said something since the last one. Take
+any run of any program with a set of windows, started without a profile or with one whose clipboard is allowed by
+class alone, and two views of one window with none between them. Assume that no entry after the first view brought a
+new declaration of a changed model. With local state no entry may have processed a message either, because such a
+message changes the view too. What lies between can be a view that failed, a declaration that was refused, a rejected
+call, a new size or scale, and anything typed. Then each editor that is there before and after the second view is the
+same: its text, its caret, its selection, its history and everything else of the field with one line, and the text,
+caret, selection and history of each field with several lines. The state before the view is the one after all input of
+that turn.
 
 The statement assumes that the same view has the keyboard before and after. It does not say that an editor stays: a field
 that is not in the second view loses its editor. An editor that is made between the two views starts from the text of the first,
-and nothing is said here about a declaration that is new. -/
+and nothing is said here about a declaration that is new.
+
+**Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
+(`Windows.Restricted.Scoped.Trail`). -/
 def editor_kept : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
     (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)

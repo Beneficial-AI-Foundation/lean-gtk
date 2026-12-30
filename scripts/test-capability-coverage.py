@@ -173,6 +173,14 @@ REVIEWED = (
      "12e7b4b286851474f5353a0e9183d45494d1497ebc262ea748d6e31d285aa2f7"),
     ("Driver/Run", "operationsWith operations target checkTarget runRestricted sealedOperations sealedArguments runSealed",
      "bac10df58120f9095a9ad3e69174744693583d7fc7da272e9063cb6ca6aaeb94"),
+    # The launch lines of the two restricted programs. Hello never uses the clipboard, so no test from outside
+    # can tell a restricted launch from an ordinary one.
+    ("Driver/App", "App.runRestricted App.runSealed",
+     "15a4b598768e1299ab884c74bc55ff6da5087753bdfc327c9f248af39ffc93d3"),
+    ("../apps/RestrictedHello", "main",
+     "1100c3f8747bc490b40de293635f334f39c73cd2e5abab58925bdbadd44e3e8b"),
+    ("../apps/SealedHello", "main",
+     "15c7cb96077a77ffde481a5e5d9815856d65e21b30b807e29110b3d439ea67ad"),
 )
 
 # Also catch a new helper calling one of these operations in a previously
@@ -260,6 +268,10 @@ def check_reviews():
                            "operationsWith Posix.withDisplay withOptionalBus", "operationsWith Posix.withSealedDisplay",
                            "⟨.only number,.only authority⟩",
                            "PlatformCapability.checkHelloTarget adapter with"),
+            "Driver/App": ("Driver.runRestricted profile p cfg access (native := native)",
+                           "Driver.runSealed profile p cfg number authority access", ":= .ordinary"),
+            "../apps/RestrictedHello": ("=\n  App.runRestricted Hello.profile",),
+            "../apps/SealedHello": ("=\n  App.runSealed Hello.profile",),
             "Driver/Posix": ("if allowed : check t then", "off + count ≤ data.size", "openDisplay d.number", "sealDisplay d.number"),
         }
         for needle in controls.get(module, ()):

@@ -31,13 +31,13 @@ def OnlyOwner {μ : Type} {lim : Limits} (all : List (Grab.Delivery μ lim)) (he
     ∀ x ∈ mid, Grab.observation x.signal ∧ x.recipient.owner = k.owner
 
 /-- PRIMARY SPEC
-H-4. In every initialized run of a set of windows, ordinary or restricted, and for each window lifetime,
-everything that was given to the targets of the pointer is one trace of presses, observations, releases
-and cancellations. It is a function of the entries. It begins with nothing held and ends with what the
-router of the stored window holds, and with nothing held if the window is gone. So a press ends with
-exactly one release or one cancellation, both to the view that it chose, and nobody else is given
-anything before that. Views that fail, disappear or are replaced, refused calls, retries, a new scale and
-the end of the window are entries of such a run. -/
+H-4. In every initialized run of a set of windows, started without a profile or with one whose clipboard is allowed by
+class alone, and for each window lifetime, everything that was given to the targets of the pointer is one trace of
+presses, observations, releases and cancellations. It is a function of the entries. It begins with nothing held and
+ends with what the router of the stored window holds, and with nothing held if the window is gone. So a press ends
+with exactly one release or one cancellation, both to the view that it chose, and nobody else is given anything before
+that. Views that fail, disappear or are replaced, refused calls, retries, a new scale and the end of the window are
+entries of such a run. The default restricted launch, with a grant for each transfer, is in `scoped_grab_trace`. -/
 def grab_trace : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
     (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)
@@ -49,7 +49,7 @@ def grab_trace : Prop :=
         Grab.Paired none all held ∧ OnlyOwner all held
 
 /-- PRIMARY SPEC
-H-4. The same for one window, and so for embedding, the headless hosts and X11 by
+H-4. The same for one window, and so for embedding, the headless hosts and the X11 host of one window by
 `route_last_publication_hosts`. -/
 def grab_trace_single : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
