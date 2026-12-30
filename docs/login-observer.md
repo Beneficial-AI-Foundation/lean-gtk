@@ -67,7 +67,7 @@ picture. Now the old view is withdrawn if a password field of it is not in the n
 (`presentation_withdrawn`). This is not done after a declaration that is refused, because then nobody knows which fields the
 program still has. So a program whose windows are refused after a sign-in keeps the password in the old view until the next
 declaration that is accepted (a test in `app.login.trace`). A logout does not end like this: the program can declare its windows
-then in every run (`Login.logout_declared`, a lemma).
+then in every run (`Login.logout_declared`, a lemma), so afterwards the machine has no password (`login_logout_forgets`).
 
 **Every place that reads the text of a view.** L6 and L7 were two cases of one fault: something read a view that was older than
 the program's text. This list was made by reading `Route`, `Host`, `Runtime` and `Windows` for every use of the text of a
@@ -265,11 +265,28 @@ the reader, not a boundary.
 | What one run keeps | `login_origin`, `login_origin_needed`, `login_origin_settings`: in every machine of a run only the password field sends an edit of the password | that a waiting edit has the text of the editor; that the editor holds no line ends |
 | One turn of the runtime | `login_public_step`: `step` and `resume` | the launches that are not covered (see below) |
 | A whole run | `login_public_trace`, `login_trace_inputs` | the launches that are not covered (see below) |
+| The machine after a logout | `login_logout_forgets`, `login_signOut_forgets` | what the pointer holds and running transitions: tested only |
 
 After sign-out the **model** is that of a program that never had a password, up to the number of the field
 (`signOut_forgets`). The **state of the runtime** is not equal to one that never had it: identities, the serial
-numbers of user actions and the clock have moved on. These are public. The test takes every text that can still be
-reached through views, editor and history, and finds none.
+numbers of user actions and the clock have moved on. These are public.
+
+**The machine after a logout** (`login_logout_forgets`, `login_signOut_forgets` in
+[Spec/Privacy/LoginLogout.lean](../LeanGtk/Spec/Privacy/LoginLogout.lean)). In every ordinary or class-only run, as soon as the
+machine waits for an input again, no text of the password is in the model, in the password fields of the declaration and of the
+views, or in an editor with its history and composition. No message waits, and the clipboard slot has at most a request to paste. The
+same holds after "Cancel" while nobody is signed in. The statement does **not** cover:
+
+* the picture on the screen, which may show the old bullets until the next one;
+* what the pointer holds or is over. It has handlers and at most the message of a button, and none with typed text. This was read and
+  tested, not proved;
+* transitions that still run, and labels and handlers other than those of the password field;
+* the default restricted launch on X11 with a grant for each transfer, Wayland, a host with one window, and an application that is
+  ending;
+* the memory of the process: what is freed is not overwritten.
+
+The test `app.login.trace` also walks through the whole memory of the machine after each way out, in all three launches on X11, and
+finds no text of the password. It checks that real runs meet the conditions of the two statements.
 
 ## The observer
 
@@ -452,8 +469,8 @@ not serve stays in step too.
 3. The default restricted launch (4b.scoped), Wayland and single-window hosts are not covered.
 4. Equal answers of the check are assumed. The plan allows this as the authorized release.
 5. Length and number of edits are public. The plan asks us to say so.
-6. The launch and the length of a run are in `login_public_trace` (next section). Clearing at logout, the program that mirrors the
-   secret and the runs of `Tests/App/SecretTrace.lean` are parts of 4c of their own.
+6. The launch and the length of a run are in `login_public_trace` (next section). Clearing at logout is in
+   `login_logout_forgets`. The program that mirrors the secret and the runs of `Tests/App/SecretTrace.lean` are parts of 4c of their own.
 
 The conditions on a window (`Login.Drawable`, `Login.Shown`, no edit in a timer) are not assumptions of the statement. They are
 proved for every run.
@@ -474,7 +491,8 @@ on, call by call. The lists of what `LoginObserver.observe` shows are equal. A l
 * **Not said:** what the X11 loop adds to the reports of the runtime. If the read for a paste fails on the wire, the loop puts the
   refusal in front of the receipts. `x11_paste_silent` says for one step of the loop that this refusal does not depend on why the read
   failed. That it stays so in the output of a whole run is tested (`x11.scopedClipboard`), not proved. That the read failed is public.
-* **Not said:** that the machine holds nothing of a session after its logout. This is about the machine and not about what is seen.
+* **Said elsewhere:** what the machine still holds after a logout (`login_logout_forgets`). That is about the machine and not about what
+  is seen.
 
 ## Planted faults
 

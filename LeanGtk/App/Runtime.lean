@@ -2377,7 +2377,8 @@ theorem publishWindow_installed (mode : Mode μ) (s : State Unit μ lim) (w : Wi
       let root := s.bounded w (a.frame (s.framed w)).layout.root
       (publishWindow mode s w subs).state.host.route.root = some root ∧
       (publishWindow mode s w subs).state.host.route.session =
-        (Lifecycle.step s.host.route.session (some root.source)).1 := by
+        (Lifecycle.step s.host.route.session (some root.source)).1 ∧
+      (publishWindow mode s w subs).state.tree = some f.tree := by
   unfold publishWindow at h ⊢
   dsimp only at h ⊢
   split
@@ -2400,14 +2401,17 @@ theorem publishWindow_installed (mode : Mode μ) (s : State Unit μ lim) (w : Wi
       simp only [State.framed,State.bounded,full.1.1.1.1,↓reduceIte]
       refine ⟨f,a,built,prepared,?_⟩
       simp only [installFrame,focus_root,(focus_registration _).2,Host.present_root,
-        (Host.present_registration _ _ _ _).2,(Host.rescale_preserves _ _ _ _).2.1,info.1]
-      exact ⟨rfl,rfl⟩
+        (Host.present_registration _ _ _ _).2,(Host.rescale_preserves _ _ _ _).2.1,(focus_presentation _).2.1,info.1]
+      refine ⟨rfl,rfl,congrArg some ?_⟩
+      obtain ⟨_,_,_,_,_,project⟩ := WindowAnimation.State.publish_ok _ _ _ _ _ (State.prepare_ok _ f a prepared).1
+      obtain ⟨_,tree,_⟩ := WindowAnimation.State.project_ok _ _ _ _ _ project
+      exact tree
     · rename_i bad
       rw [bad] at h
       simp only [fallback_published] at h; contradiction
   · rename_i plain
     rw [ite_eq_right plain] at h
-    obtain ⟨settled,f,a,built,prepared,_,_,root,_,session,_⟩ := publish_snapshot _ _ _ _ h
+    obtain ⟨settled,f,a,built,prepared,_,_,root,_,session,_,tree,_⟩ := publish_snapshot _ _ _ _ h
     have ordinary : w.options.fullScreen = false ∧ s.ending = false := by
       revert h
       simp only [publish]
@@ -2433,7 +2437,7 @@ theorem publishWindow_installed (mode : Mode μ) (s : State Unit μ lim) (w : Wi
       · exact nofun
     refine ⟨ordinary.2,f,a,?_⟩
     simp only [State.framed,State.bounded,ordinary.1,Bool.false_eq_true,↓reduceIte]
-    exact ⟨built,prepared,root,session⟩
+    exact ⟨built,prepared,root,session,tree⟩
 
 /-- `publish_kept` for a slot of a window set, in full screen too. -/
 theorem publishWindow_kept (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
@@ -2602,6 +2606,57 @@ theorem publishWindow_waits (mode : Mode μ) (s : State Unit μ lim) (w : Window
     · intro _
       unfold applyFocus
       split <;> rfl
+
+/-- What a window without a new view does to its text field: nothing, or the field goes with its view, or a request for the
+focus moves the keyboard. The view goes too, or it stays, and then the window has not ended and its view was not withdrawn. -/
+theorem publishWindow_line (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
+    (subs : List (Sub μ)) (h : (publishWindow mode s w subs).published = false) :
+    let q := (publishWindow mode s w subs).state
+    (q.host.route.editor = none ∨ q.host.route.editor = s.host.route.editor ∨
+      ∃ cfg id, q.host.route = (Route.requestFocus cfg s.host.route id).state) ∧
+    (q.tree = none ∧ q.host.route.root = none ∧ q.host.route.editor = none ∧
+      q.host.route.session = (Lifecycle.step s.host.route.session none).1 ∨ q.tree = s.tree ∧ (publishWindow mode s w subs).withdrawn = false ∧
+      (s.host.queue.items.isEmpty = true → (s.closed || s.closing) = false)) := by
+  have failed (p : Program Unit μ Empty Unit) (e : Error) (open_ : (s.closed || s.closing) = false) : let q := (fallback mode p s e).state
+      (q.host.route.editor = none ∨ q.host.route.editor = s.host.route.editor ∨
+        ∃ cfg id, q.host.route = (Route.requestFocus cfg s.host.route id).state) ∧
+      (q.tree = none ∧ q.host.route.root = none ∧ q.host.route.editor = none ∧
+      q.host.route.session = (Lifecycle.step s.host.route.session none).1 ∨ q.tree = s.tree ∧ (fallback mode p s e).withdrawn = false ∧
+        (s.host.queue.items.isEmpty = true → (s.closed || s.closing) = false)) := by
+    unfold fallback; split
+    · exact ⟨.inl rfl,.inl ⟨rfl,rfl,rfl,rfl⟩⟩
+    · exact ⟨.inr (.inl rfl),.inr ⟨rfl,rfl,fun _ => open_⟩⟩
+  revert h
+  unfold publishWindow
+  dsimp only
+  split
+  · rename_i now
+    simp only [Bool.and_eq_true,Bool.not_eq_true'] at now
+    split
+    · rename_i post ok
+      simp only [fullScreen,bind,Except.bind,pure,Except.pure] at ok
+      repeat' split at ok
+      all_goals try contradiction
+      cases ok
+      exact nofun
+    · exact fun _ => failed _ _ (by rw [now.1.1.2,now.1.2]; rfl)
+  · simp only [publish]
+    split
+    · rename_i waits
+      exact fun _ => ⟨.inr (.inl rfl),.inr ⟨rfl,rfl,fun none_ => by simp [none_] at waits⟩⟩
+    split
+    · exact fun _ => ⟨.inl rfl,.inl ⟨rfl,rfl,rfl,rfl⟩⟩
+    rename_i open_
+    have open_ : (s.closed || s.closing) = false := by simpa using open_
+    split
+    · split
+      · exact fun _ => failed _ _ open_
+      · exact nofun
+    · intro _
+      unfold applyFocus
+      split
+      · exact ⟨.inr (.inl rfl),.inr ⟨rfl,rfl,fun _ => open_⟩⟩
+      · exact ⟨.inr (.inr ⟨_,_,rfl⟩),.inr ⟨rfl,rfl,fun _ => open_⟩⟩
 
 /-- **A window without a new view.** Every editor keeps its mark, and a new one gets it if the view on the screen was out of date
 before. If a view was wanted, the router knows afterwards whether the one on the screen is out of date. -/

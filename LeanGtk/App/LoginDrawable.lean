@@ -228,7 +228,7 @@ theorem Dated.keep {m n : Machine lim} (h : Dated account m) (model : n.state.mo
   · obtain ⟨v,there,same,behind,_⟩ := back o w here
     exact shows o v there (behind.symm.trans now) r (same.symm.trans root)
 
-private theorem grows (msgs : List Msg) (m : Model) :
+theorem after_grows (msgs : List Msg) (m : Model) :
     m.shown.field ≤ ((program account check).after m msgs).shown.field := by
   induction msgs generalizing m with
   | nil => exact Nat.le_refl _
@@ -265,7 +265,7 @@ theorem Dated.staged [Unicode.LineEndsAlone] {m : Machine lim} (h : Dated accoun
       generalize Windows.History.staged profile .ordinary (program account check) m = part at *
       obtain ⟨old,declares,le,age,shows⟩ := h.declared
       refine ⟨fun o w here => ?_,by rw [roster,declared]; exact h.accounts,fun o w here live bad => ?_,
-        old,by rw [declared]; exact declares,by rw [model]; exact Nat.le_trans le (grows _ _),?_,fun o w here now r root => ?_⟩
+        old,by rw [declared]; exact declares,by rw [model]; exact Nat.le_trans le (after_grows _ _),?_,fun o w here now r root => ?_⟩
       · obtain ⟨v,there,_⟩ := back o w here
         rw [roster]; exact h.born o v there
       · obtain ⟨v,there,served,_⟩ := back o w here
@@ -300,7 +300,7 @@ private theorem open_before {t : Machine lim} (born : Born t.state) {x : Slot Ms
     rw [stored] at this; cases this
 
 /-- If the application ends, no window is selected. -/
-private theorem no_slot {t : Machine lim} (h : Dated account t) (stop : t.state.stopping = true)
+theorem no_slot {t : Machine lim} (h : Dated account t) (stop : t.state.stopping = true)
     {x : Slot Msg × WindowState Msg lim} (mem : x ∈ (selection (program account check) t).2.2.1.toList) : False := by
   have live := selection_live (program account check) t x mem
   have exact_ := selection_exact (program account check) t
@@ -630,7 +630,7 @@ theorem Reached.drawable [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host) (h
         ((Windows.History.staged profile .ordinary (program account check) m).2.processed.map Prod.snd) :=
     stage_every (p := program account check)
       ⟨fun _ _ _ _ _ mem => (by cases mem),fun _ _ _ _ eq => (by cases eq)⟩ (fun _ _ h => h.gives) every profile
-  have le : m.state.model.shown.field ≤ next.state.model.shown.field := by rw [stage.2.2]; exact grows _ _
+  have le : m.state.model.shown.field ≤ next.state.model.shown.field := by rw [stage.2.2]; exact after_grows _ _
   have ready (o : Owner) (w) (here : next.state.windows[o]? = some w) : w.host.route.Ready (Held next.state.model.shown.field o) := by
     obtain ⟨v,there,_,same⟩ := staged_back m o w here
     have all := (stage.1.windows o w here).1.1

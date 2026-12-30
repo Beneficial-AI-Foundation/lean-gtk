@@ -1,5 +1,6 @@
 import LeanGtk.App.LoginObserver
 import LeanGtk.App.LoginPublish
+import LeanGtk.App.LoginForgets.Run
 import Tests.Kit.Suite
 
 /-! # Whole runs of the sign-in program with two passwords (Plan.md §4.9 X-6, §4.11 C-5, review/PLAN.md §4 "Acceptance")
@@ -67,10 +68,12 @@ private structure Trace (σ μ ε : Type) where
   seen : List Seen
   took : List μ
   states : List (Machine σ μ ε)
+  /-- The history as `Windows.History.Run` has it, the oldest call first. It means nothing for the launch with grants. -/
+  entries : List (History.Entry σ μ ε Unit lim)
 
 private def Trace.add (t : Trace σ μ ε) (call : LoginObserver.Call) (out : Output μ ε) (m : Machine σ μ ε)
-    (reply : Option Restricted.Scoped.Reply := none) : Trace σ μ ε :=
-  {machine := m,seen := ⟨.look call out m,reply⟩ :: t.seen,took := t.took ++ out.processed.map (·.2),states := m :: t.states}
+    (stage : History.Stage μ ε Unit lim) (reply : Option Restricted.Scoped.Reply := none) : Trace σ μ ε :=
+  {machine := m,entries := t.entries ++ [⟨some t.machine,stage,m⟩],seen := ⟨.look call out m,reply⟩ :: t.seen,took := t.took ++ out.processed.map (·.2),states := m :: t.states}
 
 private def settle (l : Launch) (p : Program σ μ ε Unit) (t : Trace σ μ ε) : Trace σ μ ε := Id.run do
   let mut t := t
@@ -79,7 +82,7 @@ private def settle (l : Launch) (p : Program σ μ ε Unit) (t : Trace σ μ ε)
     let (m,out) := match l with
       | .scoped => Restricted.Scoped.resumeMachine Login.profile p t.machine .ordinary
       | l => History.proceed l.profile p t.machine .ordinary
-    t := t.add .resume out m
+    t := t.add .resume out m (.resume out)
   return t
 
 private def launch (l : Launch) (p : Program σ μ ε Unit) (face : Face lim) : Result (Trace σ μ ε) := do
@@ -88,15 +91,18 @@ private def launch (l : Launch) (p : Program σ μ ε Unit) (face : Face lim) : 
   let (m,out) ← match l with
     | .scoped => Restricted.Scoped.startMachine Login.profile p cfg (.standard Login.profile) .ordinary
     | l => History.launch l.profile p cfg .ordinary true
-  return settle l p {machine := m,seen := [⟨.look .start out m,none⟩],took := out.processed.map (·.2),states := [m]}
+  let first : Trace σ μ ε := {
+    machine := m,seen := [⟨.look .start out m,none⟩],took := out.processed.map (·.2),states := [m]
+    entries := [⟨none,.start out,m⟩]}
+  return settle l p first
 
 private def give (l : Launch) (p : Program σ μ ε Unit) (t : Trace σ μ ε) (i : Windows.Input μ Unit) : Trace σ μ ε :=
   let r := match l with
     | .scoped => Restricted.Scoped.stepMachine Login.profile p t.machine i .ordinary
     | l => History.advance l.profile p t.machine i .ordinary
   match r with
-  | .ok (m,out) => settle l p (t.add .step out m)
-  | .error e => t.add (.rejected (some e)) {} t.machine
+  | .ok (m,out) => settle l p (t.add .step out m (.step i out))
+  | .error e => t.add (.rejected (some e)) {} t.machine (.rejected (.input i e))
 
 /-- The clipboard takes the request that waits, and answers it. -/
 private def grant (m : Machine σ μ ε) (text : String) : Option (Machine σ μ ε × Restricted.Scoped.Reply) := do
@@ -113,11 +119,13 @@ private def answer (l : Launch) (p : Program σ μ ε Unit) (t : Trace σ μ ε)
   let m := t.machine
   if l == .scoped then
     match grant m text with
-    | some (next,reply) => settle l p (t.add .host {} next (some reply))
-    | none => t.add (.rejected none) {} m
-  else match m.completePaste ((m.clipboard.map (·.1)).getD ⟨.main,1⟩) (some text) with
-    | .ok next => settle l p (t.add .host {} next)
-    | .error e => t.add (.rejected (some e)) {} m
+    | some (next,reply) => settle l p (t.add .host {} next (.host .discard) (some reply))
+    | none => t.add (.rejected none) {} m (.host .discard)
+  else
+    let o := (m.clipboard.map (·.1)).getD ⟨.main,1⟩
+    match m.completePaste o (some text) with
+    | .ok next => settle l p (t.add .host {} next (.host (.paste o (some text))))
+    | .error e => t.add (.rejected (some e)) {} m (.rejected (.paste o (some text) e))
 
 private def targets (m : Machine σ μ ε) (key : WindowKey) : List (HitTarget μ lim) :=
   (((m.state.lookup key).bind (·.host.route.root)).map HitTarget.frontToBack).getD []
@@ -459,6 +467,72 @@ private def gone (l : Launch) (face : Face lim) (acts : List (Act Login.Msg)) : 
   let (_,m) ← after l face acts
   return held m == [] && decide (m.state.model.shown.phase = Login.Phase.signedOut) && m.state.model.shown.field > 0).toOption.getD false
 
+/-! `login_logout_forgets` and `login_signOut_forgets` have many conditions. These runs meet all of them, so the statements are about
+something. The run is one of `Windows.History.Run` because `launch`, `give`, `settle` and `answer` make every entry with its functions,
+and the settings of the host are the default ones (`login_origin_settings`). The others are evaluated here. -/
+
+/-- The host brings no edit of the password in this call. -/
+private def brings (e : History.Entry Login.Model Login.Msg Empty Unit lim) : Bool :=
+  let plain : Login.Msg → Bool
+    | .typed .. => false
+    | _ => true
+  match Login.attempt e with
+  | .step (.service _ msg) | .step (.taskDone _ _ msg) | .host (.clipboard _ (some msg)) => plain msg
+  | _ => true
+
+/-- For a run cut into `pre`, the call `e` and what comes after it: the conditions of the first and of the second statement. -/
+private def conditions (cfg : Runtime.Config Login.Msg lim) (pre : List (History.Entry Login.Model Login.Msg Empty Unit lim))
+    (e : History.Entry Login.Model Login.Msg Empty Unit lim) (rest : List (History.Entry Login.Model Login.Msg Empty Unit lim)) :
+    Bool × Bool :=
+  let m := ((e :: rest).getLast?.getD e).result
+  let source := e.source? (program lee) cfg true
+  let both := (pre ++ e :: rest).all brings && (rest.all fun x => match Login.attempt x with | .resume => true | _ => false) &&
+    !m.busy && !m.state.stopping
+  (both && source.any (fun s => s.state.model.shown.field < m.state.model.shown.field) &&
+      m.state.model.shown == {field := m.state.model.shown.field},
+    both && source.isSome && match (Login.took (e :: rest)).getLast? with | some (.act .signOut) => true | _ => false)
+
+/-- What was seen where the conditions of the first statement held, and where those of the second did: how often, whether the machine
+had a text of the password then, and whether the program had taken one before. -/
+private structure Met where
+  start : Nat := 0
+  signOut : Nat := 0
+  clean : Bool := true
+  typed : Bool := true
+  deriving BEq
+
+/-- Every way to cut a run after the password was typed and then this. -/
+private def met (l : Launch) (face : Face lim) (acts : List (Act Login.Msg)) : Option Met := do
+  let t ← (run l (program lee) face (fill ++ acts)).toOption
+  let cfg := t.machine.state.cfg
+  let all := t.entries.toArray
+  let mut r : Met := {}
+  for i in [:all.size] do
+    -- After call `i` as many `resume` as there are.
+    let more := (t.entries.drop (i+1)).takeWhile fun x => match Login.attempt x with | .resume => true | _ => false
+    let some e := all[i]? | failure
+    let pre := t.entries.take i
+    let (a,b) := conditions cfg pre e more
+    if a || b then
+      let m := ((e :: more).getLast?.getD e).result
+      let typed := (Login.took pre).any fun | .typed _ s => has "Qz" s.fieldText | _ => false
+      r := {start := r.start + a.toNat,signOut := r.signOut + b.toNat,clean := r.clean && held m == [],typed := r.typed && typed}
+  return r
+
+/-- The ends that the statements are about: a logout meets both, "Cancel" the first alone. A wrong password meets none, and
+typing alone meets none. -/
+private def witnesses (l : Launch) (face : Face lim) : List (String × Bool) :=
+  let seen (acts : List (Act Login.Msg)) (want : Met → Bool) := (met l face acts).any fun r => want r && r.clean && r.typed
+  let sign : List (Act Login.Msg) := [.click .main (some "Sign in")]
+  let done : List (Act Login.Msg) := [.click Login.statusKey (some "End session")]
+  [("sign in and out",seen (sign ++ [.click .main (some "Sign out")]) fun r => r.start > 0 && r.signOut > 0),
+    ("a logout while typing",seen done fun r => r.start > 0 && r.signOut > 0),
+    ("a paste that comes after the logout",seen (key (.character 'v') ctrl ++ done ++ [.paste "Qz"]) fun r => r.start > 0 && r.signOut > 0),
+    ("Cancel",seen [.click .main (some "Cancel")] fun r => r.start > 0 && r.signOut == 0),
+    ("control: typing alone meets no condition",seen [] fun r => r.start == 0 && r.signOut == 0),
+    ("control: nor does a sign-in",seen sign fun r => r.start == 0 && r.signOut == 0),
+    ("control: nor does a wrong password",seen (commit "x" ++ sign) fun r => r.start == 0 && r.signOut == 0)]
+
 /-- The window is so large that no picture can be made. The logout empties the model and the declaration. The old view had the
 password with the editor, and nobody can draw the new one. So the old view is withdrawn (`Spec.presentation_withdrawn`), and the
 password is gone before the next picture. Without `Runtime.fallback` the first list is `["editor","undo","view","machine"]`. -/
@@ -503,6 +577,9 @@ def suite : Suite where
       failures := failures + (← check "the password is in the machine before the logout" (before l face))
       for (name,acts) in exits do
         failures := failures + (← check s!"no password is left after: {name}" (gone l face acts))
+      if l != .scoped then
+        for (name,ok) in witnesses l face do
+          failures := failures + (← check s!"the conditions of login_logout_forgets, {name}" ok)
       failures := failures + (← check "no password is left after a logout whose view cannot be drawn"
         (undrawn l face == some ([],[]))) +
         (← check "known: a refused view after the sign-in keeps the password until the next declaration"

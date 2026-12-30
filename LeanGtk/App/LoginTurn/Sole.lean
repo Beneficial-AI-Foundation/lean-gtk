@@ -215,6 +215,38 @@ theorem shutdown_plain [Unicode.LineEndsAlone] {w : WindowState Msg lim} {k : Na
   · obtain ⟨y,sent,rfl⟩ := List.mem_map.mp mem
     exact out _ (List.mem_map_of_mem sent)
 
+/-- **What waits after a publication brings nothing back but what a window could not place**, and no edit of the password. Nor is one
+in the queue of a window. -/
+theorem published_calm [Unicode.LineEndsAlone] {t : Machine lim} (out : Output Msg Empty) (busy : publicationIdle t = false)
+    (idle : ∀ (o : Owner) w, t.state.windows[o]? = some w → w.host.queue.items.toList = [])
+    (every : ∀ (o : Owner) w, t.state.windows[o]? = some w → ∃ k, w.host.route.Every (Held k o))
+    (quiet : ∀ (o : Owner) w, t.state.windows[o]? = some w → Quiet lim w.cfg.host)
+    (nobody : ∀ key, heard (program account check) t key = [])
+    (slots : ∀ x ∈ (selection (program account check) t).2.2.1.toList,
+      Drawable account t.state.model x.1.owner (refused (program account check) t) (remodelled (program account check) t) x.2 x.1.window ∧
+        Quiet lim x.2.cfg.host ∧ x.2.subscriptions = [] ∧ x.2.host.queue.items.toList = []) :
+    let next := (publication profile .ordinary (program account check) t out).1
+    (∀ y ∈ next.todo, y.2 = .pump ∨ ∃ xs, y.2 = .retry xs ∧ ∀ x ∈ xs, x.message.Plain) ∧
+      ∀ (o : Owner) w, next.state.windows[o]? = some w → ∀ x ∈ w.host.queue.items.toList, x.message.Plain := by
+  have leaves := publication_leaves profile .ordinary (program account check) t out busy
+  have windows := (published_open profile (program account check) t out busy).2
+  have drawn (x) (mem : x ∈ (selection (program account check) t).2.2.1.toList) :
+      ∀ z ∈ (post .ordinary (program account check) t x).state.host.queue.items.toList ++
+        (post .ordinary (program account check) t x).retry, z.message.Plain := by
+    obtain ⟨draw,quiet,deaf,idle⟩ := slots x mem
+    exact (painted_related (.refl _) quiet deaf idle ⟨rfl,rfl⟩ draw draw nobody rfl).2.1
+  have ended (o : Owner) (w) (here : t.state.windows[o]? = some w) :=
+    (every o w here).elim fun _ all => shutdown_plain (quiet o w here) all (idle o w here)
+  refine ⟨fun y mem => ?_,fun o v here x mem => ?_⟩
+  · rcases leaves.1 y mem with pump | ⟨x,here,rfl⟩ | ⟨w,here,eq⟩
+    · exact .inl pump
+    · exact .inr ⟨_,rfl,fun z mem => drawn x here z (List.mem_append_right _ mem)⟩
+    · exact .inr ⟨_,eq,fun z mem => ended _ w here z (List.mem_append_right _ mem)⟩
+  · rcases windows o v here with ⟨z,found,rfl⟩ | ⟨_,gone⟩
+    · exact drawn z (paintedSlot_mem found).1 x (List.mem_append_left _ mem)
+    · obtain ⟨w,old,rfl,_⟩ := departure_ledger _ _ _ gone
+      exact ended o w old x (List.mem_append_left _ mem)
+
 /-- **What a publication leaves has no edit of the password.** `Login.Reached.drawable` gives the condition on the slots. -/
 theorem Sole.published [Unicode.LineEndsAlone] {t : Machine lim} (h : Sole t) (out : Output Msg Empty)
     (accounts : t.state.roster.Accounts t.state.declared) (waits : t.waiting = []) (busy : publicationIdle t = false)
@@ -229,25 +261,14 @@ theorem Sole.published [Unicode.LineEndsAlone] {t : Machine lim} (h : Sole t) (o
   have leaves := publication_leaves profile .ordinary (program account check) t out busy
   obtain ⟨roster,windows⟩ := published_open profile (program account check) t out busy
   obtain ⟨full,stored⟩ := publication_there profile (program account check) t out accounts h.full waits busy
-  have drawn (x) (mem : x ∈ (selection (program account check) t).2.2.1.toList) :
-      ∀ z ∈ (post .ordinary (program account check) t x).state.host.queue.items.toList ++
-        (post .ordinary (program account check) t x).retry, z.message.Plain := by
-    obtain ⟨draw,quiet,deaf,idle⟩ := slots x mem
-    exact (painted_related (.refl _) quiet deaf idle ⟨rfl,rfl⟩ draw draw nobody rfl).2.1
-  have ended (o : Owner) (w) (here : t.state.windows[o]? = some w) :=
-    (every o w here).elim fun _ all => shutdown_plain (quiet o w here) all (idle o w here)
+  have calm := published_calm (profile := profile) (check := check) out busy idle every quiet nobody slots
   have all : ∀ y ∈ (publication profile .ordinary (program account check) t out).1.todo, Harmless y.2 := by
     intro y mem
-    rcases leaves.1 y mem with pump | ⟨x,here,rfl⟩ | ⟨w,here,eq⟩
+    rcases calm.1 y mem with pump | ⟨xs,eq,plain⟩
     · rw [pump]; exact ⟨fun _ => nofun,fun _ _ => nofun,fun _ no => by cases no⟩
-    · exact ⟨fun _ => nofun,fun _ _ => nofun,fun z mem => drawn x here z (List.mem_append_right _ mem)⟩
-    · rw [eq]; exact ⟨fun _ => nofun,fun _ _ => nofun,fun z mem => ended _ w here z (List.mem_append_right _ mem)⟩
-  refine ⟨fun y mem => all y (List.mem_of_mem_tail mem),fun y mem _ => all y mem,fun o v here _ x mem => ?_,fun o v here root => ?_,
+    · rw [eq]; exact ⟨fun _ => nofun,fun _ _ => nofun,plain⟩
+  refine ⟨fun y mem => all y (List.mem_of_mem_tail mem),fun y mem _ => all y mem,fun o v here _ => calm.2 o v here,fun o v here root => ?_,
     full,stored,fun none_ => by rw [leaves.2.2.2.2.2.1]; exact h.still none_⟩
-  · rcases windows o v here with ⟨z,found,rfl⟩ | ⟨_,gone⟩
-    · exact drawn z (paintedSlot_mem found).1 x (List.mem_append_left _ mem)
-    · obtain ⟨w,old,rfl,_⟩ := departure_ledger _ _ _ gone
-      exact ended o w old x (List.mem_append_left _ mem)
   · rw [roster]
     rcases windows o v here with ⟨z,found,_⟩ | ⟨_,gone⟩
     · obtain ⟨mem,rfl⟩ := paintedSlot_mem found
@@ -258,6 +279,40 @@ theorem Sole.published [Unicode.LineEndsAlone] {t : Machine lim} (h : Sole t) (o
 private theorem Sole.move {n : Machine lim} (h : Sole m) (state : n.state = m.state) (todo : n.todo = m.todo) : Sole n :=
   ⟨by rw [todo]; exact h.tail,by rw [todo,state]; exact h.closed,by rw [todo,state]; exact h.queues,by rw [state]; exact h.rooted,
     by rw [state]; exact h.full,by rw [todo,state]; exact h.stored,by rw [state]; exact h.still⟩
+
+/-- **What a turn hands to the publisher**, when nothing waits any more. -/
+theorem Reached.handed [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host) (reached : Reached profile account check cfg serialize m)
+    (kept : m.Kept) (rest : (Windows.History.staged profile .ordinary (program account check) m).1.busy = false) :
+    let t := flushed (Windows.History.staged profile .ordinary (program account check) m).1
+    (∀ (o : Owner) w, t.state.windows[o]? = some w → w.host.queue.items = #[]) ∧
+      (∀ (o : Owner) w, t.state.windows[o]? = some w → ∃ k, w.host.route.Every (Held k o)) ∧
+      (t.state.cfg.host = cfg.host ∧ ∀ (o : Owner) w, t.state.windows[o]? = some w → w.cfg.host = cfg.host) ∧
+      (∀ key, heard (program account check) t key = []) ∧
+      ∀ x ∈ (selection (program account check) t).2.2.1.toList,
+        Drawable account t.state.model x.1.owner (refused (program account check) t) (remodelled (program account check) t) x.2 x.1.window ∧
+          Quiet lim x.2.cfg.host ∧ x.2.subscriptions = [] ∧ x.2.host.queue.items.toList = [] := by
+  intro t
+  obtain ⟨nobody,slots⟩ := reached.drawable quiet rest
+  have kept' : (Windows.History.staged profile .ordinary (program account check) m).1.Kept := by
+    cases profile with
+    | none => exact (stage_kept .ordinary _ m kept).1
+    | some cfg => exact (stage_kept .ordinary _ m kept).2 cfg
+  refine ⟨kept'.idle rest,?_,?_,nobody,fun x mem => ⟨(slots x mem).1,(slots x mem).2.quiet,(slots x mem).2.deaf,(slots x mem).2.idle⟩⟩
+  · intro o w here
+    obtain ⟨k,old,every⟩ := reached.held quiet
+    have stage := (stage_every (p := program account check)
+      ⟨fun _ _ _ _ _ mem => (by cases mem),fun _ _ _ _ eq => (by cases eq)⟩ (fun _ _ h => h.gives) every profile).1
+    change (Windows.History.staged profile .ordinary (program account check) {m with state.declared := old}).1.Every _ _ at stage
+    rw [staged_declared] at stage
+    exact ⟨k,(stage.windows o w here).1.1.1⟩
+  · have watched : ∀ o, ∃ a, Monitored cfg.host m o a := by
+      intro o
+      cases reached with
+      | run run => exact (run.monitored o).elim fun _ h => ⟨_,h.2⟩
+      | accepted run _ _ accepted => exact (run.monitored o).elim fun _ h => ⟨_,accept_monitored accepted h.2⟩
+    have own := hosted fun o => (watched o).elim fun _ prior =>
+      ⟨_,stage_monitored profile .ordinary (program account check) m o prior⟩
+    exact own
 
 /-- **A whole budget** -/
 theorem Sole.budget [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host) (reached : Reached profile account check cfg serialize m)
@@ -278,37 +333,17 @@ theorem Sole.budget [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host) (reache
   | true => rw [publication_still _ _ _ _ idle] at next; exact input.move next.state next.todo
   | false =>
     refine Sole.move ?_ next.state next.todo
-    obtain ⟨nobody,slots⟩ := reached.drawable quiet rest
-    have kept' : (Windows.History.staged profile .ordinary (program account check) m).1.Kept := by
-      cases profile with
-      | none => exact (stage_kept .ordinary _ m kept).1
-      | some cfg => exact (stage_kept .ordinary _ m kept).2 cfg
+    obtain ⟨idle',every,own,nobody,slots⟩ := reached.handed quiet kept rest
     have parts : (Windows.History.staged profile .ordinary (program account check) m).1.state.roster = m.state.roster ∧
         (Windows.History.staged profile .ordinary (program account check) m).1.state.declared = m.state.declared :=
       ⟨(stage_actions profile .ordinary (program account check) m).1,
         congrArg (fun r => r.1.state.declared) (staged_declared profile (program account check) m m.state.declared)⟩
-    refine Sole.published (t := flushed _) (input.move rfl rfl) _ ?_ rfl idle (fun o w here => by rw [kept'.idle rest o w here]) ?_ ?_ nobody
-      fun x mem => ⟨(slots x mem).1,(slots x mem).2.quiet,(slots x mem).2.deaf,(slots x mem).2.idle⟩
-    · change (Windows.History.staged profile .ordinary (program account check) m).1.state.roster.Accounts _
-      rw [parts.1]
-      change m.state.roster.Accounts (Windows.History.staged profile .ordinary (program account check) m).1.state.declared
-      rw [parts.2]; exact dated.accounts
-    · intro o w here
-      obtain ⟨k,old,every⟩ := reached.held quiet
-      have stage := (stage_every (p := program account check)
-        ⟨fun _ _ _ _ _ mem => (by cases mem),fun _ _ _ _ eq => (by cases eq)⟩ (fun _ _ h => h.gives) every profile).1
-      change (Windows.History.staged profile .ordinary (program account check) {m with state.declared := old}).1.Every _ _ at stage
-      rw [staged_declared] at stage
-      exact ⟨k,(stage.windows o w here).1.1.1⟩
-    · have watched : ∀ o, ∃ a, Monitored cfg.host m o a := by
-        intro o
-        cases reached with
-        | run run => exact (run.monitored o).elim fun _ h => ⟨_,h.2⟩
-        | accepted run _ _ accepted => exact (run.monitored o).elim fun _ h => ⟨_,accept_monitored accepted h.2⟩
-      have own := hosted fun o => (watched o).elim fun _ prior =>
-        ⟨_,stage_monitored profile .ordinary (program account check) m o prior⟩
-      intro o w here
-      rw [own.2 o w here]; exact quiet
+    refine Sole.published (t := flushed _) (input.move rfl rfl) _ ?_ rfl idle (fun o w here => by rw [idle' o w here]) every
+      (fun o w here => by rw [own.2 o w here]; exact quiet) nobody slots
+    change (Windows.History.staged profile .ordinary (program account check) m).1.state.roster.Accounts _
+    rw [parts.1]
+    change m.state.roster.Accounts (Windows.History.staged profile .ordinary (program account check) m).1.state.declared
+    rw [parts.2]; exact dated.accounts
 
 /-- What starts when a machine that waited for an input gets one. -/
 private theorem Sole.begins {t : Machine lim} (h : Sole m) (idle : ∀ (o : Owner) w, m.state.windows[o]? = some w → w.host.queue.items = #[])

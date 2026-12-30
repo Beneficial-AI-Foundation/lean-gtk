@@ -2597,23 +2597,27 @@ private theorem focusAt_seated (s : State μ lim α) (f : Focus.State) (m : Bool
     exact seat
   · exact ⟨fun no => (nomatch no),syncMultiline_seat _ m k⟩
 
+/-- The place of an editor of one line: a text field that is alive. -/
+def State.Place (s : State μ lim α) (o : Lifecycle.Owner) : Prop :=
+  o.id.kind = .textField ∧ Lifecycle.owner? s.session o.id = some o
+
 /-- **What an answer to an input does to the mark of the editor.** Whether the view is out of date stays. An editor keeps its
-mark, whatever is typed, and a new one gets it if the view is out of date. -/
+mark, whatever is typed, and a new one gets it if the view is out of date. A new one is for a text field that is alive. -/
 def State.Marks (a b : State μ lim α) : Prop :=
   a.behind = b.behind ∧ ∀ ed, a.editor = some ed →
-    (∃ old, b.editor = some old ∧ old.owner = ed.owner ∧ old.stale = ed.stale) ∨ ed.stale = b.behind
+    (∃ old, b.editor = some old ∧ old.owner = ed.owner ∧ old.stale = ed.stale) ∨ ed.stale = b.behind ∧ b.Place ed.owner
 
 /-- Nothing happened. -/
 theorem State.Marks.refl (s : State μ lim α) : s.Marks s := ⟨rfl,fun ed here => .inl ⟨ed,here,rfl,rfl⟩⟩
 
 /-- One after the other. -/
-theorem State.Marks.trans {a b c : State μ lim α} (x : a.Marks b) (y : b.Marks c) : a.Marks c := by
+theorem State.Marks.trans {a b c : State μ lim α} (x : a.Marks b) (y : b.Marks c) (same : b.session = c.session) : a.Marks c := by
   refine ⟨x.1.trans y.1,fun ed here => ?_⟩
   rcases x.2 ed here with ⟨old,there,owner,stale⟩ | new
   · rcases y.2 old there with ⟨first,at_,owner',stale'⟩ | new
     · exact .inl ⟨first,at_,owner'.trans owner,stale'.trans stale⟩
-    · exact .inr (stale.symm.trans new)
-  · exact .inr (new.trans y.1)
+    · exact .inr ⟨stale.symm.trans new.1,owner ▸ new.2⟩
+  · exact .inr ⟨new.1.trans y.1,by have := new.2; unfold State.Place at this ⊢; rwa [← same]⟩
 
 /-- The same over a turn without a new view. The router may learn in it that the view is out of date, but it does not forget it.
 An editor keeps its mark, and a new one gets it if the view was out of date before. -/
@@ -2622,7 +2626,7 @@ def State.Tags (a b : State μ lim α) : Prop :=
     (∃ old, b.editor = some old ∧ old.owner = ed.owner ∧ old.stale = ed.stale) ∨ ed.stale = b.behind
 
 /-- The same is true over a longer time. -/
-theorem State.Marks.tags {a b : State μ lim α} (h : a.Marks b) : a.Tags b := ⟨fun old => h.1.trans old,h.2⟩
+theorem State.Marks.tags {a b : State μ lim α} (h : a.Marks b) : a.Tags b := ⟨fun old => h.1.trans old,fun ed here => (h.2 ed here).imp_right (·.1)⟩
 
 /-- A turn begins with its input. -/
 theorem State.Tags.after {a b c : State μ lim α} (x : a.Tags b) (y : b.Marks c) : a.Tags c := by
@@ -2630,7 +2634,7 @@ theorem State.Tags.after {a b c : State μ lim α} (x : a.Tags b) (y : b.Marks c
   rcases x.2 ed here with ⟨old,there,owner,stale⟩ | new
   · rcases y.2 old there with ⟨first,at_,owner',stale'⟩ | new
     · exact .inl ⟨first,at_,owner'.trans owner,stale'.trans stale⟩
-    · exact .inr (stale.symm.trans new)
+    · exact .inr (stale.symm.trans new.1)
   · exact .inr (new.trans y.1)
 
 /-- A change of the focus marks a new editor if the view is out of date, and no other. -/
@@ -2644,8 +2648,19 @@ theorem focusAt_marks (s : State μ lim α) (f : Focus.State) (m : Bool) (p : Op
     unfold syncEditor at ok
     simp only [bind,Except.bind,pure,Except.pure,throw,throwThe,MonadExceptOf.throw] at ok
     split at ok <;> try cases ok
+    rename_i t _
     split at ok <;> try cases ok
+    rename_i kind
     split at ok <;> try cases ok
+    rename_i o life
+    have place : s.Place o := by
+      have mine : o.id = t.id := by
+        have life := life
+        unfold Lifecycle.owner? at life
+        split at life
+        · exact congrArg (·.id) (Option.some.inj life).symm
+        · cases life
+      exact ⟨by rw [mine]; exact (by simpa using kind : t.node.source.kind = .textField),by rw [mine]; exact life⟩
     revert ok
     generalize kept : Option.filter _ _ = current
     cases current with
@@ -2660,7 +2675,7 @@ theorem focusAt_marks (s : State μ lim α) (f : Focus.State) (m : Bool) (p : Op
       intro ok
       repeat' split at ok
       all_goals try contradiction
-      all_goals cases ok; exact .inr rfl
+      all_goals cases ok; exact .inr ⟨rfl,place⟩
   · exact ⟨rfl,fun _ no => nomatch no⟩
 
 private theorem Except.map_ok {β γ : Type} {x : Result β} {f : β → γ} {z : γ} (ok : x.map f = .ok z) :
@@ -2755,7 +2770,7 @@ private theorem Tame.type {s : State μ lim α} {old new : Editor lim} (here : s
 private theorem Tame.trans {a b c : State μ lim α} (x : Tame a b) (y : Tame b c) : Tame a c :=
   ⟨x.1.trans y.1,fun g held => let ⟨_,h,e⟩ := x.2.1 g held; let ⟨k,h',e'⟩ := y.2.1 _ h; ⟨k,h',e.trans e'⟩,
     x.2.2.1.trans y.2.2.1,x.2.2.2.1.trans y.2.2.2.1,x.2.2.2.2.1.trans y.2.2.2.2.1,x.2.2.2.2.2.1 ∘ y.2.2.2.2.2.1,
-    x.2.2.2.2.2.2.trans y.2.2.2.2.2.2⟩
+    x.2.2.2.2.2.2.trans y.2.2.2.2.2.2 y.2.2.2.2.1⟩
 
 private theorem Tame.pinch {a b : State μ lim α} (x : Tame a b) : a.pinch = b.pinch := x.2.2.1
 
@@ -4767,7 +4782,7 @@ private def Sits (a b : State μ lim α) : Prop := a.session = b.session ∧ (b.
 private theorem Tame.sits {a b : State μ lim α} (h : Tame a b) : Sits a b := h.2.2.2.2
 
 private theorem Sits.trans {a b c : State μ lim α} (x : Sits a b) (y : Sits b c) : Sits a c :=
-  ⟨x.1.trans y.1,x.2.1 ∘ y.2.1,x.2.2.trans y.2.2⟩
+  ⟨x.1.trans y.1,x.2.1 ∘ y.2.1,x.2.2.trans y.2.2 y.1⟩
 
 private theorem pointer_sits (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
     Sits (pointer cfg s e).state s := by
@@ -4843,7 +4858,7 @@ private theorem deliver_sits (cfg : Config μ lim α) (es : List Event) (o : Out
       · rw [eq]
         exact (fieldAnswer_tame _ _ _ _ _ _ live).sits
     have rest := ih (deliver cfg o e)
-    refine ⟨fun h => rest.1 ?_,rest.2.trans one.2.2⟩
+    refine ⟨fun h => rest.1 ?_,rest.2.trans one.2.2 rfl⟩
     have seat := one.2.1 h
     unfold State.Seated at seat
     rw [one.1] at seat
@@ -4926,12 +4941,12 @@ theorem rescale_marks (cfg : Config μ lim α) (s : State μ lim α) (ratio : Ra
     (rescale cfg s ratio).state.Marks s := by
   unfold rescale
   extract_lets told s' cancelled result edge point
-  have ended : cancelled.state.Marks s' := by
+  have ended : cancelled.state.session = s'.session ∧ cancelled.state.Marks s' := by
     dsimp only [cancelled]
     split
-    · exact .refl _
-    · exact (dispatch_tame ..).2.2.2.2.2.2
-  exact ((cancel_tame ..).2.2.2.2.2.2 : result.state.Marks cancelled.state).trans ended
+    · exact ⟨rfl,.refl _⟩
+    · exact ⟨(dispatch_tame ..).2.2.2.2.1,(dispatch_tame ..).2.2.2.2.2.2⟩
+  exact ((cancel_tame ..).2.2.2.2.2.2 : result.state.Marks cancelled.state).trans ended.2 ended.1
 
 /-- The end of a window says nothing new. -/
 theorem close_behind (cfg : Config μ lim α) (s : State μ lim α) : (close cfg s).state.behind = s.behind := rfl

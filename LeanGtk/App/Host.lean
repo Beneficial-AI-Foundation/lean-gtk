@@ -1000,6 +1000,11 @@ theorem close_route (cfg : Config μ lim) (s : State μ lim) :
   simp only [close,arm]
   split <;> exact ⟨rfl,rfl⟩
 
+/-- Nor has it an editor. -/
+theorem close_editor (cfg : Config μ lim) (s : State μ lim) : (close cfg s).state.route.editor = none := by
+  simp only [close,arm]
+  split <;> rfl
+
 /-- An input marks each new editor if the view is out of date, and no other. -/
 theorem input_marks (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim) (s : State μ lim) (e : HostInput μ ρ) :
     (input p model cfg s e).state.route.Marks s.route := by

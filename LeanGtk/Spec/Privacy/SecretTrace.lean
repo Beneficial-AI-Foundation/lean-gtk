@@ -5,8 +5,8 @@ import LeanGtk.App.LoginTrace
 `login_public_trace` is what milestone 8 is for. It joins the statements about one call (`Spec/Privacy/LoginStep.lean`) from the launch
 to any later moment. `login_trace_inputs` shows that it is about something: passwords that differ are among the inputs it allows.
 
-**Not said.** That the machine keeps nothing of a session after a logout is about what the machine holds and not about what an
-observer sees, so it is not said here. -/
+What the machine still holds after a logout is another question than what an observer sees. `login_logout_forgets`
+(`Spec/Privacy/LoginLogout.lean`) answers it. -/
 
 namespace LeanGtk.Spec
 
