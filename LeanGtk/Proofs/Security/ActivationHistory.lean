@@ -813,7 +813,7 @@ open Wayland.Loop
 /-- C-1, B-7. Project each initialized prefix and its next response. -/
 theorem wayland_loop_history : Spec.wayland_loop_history := by
   intro σ μ ε ρ τ δ lim p cfg mode s
-  refine ⟨fun ok => loop_start_history ok,fun d run => ?_⟩
+  refine ⟨fun _ ok => loop_start_history ok,fun d run => ?_⟩
   obtain ⟨calls,prior⟩ := run.follow
   refine ⟨⟨calls,prior,prior.sound.2.2,prior.sound.2.1⟩,?_⟩
   intro sample a result desk ok answer

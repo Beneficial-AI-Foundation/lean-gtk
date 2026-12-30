@@ -970,6 +970,7 @@ The cases "bus" of `core.stress` run 1 000 000 array elements, 500 000 dictionar
 | `X11/Host`: `copies`, `commands` | One for each segment of a step, and one for each output, at most `Limits.eventQueue` | | `shared_memory_step`, `display_output_bounded` |
 | `X11/Host.farewell` | At most 4 tries | The rest is dropped | |
 | `Wayland/Registry`, `Wayland/XkbKeymap` (`keycode`, `keycodes`) | Levels of a balanced tree | | `wayland_tables_work`, `wayland_keymap_work` |
+| `Authentication.Hold.event` | Levels of a balanced tree of the keys that are down | At most `Limits.eventQueue` keys. A press beyond that passes, and its release is lost if it comes after a password prompt | |
 | `Wayland/DataDevice.Request.encodeAll` | The requests of one step. The source fixes their number | | |
 | `Wayland/Seat.words`, all functions `…W`, `Backend.History.applied` | For statements only | | |
 | `Mac/Loop.readOn` | One for each record that waited, at most `Limits.eventQueue` | The rest stays for the next wait | `mac_wait_bounded` |

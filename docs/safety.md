@@ -1080,14 +1080,14 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Shm.lean` | 36 | Memory shared with a local X server |
 | `LeanGtk/Driver/Mac.lean` | 67 | Native AppKit bindings |
 | `LeanGtk/Driver/Worker.lean` | 26 | Worker loop, cleanup and task handles |
-| `LeanGtk/Driver/Wayland.lean` | 93 | Wayland socket, pool and pipe bindings, wake-up for late answers |
+| `LeanGtk/Driver/Wayland.lean` | 97 | Wayland socket, pool and pipe bindings, wake-up for late answers |
 | `LeanGtk/Driver/AudioSession.lean` | 58 | Session type, worker thread on a socket pair |
 | `LeanGtk/Driver/Audio.lean` | 136 | Sound session on Linux: mutex, cookie reads; budget 150 |
 | `LeanGtk/Driver/DeviceAudio.lean` | 156 | Sound session on macOS and Windows: mutex, native streams, shutdown |
 | `LeanGtk/Driver/MacAudio.lean` | 39 | AudioToolbox bindings |
 | `LeanGtk/Driver/Win.lean` | 95 | Win32 window bindings |
 | `LeanGtk/Driver/WinAudio.lean` | 49 | WASAPI bindings, worker on an event |
-| **Lean driver total** | **2164** | 1726 without sound |
+| **Lean driver total** | **2168** | 1730 without sound |
 | `c/lgtk_posix_common.h` | 169 | Shared socket IO, wake-up pair, polling, user ID and clock |
 | `c/lgtk_posix.c` | 120 | Linux connection and bounded directory reads, 289 lines including the shared header |
 | `c/lgtk_shm.c` | 106 | Sealed memory and its descriptor for the X server |

@@ -35,7 +35,9 @@ With `late` the handler in it takes the effects in place of `effect`, and may le
 answered later from another thread (`Driver.Late`).
 
 With `authentication` the requests in the effects of the program go to the authentication service of the desktop
-(`Driver.Authentication`, docs/authentication.md), and not to `effect` or `late`. -/
+(`Driver.Authentication`, docs/authentication.md), and not to `effect` or `late`. From such a request on the program
+gets no keys, until the user presses a button of the pointer or types nothing for `Limits.promptQuiet` after the end of
+the request (`Authentication.Hold`). -/
 def run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Config μ lim)
     (effect : ε → IO (Option ρ) := fun _ => throw (.userError "missing app effect handler"))
     (mode : Runtime.Mode μ := .ordinary) (late : Option (LateEffects ε ρ) := none)
@@ -62,9 +64,11 @@ def run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Con
       pipeRead := fun e key cap => try .ok <$> pipeRead e key cap
         catch why => return .error (.protocol "Wayland" s!"clipboard pipe: {why}")
       jobs := jobOps effect late }
+    -- After a question the loop keeps keys away from the program, until the user is done with the prompt.
+    let asks := fun e => authentication.any (·.asks e)
     -- `drive` keeps the state it was given until the next one is there. So it only gets what the cleanup
     -- needs, and the live state, with the bytes of an open read, has one owner.
-    let first : State σ μ ε ρ (_root_.Task μ) Endpoint lim ← checked (start p cfg mode)
+    let first : State σ μ ε ρ (_root_.Task μ) Endpoint lim ← checked (start p cfg mode asks)
     let live ← IO.mkRef (some first)
     drive first.calm (fun _ => do
       let some s ← live.swap none | throw (.userError "Wayland state in use")

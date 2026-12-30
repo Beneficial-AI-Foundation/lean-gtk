@@ -58,6 +58,6 @@ run=("$image" python3 -I "/test/authentication-fixtures/$test")
 [[ $test == gnome.py ]] || timeout -k 5 60 docker run --name "$name" "${common[@]}" "${run[@]}" --outside "$@"
 # systemd finds the session of a process by the name of its control group, unless process 1 is in the same one.
 docker run -d --rm --name "$name-init" --network none "$image" sleep 300 >/dev/null
-timeout -k 5 150 docker run --name "$name" "${common[@]}" --pid "container:$name-init" --cgroupns host \
+timeout -k 5 240 docker run --name "$name" "${common[@]}" --pid "container:$name-init" --cgroupns host \
   --cgroup-parent /lgtk-auth.slice/user-1000.slice/session-lgtk.scope "${run[@]}" "$@"
 echo "test-auth: OK, $what: $(grep -E '^(polkitd|gnome-shell)=' "$packages" | paste -sd " ")"

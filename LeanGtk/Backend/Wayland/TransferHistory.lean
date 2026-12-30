@@ -550,7 +550,7 @@ and completed readers rather than deduplicating equal callbacks. -/
 inductive ReaderLog (p : Program σ μ ε ρ) (cfg : Config μ lim) (mode : Runtime.Mode μ)
     (startTime : Instant) : List (Call μ ρ) → State σ μ ε ρ lim × Output μ ε →
       List (Commands.Receipt μ ε) → List (Transfer.Reader μ lim) → Prop where
-  | start {pair} : Backend.start p cfg mode startTime = .ok pair →
+  | start {pair} {asks : ε → Bool} : Backend.start p cfg mode startTime asks = .ok pair →
       ReaderLog p cfg mode startTime [] pair (reported pair.2) []
   | next {calls prev pair op records closed} :
       ReaderLog p cfg mode startTime calls prev records closed →

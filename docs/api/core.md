@@ -85,6 +85,7 @@ refers to.
 - `.secretLength` — `Limits.secretLength`: characters in a field for a secret.
 - `.secretCharacterBytes` — `Limits.secretCharacterBytes`: bytes in one character of a field for a secret.
 - `.secureHold` — `Limits.secureHold`: longest press on a secure action, nanoseconds.
+- `.promptQuiet` — `Limits.promptQuiet`: time without a key after a password prompt, nanoseconds.
 
 ### `Limits`
 
@@ -132,6 +133,7 @@ The resource limits of Plan.md §3.7. All sizes are counts or bytes; all duratio
 - `secretLength : Nat := 16384` — Most characters (extended grapheme clusters) in a field for a secret, such as a password. Default 16 384. Whoever lowers `paragraphBytes` should lower this too: the product with `secretCharacterBytes` should not be above it. Otherwise a text can be refused because of its bytes, which shows more of it than its length.
 - `secretCharacterBytes : Nat := 1024` — Most bytes of UTF-8 in one character of such a field. A letter has 1 to 4 and the longest emoji about 40, but a character may have any number of accents. Default 1 024.
 - `secureHold : Nat := 10000000000` — How long a press on a secure action may last, in nanoseconds. A press that is held this long or longer is cancelled, and its release does nothing. Default 10 s. Lower it with care: some people need seconds for one click.
+- `promptQuiet : Nat := 2000000000` — After a question to the authentication service of the desktop, keys come back to the program when none was pressed for this time, in nanoseconds. A press of the pointer brings them back at once. Default 2 s: longer than the gaps between the keys of somebody who types a password, and short enough for somebody without a pointer, who has to wait. Somebody who stops for longer in the middle of a password is not protected. Raise it for people who type slowly.
 
 ### `Limits.default`
 
