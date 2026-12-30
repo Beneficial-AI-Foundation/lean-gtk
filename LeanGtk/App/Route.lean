@@ -8015,6 +8015,19 @@ theorem batch_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s :
     (now : Instant) (raw : List RawEvent) : (batch cfg s now raw).Says P Q :=
   folded given gives (s := {s with activation := s.activation.tick lim now}) h _ _ _ _ _
 
+/-- What the clock, the appearance, the scale, full screen and the timers tell the subscriptions. -/
+theorem news_gives {subs : List (Sub μ)} (given : ∀ s ∈ subs, s.Gives Q) :
+    (∀ info, ∀ m ∈ frames subs info, Q m) ∧ (∀ a, ∀ m ∈ appearance subs a, Q m) ∧
+      (∀ value, ∀ m ∈ scale subs value, Q m) ∧ (∀ on, ∀ m ∈ fullScreen subs on, Q m) ∧
+        ∀ x ∈ periodic subs, Q x.2.2 := by
+  refine ⟨fun _ m mem => ?_,fun _ m mem => ?_,fun _ m mem => ?_,fun _ m mem => ?_,fun x mem => ?_⟩
+  all_goals
+    obtain ⟨s,here,said⟩ := List.mem_filterMap.mp mem
+    split at said <;> cases said
+  all_goals first
+    | exact given _ here _
+    | exact given _ (List.fst_mem_of_mem_zipIdx here)
+
 /-- One native event. -/
 theorem native_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α} (h : s.Every P)
     (now : Instant) (raw : RawEvent) : (native cfg s now raw).Says P Q := batch_says given gives h now [raw]
