@@ -3415,10 +3415,13 @@ structure Admitted (m t : Machine σ μ ε ρ lim) : Prop where
     (m.state.windows[o]?).map (·.cfg.host)
   renewals : ∀ o : Owner, (t.state.windows[o]?).map (·.renewal) =
     (m.state.windows[o]?).map (·.renewal)
+  trees : ∀ o : Owner, (t.state.windows[o]?).map (·.tree) =
+    (m.state.windows[o]?).map (·.tree)
   scope : t.scope = m.scope
 
 private theorem Admitted.refl (m : Machine σ μ ε ρ lim) : Admitted m m :=
-  ⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,fun _ => rfl,rfl,fun _ => rfl,rfl,fun _ => rfl,fun _ => rfl,rfl⟩
+  ⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,fun _ => rfl,rfl,fun _ => rfl,rfl,fun _ => rfl,fun _ => rfl,
+    fun _ => rfl,rfl⟩
 
 private theorem target_admitted {m t : Machine σ μ ε ρ lim} {o : Owner} {e : HostInput μ ρ}
     (h : target m o e = .ok t) : Admitted m t := by
@@ -3483,6 +3486,14 @@ private theorem assist_admitted (m : Machine σ μ ε ρ lim) (o : Owner) (a : A
         · rename_i same
           cases eq_of_beq same
           rw [there]; rfl
+        · rfl
+      trees := fun x => by
+        dsimp only
+        rw [Std.HashMap.getElem?_insert]
+        split
+        · rename_i same
+          cases eq_of_beq same
+          rw [there]; rfl
         · rfl }
 
 /-- An accepted input changes nothing but the list of turns, the shared clock and appearance, and
@@ -3520,6 +3531,24 @@ theorem accept_admitted {m t : Machine σ μ ε ρ lim} {input : Input μ ρ} {e
       exact {Admitted.refl m with }
     | _ => cases h; exact {Admitted.refl m with }
   · contradiction
+
+/-- A request to open a window again waits without an input. -/
+theorem accept_reopen {m t : Machine σ μ ε ρ lim} {input : Input μ ρ} {errors : List Error}
+    (h : accept m input = .ok (t,errors)) : t.reopen = m.reopen ∨ t.todo = m.todo := by
+  have aimed {m t : Machine σ μ ε ρ lim} {o : Owner} {e : HostInput μ ρ} (ok : target m o e = .ok t) : t.reopen = m.reopen := by
+    unfold target at ok
+    split at ok <;> cases ok
+    rfl
+  simp only [accept,bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  cases input with
+  | assist => cases h; unfold assist; split <;> exact .inl rfl
+  | _ =>
+    dsimp only at h
+    repeat' split at h
+    all_goals first
+      | contradiction
+      | (cases h; first | exact .inl rfl | exact .inr rfl | (have same := aimed ‹target m _ _ = .ok _›; exact .inl same))
 
 /-- The errors of `accept` come first and change nothing else. -/
 theorem Turn.report {mode : Runtime.Mode μ} {p : Program σ μ ε ρ} {m next : Machine σ μ ε ρ lim}
@@ -4686,6 +4715,7 @@ structure Scheduled (before after : Machine σ μ ε ρ lim × Output μ ε) : P
       after.1.clipboard = some (o,.paste ticket))
   privileged : privilegedRecords after.2 = privilegedRecords before.2
   changed : after.1.changed = before.1.changed
+  reopen : after.1.reopen = before.1.reopen
 
 /-- An empty slot may acquire a field ticket here. A privileged clipboard
 write is neither created nor lost during scheduling. -/
@@ -4701,7 +4731,7 @@ private theorem ordinaryAsk (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
   have exactRecords := ask_privileged m out
   obtain ⟨clip,pastes,rs,tickets,eq,delivered,less,_⟩ := ask_spec m out
   rw [eq] at exactRecords ⊢
-  refine ⟨rfl,rfl,rfl,rfl,rfl,?_,exactRecords,rfl⟩
+  refine ⟨rfl,rfl,rfl,rfl,rfl,?_,exactRecords,rfl,rfl⟩
   rcases delivered with ⟨_,same⟩ | ⟨free,pre,x,post,issued,_,stored,_⟩
   · exact .inl same
   have mem : x ∈ tickets.map (fun y => (y.1,Commands.Receipt.paste (ε := ε) y.2)) := by
@@ -4725,12 +4755,12 @@ private theorem checkedAsk (cfg : Restricted.Profile) (m : Machine σ μ ε ρ l
   split
   · exact ordinaryAsk _ _
   · split
-    · exact ⟨rfl,rfl,rfl,rfl,rfl,.inl rfl,rfl,rfl⟩
+    · exact ⟨rfl,rfl,rfl,rfl,rfl,.inl rfl,rfl,rfl,rfl⟩
     split
-    · exact ⟨rfl,rfl,rfl,rfl,rfl,.inl rfl,rfl,rfl⟩
+    · exact ⟨rfl,rfl,rfl,rfl,rfl,.inl rfl,rfl,rfl,rfl⟩
     · rename_i cap _ _ _
       have same := keep cap (m.pastes.filter (m.state.roster.live ·.1)) a
-      exact ⟨rfl,rfl,rfl,same.1,same.2.1,.inl rfl,same.2.2,rfl⟩
+      exact ⟨rfl,rfl,rfl,same.1,same.2.1,.inl rfl,same.2.2,rfl,rfl⟩
 
 private theorem checkedAsk_processed (cfg : Restricted.Profile) (m : Machine σ μ ε ρ lim) (a : Output μ ε) :
     (Restricted.checkedAsk cfg.policy m a).2.processed = a.processed := (checkedAsk cfg m a).processed
@@ -4745,19 +4775,20 @@ theorem output_history (profile : Option Restricted.Profile) (mode : Runtime.Mod
       b.1.pastes = (beforeOutput profile mode p portion).1.pastes ∧
       b.1.clipboard = (beforeOutput profile mode p portion).1.clipboard := by
     simp only [b,advanceWith,beforeOutput,publication]
-    split <;> exact ⟨⟨rfl,rfl,rfl,rfl,rfl,.inl rfl,rfl,rfl⟩,rfl,rfl⟩
+    split <;> exact ⟨⟨rfl,rfl,rfl,rfl,rfl,.inl rfl,rfl,rfl,rfl⟩,rfl,rfl⟩
   have last : Scheduled b (afterStage profile mode p portion) := by
     cases profile with
     | none => exact ordinaryAsk _ _
     | some cfg =>
       have h := checkedAsk cfg b.1 b.2
       exact ⟨h.state,h.todo,h.waiting,h.events,h.processed,h.clipboard,
-        (release_privileged cfg _).trans h.privileged,h.changed⟩
+        (release_privileged cfg _).trans h.privileged,h.changed,h.reopen⟩
   obtain ⟨first,pastes,slot⟩ := schedule
   exact ⟨last.state.trans first.state,last.todo.trans first.todo,last.waiting.trans first.waiting,
     last.events.trans first.events,last.processed.trans first.processed,
     by rw [← slot,← pastes]; exact last.clipboard,
-    last.privileged.trans first.privileged,last.changed.trans first.changed⟩
+    last.privileged.trans first.privileged,last.changed.trans first.changed,
+    last.reopen.trans first.reopen⟩
 
 /-- No event of the display waits for its turn. What a budget leaves for the next one is the rest of the
 messages, never the event itself. -/
@@ -4885,7 +4916,7 @@ theorem complete_calm {m t : Machine σ μ ε ρ lim} {o : Owner} {msg : Option 
   · cases ok; exact calm
 
 
-private theorem slot_live (s : WindowRoster.State) (ws : WindowSet μ) (c : Changes)
+theorem slot_live (s : WindowRoster.State) (ws : WindowSet μ) (c : Changes)
     (slot : Slot μ) (mem : slot ∈ (WindowRoster.reconcile s ws c).slots) :
     (WindowRoster.reconcile s ws c).state.live slot.owner = true := by
   have key := ((reconcile_slots s ws c).2 slot mem).2
@@ -5288,6 +5319,11 @@ theorem publicationIdle_calm {m : Machine σ μ ε ρ lim} (idle : publicationId
   rw [stored] at none_
   simp only [Option.any_some,Bool.or_eq_true,not_or,Bool.not_eq_true] at none_
   exact none_.1.1.1
+
+/-- Nor was it asked to open a window again. -/
+theorem publicationIdle_reopen {m : Machine σ μ ε ρ lim} (idle : publicationIdle m = true) : m.reopen = [] := by
+  simp only [publicationIdle,quiet,Bool.and_eq_true] at idle
+  exact List.isEmpty_iff.mp idle.1.2
 
 /-- Subscriptions supplied to repaint on the selected branch, including
 shutdown and failed validation. -/

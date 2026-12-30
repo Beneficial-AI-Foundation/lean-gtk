@@ -919,6 +919,13 @@ theorem Reached.held [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host) (h : R
   obtain ⟨a,_,paced⟩ := (h.good quiet).1.paced
   exact ⟨a,paced.every⟩
 
+/-- The same with a bound: a view or a message is of a field that the program has already had. -/
+theorem Reached.held_upto [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host) (h : Reached profile account check cfg serialize m) :
+    ∃ k old, k ≤ m.state.model.shown.field ∧ ({m with state.declared := old} : Machine lim).Every (Held k) (Sent k) := by
+  obtain ⟨a,_,paced⟩ := (h.good quiet).1.paced
+  obtain ⟨old,every⟩ := paced.every
+  exact ⟨a,old,Nat.le_trans paced.order paced.now,every⟩
+
 /-- The settings of the application and of each window are those of the launch. -/
 theorem Reached.settings (h : Reached profile account check cfg serialize m) :
     m.state.cfg.host = cfg.host ∧ ∀ (o : Owner) w, m.state.windows[o]? = some w → w.cfg.host = cfg.host := by

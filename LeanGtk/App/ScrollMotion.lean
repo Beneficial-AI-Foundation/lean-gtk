@@ -459,6 +459,27 @@ theorem Output.applyTo_every {P : Handlers μ → Prop} (out : Output) (session 
   · exact h
   · exact install_every out session h
 
+private theorem install_looks {P : NodeId → Nature μ → Prop} (out : Output) (session : Lifecycle.Session μ) (r : Retained μ) :
+    Nested.Every (fun u : Retained μ => P u.id u.nature) (install out session r) ↔ Nested.Every (fun u : Retained μ => P u.id u.nature) r := by
+  induction r using Nested.induct with | step r ih =>
+  rw [install]
+  refine ⟨fun h => .node (P := fun u : Retained μ => P u.id u.nature) h.own fun c mem => (ih c mem).mp (h.kid ?_),
+    fun h => .node (P := fun u : Retained μ => P u.id u.nature) h.own fun c mem => ?_⟩
+  · simp only [Nested.kids,Array.toList_map,List.mem_map]
+    exact ⟨⟨c,Array.mem_toList_iff.mp mem⟩,Array.mem_toList_iff.mpr (Array.mem_attach _ _),rfl⟩
+  · simp only [Nested.kids,Array.toList_map,List.mem_map] at mem
+    obtain ⟨d,_,rfl⟩ := mem
+    have mem : d.val ∈ Nested.kids r := Array.mem_toList_iff.mpr d.property
+    exact (ih d.val mem).mpr (h.kid mem)
+
+/-- Scroll positions change neither the identity nor the nature of a view. -/
+theorem Output.applyTo_looks {P : NodeId → Nature μ → Prop} (out : Output) (session : Lifecycle.Session μ) (r : Retained μ) :
+    Nested.Every (fun u : Retained μ => P u.id u.nature) (out.applyTo session r) ↔ Nested.Every (fun u : Retained μ => P u.id u.nature) r := by
+  unfold applyTo
+  split
+  · exact .rfl
+  · exact install_looks ..
+
 /-! ## No scroll position depends on a private text (review/PLAN.md §4b) -/
 
 /-- What the scroll motion reads of two routes agrees, if `g` hides the private texts of their views. -/
