@@ -177,19 +177,17 @@ in the private text alone, and so do their declarations. Then the publisher does
 
 **What it asks**, besides quiet settings and a window without waiting messages (the publisher runs only when nothing waits):
 * before the publication the editor is in step with the secret in both runs or in neither (`login_step_level` keeps that);
-* **not proved for every run** (`Login.Drawable`; a test looks at the text on the screen in real runs): the declaration is that of the program, for its model of
-  now or an older one. If the window is up to date or gets a new view, it has the private text of now. So has the view on
-  the screen if the window is up to date and nothing has to be drawn.
+* what `Login.Drawable` says of each run: the declaration is that of the program, for its model of now or an older one. If the
+  window is up to date or gets a new view, it has the private text of now. So has the view on the screen if the window is up to
+  date and nothing has to be drawn.
 
-**One case is known in which the last condition fails.** The program's declaration was refused by a limit, and then the host
-closes a window and opens it again. The new window shows the old declaration and counts as up to date. The statement says
-nothing about that window until the program declares again. -/
+Except for the editor that is in step, all this holds in every run with quiet settings (`login_step_drawable`). -/
 def login_step_publish : Prop :=
   ∀ {lim : Limits} (account : String) (a b : Login.Model) (o : WindowRoster.Owner) (v w : WindowState Login.Msg lim)
     (x y : WindowRoster.Slot Login.Msg) (failed changed : Bool) (native : WindowKey → List (Sub Login.Msg)),
     Login.WindowAlike v w → Login.DeclaredAlike lim x.window y.window → Login.Quiet lim v.cfg.host → v.subscriptions = [] →
     (∀ key, native key = []) → v.host.queue.items.toList = [] →
-    Login.Drawable account a o changed v x.window → Login.Drawable account b o changed w y.window →
+    Login.Drawable account a o failed changed v x.window → Login.Drawable account b o failed changed w y.window →
     Login.level a v.host [] = Login.level b w.host [] →
       let p := History.paint .ordinary failed changed native (x,v)
       let q := History.paint .ordinary failed changed native (y,w)
@@ -197,6 +195,33 @@ def login_step_publish : Prop :=
       (∀ z ∈ p.state.host.queue.items.toList ++ p.retry, z.message.Plain) ∧
       ∀ later later', Pairs (Host.Pending.Alike (Login.Msg.Alike lim)) later later' → (∀ z ∈ later, z.message.Plain) →
         Login.level a p.state.host later = Login.level b q.state.host later'
+
+/-- PRIMARY SPEC
+X-6, C-5. **What the publication of a window asks holds in every run.** The machine is one that a run of the sign-in program
+reaches with quiet settings, or the one that has just accepted the next input (`Login.Reached`), with or without a restricted
+profile. The input and its messages are worked off (`History.staged`), and nothing waits any more, so the publisher runs. Then
+for each window that it selects (`History.selection`):
+
+* The window has quiet settings, hears no subscription, gets none, and no message waits in it.
+* The handlers and the views are those of the program (`Login.Drawable.ready`).
+* If the declaration was accepted, it is that of the program for its model of now or for an older one. A window that is up to
+  date, or that gets a new view, has the private text of now, in the declaration and on the screen.
+
+So `login_step_publish` applies to each window of such a run as it stands. It covers also a window that the host closed and
+opened again after a limit had refused a declaration: that window knows that its declaration is an old one.
+
+The default restricted launch on X11 (`Windows.Restricted.Scoped.Trail`) is not covered. The host must bring no edit of the password by
+itself (`Login.Brings`), as in `login_step_run`. -/
+def login_step_drawable : Prop :=
+  ∀ {lim : Limits} (account : String) (check : String → Login.Outcome) (profile : Option Restricted.Profile)
+    (cfg : Runtime.Config Login.Msg lim) (serialize : Bool) (m : Login.Machine lim), Login.Quiet lim cfg.host →
+    Login.Reached profile account check cfg serialize m →
+      let p := Login.program account check
+      let next := (History.staged profile .ordinary p m).1
+      next.busy = false → (∀ key, History.heard p next key = []) ∧
+        ∀ x ∈ (History.selection p next).2.2.1.toList,
+          Login.Drawable account next.state.model x.1.owner (History.refused p next) (History.remodelled p next) x.2 x.1.window ∧
+          Login.Quiet lim x.2.cfg.host ∧ x.2.subscriptions = [] ∧ x.2.host.queue.items.toList = []
 
 /-- PRIMARY SPEC
 X-6, C-5. **The start of a turn: an input is accepted** (`Windows.accept`). `m` is a machine that a run of the sign-in program

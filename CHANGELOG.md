@@ -34,7 +34,8 @@
   the program as before. A text field made by hand without `onChange` sends no message, so it now keeps what was typed.
 * **Changed, password fields:** if a `SecureField` gets the keyboard while an old view is on the screen, because the last one could
   not be made, the next view that can be made always gives it the text of the program, with the caret at the end and no undo
-  history. Until now this happened only if the two texts differed, which showed whether they did.
+  history. Until now this happened only if the two texts differed, which showed whether they did. This holds also in a window
+  that was closed and opened again while the last view could not be made.
 * **Changed:** after the window or the connection is lost, the turns that are left have the same limits as all others. A program that
   still adds commands above a limit then ends with that error. In the embedding, `.native (.window .closed)` can be refused
   for this reason; then drop the session.

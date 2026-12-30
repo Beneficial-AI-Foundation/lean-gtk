@@ -129,7 +129,7 @@ theorem Bare.staged {m : Machine lim} (bare : Bare m) (routed : Routed m) :
           exact (Runtime.update_subs .ordinary (program account check) (m.single w) _ [] i m.drive).trans (bare.windows o w there)
         · exact bare.windows q v here
 
-private theorem no_subs {m : Machine lim} (none_ : m.state.subscriptions = []) (delta : Delta Msg) (failure : Option Error) :
+theorem no_subs {m : Machine lim} (none_ : m.state.subscriptions = []) (delta : Delta Msg) (failure : Option Error) :
     publicationSubs (program account check) m delta failure = [] := by
   unfold publicationSubs
   repeat' split
@@ -316,10 +316,10 @@ private theorem Paced.staged [Unicode.LineEndsAlone] {a b : Nat} {m : Machine li
       · exact h.roots o w here r root
 
 /-- The settings of each window are those of the launch. -/
-private def Hosted (host : Host.Config Msg lim) (m : Machine lim) : Prop :=
+def Hosted (host : Host.Config Msg lim) (m : Machine lim) : Prop :=
   m.state.cfg.host = host ∧ ∀ (o : Owner) w, m.state.windows[o]? = some w → w.cfg.host = host
 
-private theorem hosted {host : Host.Config Msg lim} {m : Machine lim} (watched : ∀ o, ∃ a, Monitored host m o a) : Hosted host m := by
+theorem hosted {host : Host.Config Msg lim} {m : Machine lim} (watched : ∀ o, ∃ a, Monitored host m o a) : Hosted host m := by
   refine ⟨(watched ⟨.main,0⟩).elim fun _ h => h.1,fun o w there => ?_⟩
   obtain ⟨a,_,holds⟩ := watched o
   rw [there] at holds
