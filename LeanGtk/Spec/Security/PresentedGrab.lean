@@ -128,15 +128,28 @@ def grab_ends : Prop :=
         accept n.node.source = false) → ¬n.Eligible accept at'
 
 /-- PRIMARY SPEC
-H-4. What leaves a grab alone. Every input that is not an event of the display keeps it: time, answers of
-the clipboard, a staged scale, messages. A publisher that shows no new view keeps it too, unless it ends
+H-4, H-8. What leaves a grab alone. Every input that is neither an event of the display nor the time keeps
+it: answers of the clipboard, a staged scale, messages. Time keeps it too, with one exception. If the
+holder is a protected view and its press began `Limits.secureHold` ago or longer, then time ends the hold
+with one cancellation. That is measured on the input clock of the window. A publisher that shows no new view keeps it too, unless it ends
 the window. That covers a view that failed, a waiting retry, an idle turn and a repair of the focus. A
 request for the focus keeps it as well. -/
 def grab_quiet : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ),
     (∀ (s : Runtime.State σ μ lim) (i : HostInput μ ρ), s.host.route.Anchored → (∀ raw, i ≠ .native raw) →
+      (∀ t, i ≠ .clock t) →
       Runtime.inputSent s i = [] ∧ Grab.token (Runtime.receiveInput p s i).state.route.grab =
         Grab.token s.host.route.grab) ∧
+    (∀ (s : Runtime.State σ μ lim) (t : Instant) (h : Grab.Held μ lim), s.host.route.Anchored →
+      s.host.route.grab = some h →
+      let r := s.host.route
+      let late := r.approved.isSome = true ∧
+        r.approvedAt + lim.secureHold ≤ max r.activation.now (max s.host.clock.now t)
+      let i : HostInput μ ρ := .clock t
+      (¬late → Runtime.inputSent s i = [] ∧
+        (Runtime.receiveInput p s i).state.route.grab = some h) ∧
+      (late → Runtime.inputSent s i = [⟨h.recipient,.cancel h.button⟩] ∧
+        (Runtime.receiveInput p s i).state.route.grab = none)) ∧
     (∀ (incoming : Host.Output μ lim) (w : Runtime.Work σ μ ε lim), w.state.host.route.Anchored →
       let post := Runtime.publish mode p incoming w
       post.published = false → (incoming.retry.isEmpty && w.state.ending) = false →

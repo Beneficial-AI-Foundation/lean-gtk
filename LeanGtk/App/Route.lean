@@ -307,6 +307,8 @@ structure State (μ : Type) (lim : Limits) (α : Type := Unit) where
   scale and the loss of the input change it. -/
   pinch : Magnify.State μ lim := none
   approved : Option Lifecycle.Owner := none
+  /-- When the press began that `approved` is about. It has no meaning without one. -/
+  approvedAt : Instant := 0
   pointer : Option Point := none
   hover : Option (Grab.Recipient μ lim) := none
   hoverArena : Option Arena.State := none
@@ -977,7 +979,7 @@ private def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
       cancelContest cfg { s with approved := none, grab := none }
     else
       let approved := if cfg.secure r.target.id then some r.owner else none
-      let next := { s with approved }
+      let next := { s with approved, approvedAt := now }
       let next := Id.run do
         if b == ctx.primary && r.target.node.source.kind == .scrollView then
           let t := r.target.node
@@ -1414,18 +1416,42 @@ private def wake : Arena.Machine → Option Instant
   | .press c (.between first) => some (first.last.time + c.doubleInterval + 1)
   | _ => none
 
-/-- A sleeping window needs a wake-up for a pending long press or double-tap gap. -/
-def deadline (s : State μ lim α) : Option Instant := do
+/-- When a gesture of the contest needs a sample of the clock. -/
+private def gestureDeadline (s : State μ lim α) : Option Instant := do
   let c ← s.contest
   match c.arena with
   | .done .. => none
   | .owned _ m => wake m
   | .racing ms => (ms.filterMap wake).min?
 
-/-- A monotone host clock sample can recognize a held press without pointer motion. -/
+/-- When the press on a protected view that is held now becomes too long. -/
+def holdDeadline (s : State μ lim α) : Option Instant :=
+  if s.approved.isSome && s.grab.isSome then some (s.approvedAt + lim.secureHold) else none
+
+/-- A sleeping window needs a wake-up for a pending long press or double-tap gap, and for the end of a
+press on a protected view. -/
+def deadline (s : State μ lim α) : Option Instant :=
+  ((gestureDeadline s).toList ++ (holdDeadline s).toList).min?
+
+/-- The press on a protected view that is held now has lasted `Limits.secureHold` or longer. -/
+def State.overdue (s : State μ lim α) : Bool := (holdDeadline s).any (· ≤ s.activation.now)
+
+/-- What the holder is told if its press on a protected view has lasted too long: one cancellation. -/
+def expired (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
+  if s.overdue then
+    let out : Output μ lim α := match context cfg s with
+      | none => {state := s}
+      | some ctx => dispatch cfg ctx s (Grab.finish s.grab)
+    {out with state := {out.state with grab := none, approved := none}}
+  else {state := s}
+
+/-- A monotone host clock sample can recognize a held press without pointer motion. It also ends a press on
+a protected view that is too long. A host reads its clock before it hands over an event, so such a press is
+over before its release is routed. -/
 def clock (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) : Output μ lim α :=
   let activation := s.activation.tick lim now
-  let out := advance cfg { s with activation } (.tick activation.now)
+  let late := expired cfg { s with activation }
+  let out := merge late (advance cfg late.state (.tick activation.now))
   if out.state.grab.isNone && !out.state.contest.any (awaitingSecond ·.arena) then
     { out with state := { out.state with contest := none } }
   else out
@@ -1635,18 +1661,22 @@ theorem present_keeps (cfg : Config μ lim α) (s : State μ lim α) (now : Inst
     grind
   simp only [present,h,Option.any_some,ok,Bool.not_true,Bool.false_eq_true,↓reduceIte]
 
--- What the stages after the hit test leave alone: the grab and the pointer position.
-private def Same (a b : State μ lim α) : Prop := a.grab = b.grab ∧ a.pointer = b.pointer
+/-- What the router remembers of the press on a protected view: whose it is, and when it began. -/
+def State.oath (s : State μ lim α) : Option Lifecycle.Owner × Instant := (s.approved,s.approvedAt)
+
+-- What the stages after the hit test leave alone: the grab, the pointer position and the approved press.
+private def Same (a b : State μ lim α) : Prop :=
+  a.grab = b.grab ∧ a.pointer = b.pointer ∧ a.oath = b.oath
 
 private theorem focusAt_same (s : State μ lim α) (f : Focus.State) (m : Bool) (p : Option Point) :
     Same (focusAt s f m p).state s := by
   dsimp only [focusAt]
-  split <;> exact ⟨rfl,rfl⟩
+  split <;> exact ⟨rfl,rfl,rfl⟩
 
 private theorem advance_same (cfg : Config μ lim α) (s : State μ lim α) (i : Arena.Input) :
     Same (advance cfg s i).state s := by
   unfold advance
-  split <;> exact ⟨rfl,rfl⟩
+  split <;> exact ⟨rfl,rfl,rfl⟩
 
 private theorem cancel_same (cfg : Config μ lim α) (s : State μ lim α) :
     Same (cancelContest cfg s).state s := advance_same cfg s .cancel
@@ -1657,21 +1687,21 @@ private theorem begin_same (cfg : Config μ lim α) (s : State μ lim α)
   have start (o : Output μ lim α) : Same (beginContest.start cfg s r p o).state o.state := by
     unfold beginContest.start
     dsimp only
-    split <;> exact ⟨rfl,rfl⟩
+    split <;> exact ⟨rfl,rfl,rfl⟩
   unfold beginContest
   split
   · split
-    · exact ⟨rfl,rfl⟩
+    · exact ⟨rfl,rfl,rfl⟩
     · have a := start (cancelContest cfg s)
       have b := cancel_same cfg s
-      exact ⟨a.1.trans b.1,a.2.trans b.2⟩
+      exact ⟨a.1.trans b.1,a.2.1.trans b.2.1,a.2.2.trans b.2.2⟩
   · exact start _
 
 private theorem multiline_same (cfg : Config μ lim α) (s : State μ lim α) (e : Event)
     (o : Option Lifecycle.Owner) : Same (multilineInput cfg s e o).2.state s := by
   simp only [multilineInput,Id.run,pure]
   repeat' split
-  all_goals exact ⟨rfl,rfl⟩
+  all_goals exact ⟨rfl,rfl,rfl⟩
 
 private theorem notify_same (cfg : Config μ lim α) (s : State μ lim α)
     (d : Grab.Delivery μ lim) : Same (notify cfg s d).state s := by
@@ -1679,7 +1709,7 @@ private theorem notify_same (cfg : Config μ lim α) (s : State μ lim α)
   dsimp only
   repeat' split
   all_goals first
-    | exact ⟨rfl,rfl⟩
+    | exact ⟨rfl,rfl,rfl⟩
     | exact multiline_same ..
 
 private theorem hover_state (cfg : Config μ lim α) (s : State μ lim α)
@@ -1840,13 +1870,13 @@ private theorem delivery_pointer (cfg : Config μ lim α) (ctx : Grab.Context μ
   dsimp only
   split
   · simp only [merge]
-    rw [(notify_same ..).2,(cancel_same ..).2]
+    rw [(notify_same ..).2.1,(cancel_same ..).2.1]
   · split
-    · exact (cancel_same ..).2
+    · exact (cancel_same ..).2.1
     · simp only [merge]
-      rw [(notify_same ..).2,(advance_same ..).2,(begin_same ..).2]
+      rw [(notify_same ..).2.1,(advance_same ..).2.1,(begin_same ..).2.1]
       split
-      · rw [(focusAt_same ..).2]
+      · rw [(focusAt_same ..).2.1]
         simp only [Id.run,pure]
         repeat' split
         all_goals rfl
@@ -1854,19 +1884,19 @@ private theorem delivery_pointer (cfg : Config μ lim α) (ctx : Grab.Context μ
         repeat' split
         all_goals rfl
   · simp only [merge]
-    rw [(notify_same ..).2]
-    exact (advance_same ..).2
+    rw [(notify_same ..).2.1]
+    exact (advance_same ..).2.1
   · have same : ∀ e, (merge (advance cfg s (.event s.activation.now e))
         (notify cfg (advance cfg s (.event s.activation.now e)).state d)).state.pointer = s.pointer := by
       intro e
       simp only [merge]
-      rw [(notify_same ..).2,(advance_same ..).2]
+      rw [(notify_same ..).2.1,(advance_same ..).2.1]
     repeat' split
     all_goals first
       | exact same _
       | exact (scroll_same ..).trans (same _)
       | exact (dragSelection_same ..).trans (same _)
-  · exact (notify_same ..).2
+  · exact (notify_same ..).2.1
 
 private theorem dispatch_pointer (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     (s : State μ lim α) {start : Option Grab.Token} (batch : Grab.Batch μ lim start) :
@@ -1905,7 +1935,7 @@ private theorem pointer_at (cfg : Config μ lim α) (s : State μ lim α) (q : P
     have either (c : Prop) [Decidable c] (a b : Output μ lim α) (v : Option Point)
         (l : a.state.pointer = v) (r : b.state.pointer = v) :
         (if c then a else b).state.pointer = v := by split <;> assumption
-    exact either _ _ _ _ ((focusAt_same ..).2.trans (track_pointer ..))
+    exact either _ _ _ _ ((focusAt_same ..).2.1.trans (track_pointer ..))
       ((dispatch_pointer ..).trans (track_pointer ..))
 
 /-- A genuine move sets the pointer. Whenever the validator accepts it, with the pointer inside
@@ -2611,14 +2641,36 @@ theorem cancelPointer_anchored (cfg : Config μ lim α) (s : State μ lim α) (n
     (h : s.Anchored) : (cancelPointer cfg s now).state.Anchored :=
   deliver_anchored cfg _ {state := {s with activation := s.activation.tick lim now}} h
 
+private theorem expired_tame (cfg : Config μ lim α) (s : State μ lim α) :
+    Tame (expired cfg s).state s := by
+  unfold expired
+  split
+  · have one : Tame (match context cfg s with
+        | none => ({state := s} : Output μ lim α)
+        | some ctx => dispatch cfg ctx s (Grab.finish s.grab)).state s := by
+      split
+      · exact .rfl
+      · rename_i ctx _
+        have h := dispatch_tame cfg ctx s (Grab.finish s.grab)
+        refine ⟨h.1,.inr ?_,h.2.2⟩
+        rcases h.2.1 with e | e
+        · exact e.trans (by cases s.grab <;> rfl)
+        · exact e
+    exact ⟨one.1,.inr rfl,one.2.2⟩
+  · exact .rfl
+
+private theorem clock_tame (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) :
+    Tame (clock cfg s now).state {s with activation := s.activation.tick lim now} := by
+  have one := (advance_tame cfg (expired cfg {s with activation := s.activation.tick lim now}).state
+    (.tick (s.activation.tick lim now).now)).trans (expired_tame ..)
+  unfold clock
+  dsimp only [merge]
+  split <;> exact one
+
 /-- The same for the passing of time. -/
 theorem clock_anchored (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
-    (h : s.Anchored) : (clock cfg s now).state.Anchored := by
-  have same := (advance_tame cfg {s with activation := s.activation.tick lim now}
-    (.tick (s.activation.tick lim now).now)).anchored h
-  unfold clock
-  dsimp only
-  split <;> exact same
+    (h : s.Anchored) : (clock cfg s now).state.Anchored :=
+  (clock_tame cfg s now).anchored h
 
 /-- The same for a requested change of the focus. -/
 theorem requestFocus_anchored (cfg : Config μ lim α) (s : State μ lim α) (id : NodeId)
@@ -2910,11 +2962,7 @@ theorem ended_follows (cfg : Config μ lim α) (s : State μ lim α) (ratio : Ra
 theorem idle_pinch (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (id : NodeId) :
     (clock cfg s now).state.pinch = s.pinch ∧ (requestFocus cfg s id).state.pinch = s.pinch := by
   constructor
-  · have same := (advance_tame cfg {s with activation := s.activation.tick lim now}
-      (.tick (s.activation.tick lim now).now)).pinch
-    unfold clock
-    dsimp only
-    split <;> exact same
+  · exact (clock_tame cfg s now).pinch
   · exact (focusAt_tame ..).pinch
 
 private theorem magnify_events (lim : Limits) (v : Validator.State) (m : MagnifyEvent) :
@@ -4488,12 +4536,7 @@ theorem requestFocus_stream (cfg : Config μ lim α) (s : State μ lim α) (id :
 
 /-- A timer can settle a gesture without changing the validated stream. -/
 theorem clock_stream (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) :
-    (clock cfg s now).state.stream = s.stream := by
-  have same := (advance_tame cfg {s with activation := s.activation.tick lim now}
-    (.tick (s.activation.tick lim now).now)).2.2.2
-  unfold clock
-  dsimp only
-  split <;> exact same
+    (clock cfg s now).state.stream = s.stream := (clock_tame cfg s now).2.2.2
 
 /-- Accepting or refusing a field reply leaves the validated stream intact. -/
 theorem pasted_stream (cfg : Config μ lim α) (s : State μ lim α) (ticket : Nat) (text : String) :
@@ -4626,19 +4669,6 @@ theorem requestFocus_shows (cfg : Config μ lim α) (s : State μ lim α) (id : 
     Shows (requestFocus cfg s id).state s ∧ (requestFocus cfg s id).state.gate = s.gate := by
   simp only [requestFocus,focusAt]
   split <;> exact ⟨⟨rfl,rfl⟩,rfl⟩
-
-/-- Time passes over the presented tree, and it is no sample for the monitor of protected actions. -/
-theorem clock_shows (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) :
-    Shows (clock cfg s now).state s ∧ (clock cfg s now).state.gate = s.gate := by
-  have same (t : State μ lim α) (i : Arena.Input) :
-      (Shows (advance cfg t i).state t) ∧ (advance cfg t i).state.gate = t.gate := by
-    unfold advance
-    split <;> exact ⟨⟨rfl,rfl⟩,rfl⟩
-  have one := same {s with activation := s.activation.tick lim now}
-    (.tick (s.activation.tick lim now).now)
-  unfold clock
-  dsimp only
-  split <;> exact one
 
 /-- The text of the clipboard enters a field of the presented tree and nothing else. -/
 theorem pasted_shows (cfg : Config μ lim α) (s : State μ lim α) (ticket : Nat) (text : String) :
@@ -4811,6 +4841,36 @@ private theorem dispatch_calm (cfg : Config μ lim α) (ctx : Grab.Context μ li
   induction ds with
   | nil => exact fun _ => .rfl
   | cons d ds ih => exact fun o => (ih _).trans (delivery_calm ..)
+
+private theorem expired_calm (cfg : Config μ lim α) (s : State μ lim α) :
+    Calm (expired cfg s).state s := by
+  unfold expired
+  split
+  · have one : Calm (match context cfg s with
+        | none => ({state := s} : Output μ lim α)
+        | some ctx => dispatch cfg ctx s (Grab.finish s.grab)).state s := by
+      split
+      · exact .rfl
+      · exact dispatch_calm ..
+    exact one
+  · exact .rfl
+
+private theorem clock_calm (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) :
+    Calm (clock cfg s now).state {s with activation := s.activation.tick lim now} := by
+  have one := (advance_calm cfg (expired cfg {s with activation := s.activation.tick lim now}).state
+    (.tick (s.activation.tick lim now).now)).trans (expired_calm ..)
+  unfold clock
+  dsimp only [merge]
+  split <;> exact one
+
+/-- Time mints no activation, also when it ends a press. -/
+theorem clock_activation (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) :
+    (clock cfg s now).state.activation = s.activation.tick lim now := (clock_calm cfg s now).2.2.1
+
+/-- Time passes over the presented tree, and it is no sample for the monitor of protected actions. -/
+theorem clock_shows (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) :
+    Shows (clock cfg s now).state s ∧ (clock cfg s now).state.gate = s.gate :=
+  ⟨⟨(clock_tame cfg s now).1,(clock_calm cfg s now).2.2.2⟩,(clock_calm cfg s now).1⟩
 
 private theorem changed_calm (cfg : Config μ lim α) (s : State μ lim α)
     (a : TextInput.Act) (r : Result (TextInput lim)) : Calm (changed cfg s a r).state s := by
@@ -5202,12 +5262,7 @@ theorem quiet_pointer (cfg : Config μ lim α) (s : State μ lim α) :
     (∀ drag, (s.arm drag).pointer = s.pointer) ∧
     ∀ now k f hit, (refusedCut cfg s now k f hit).state.pointer = s.pointer := by
   refine ⟨fun id => (focusAt_calm ..).2.1,?_,?_,fun _ => rfl,fun _ _ _ _ => rfl⟩
-  · intro now
-    have one := (advance_calm cfg {s with activation := s.activation.tick lim now}
-      (.tick (s.activation.tick lim now).now)).2.1
-    unfold clock
-    dsimp only
-    split <;> exact one
+  · exact fun now => (clock_calm cfg s now).2.1
   · intro ticket text
     have set (s : State μ lim α) o (f : FieldText lim) : (s.setField o f).pointer = s.pointer := by
       cases f <;> rfl
@@ -5619,21 +5674,68 @@ theorem ended_sent (cfg : Config μ lim α) (s : State μ lim α) (ratio : Rat) 
       (rescale cfg s ratio).state.grab = none ∧ (close cfg s).state.grab = none :=
   ⟨settled_sent cfg s h,rfl,rfl⟩
 
-/-- Focus, time, pasted text, a staged drag and a refused cut leave the grab where it was, and nobody is
-told anything about it. -/
+/-- What the passing of time gives to the targets of the pointer: one cancellation, if a press on a
+protected view has now lasted `Limits.secureHold`. -/
+def clockSent (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) : List (Grab.Delivery μ lim) :=
+  let s := {s with activation := s.activation.tick lim now}
+  if s.overdue then settled cfg s else []
+
+/-- Time ends a press on a protected view that is too long, and leaves everything else about the hold. -/
+theorem clock_hold (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) :
+    let late := ({s with activation := s.activation.tick lim now} : State μ lim α).overdue
+    let out := (clock cfg s now).state
+    out.grab = (if late then none else s.grab) ∧
+      (late = false → out.approved = s.approved ∧ out.approvedAt = s.approvedAt) := by
+  intro late out
+  have one := (advance_same cfg (expired cfg {s with activation := s.activation.tick lim now}).state
+    (.tick (s.activation.tick lim now).now)).1
+  have keep (t : State μ lim α) (i : Arena.Input) : (advance cfg t i).state.approved = t.approved ∧
+      (advance cfg t i).state.approvedAt = t.approvedAt := by
+    unfold advance
+    split <;> exact ⟨rfl,rfl⟩
+  have two := keep (expired cfg {s with activation := s.activation.tick lim now}).state
+    (.tick (s.activation.tick lim now).now)
+  have same : out.grab = (expired cfg {s with activation := s.activation.tick lim now}).state.grab ∧
+      out.approved = (expired cfg {s with activation := s.activation.tick lim now}).state.approved ∧
+      out.approvedAt = (expired cfg {s with activation := s.activation.tick lim now}).state.approvedAt := by
+    simp only [out]
+    unfold clock
+    dsimp only [merge]
+    split <;> exact ⟨one,two⟩
+  rw [same.1,same.2.1,same.2.2]
+  unfold expired
+  cases h : late with
+  | true => simp [show State.overdue _ = true from h]
+  | false => simp [show State.overdue _ = false from h]
+
+/-- The deliveries of the clock lead from the grab before it to the grab after it. -/
+theorem clock_sent (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (h : s.Anchored) :
+    Grab.Paired (Grab.token s.grab) (clockSent cfg s now) (Grab.token (clock cfg s now).state.grab) := by
+  rw [(clock_hold cfg s now).1]
+  unfold clockSent
+  dsimp only
+  split
+  · exact settled_sent cfg {s with activation := s.activation.tick lim now} h
+  · exact .nil _
+
+/-- Focus, pasted text, a staged drag and a refused cut leave the grab where it was, and nobody is told
+anything about it. Time does the same, unless a press on a protected view has lasted too long. -/
 theorem quiet_grab (cfg : Config μ lim α) (s : State μ lim α) :
     (∀ id, (requestFocus cfg s id).state.grab = s.grab) ∧
-    (∀ now, (clock cfg s now).state.grab = s.grab) ∧
+    (∀ now, clockSent cfg s now = [] ∧ (clock cfg s now).state.grab = s.grab ∨
+      ({s with activation := s.activation.tick lim now} : State μ lim α).overdue = true ∧
+        (clock cfg s now).state.grab = none) ∧
     (∀ ticket text, (pasted cfg s ticket text).state.grab = s.grab) ∧
     (∀ drag, (s.arm drag).grab = s.grab) ∧
     ∀ now k f hit, (refusedCut cfg s now k f hit).state.grab = s.grab := by
   refine ⟨fun id => (focusAt_same ..).1,?_,?_,fun _ => rfl,fun _ _ _ _ => rfl⟩
   · intro now
-    have one := (advance_same cfg {s with activation := s.activation.tick lim now}
-      (.tick (s.activation.tick lim now).now)).1
-    unfold clock
+    rw [(clock_hold cfg s now).1]
+    unfold clockSent
     dsimp only
-    split <;> exact one
+    cases State.overdue _ with
+    | true => exact .inr ⟨rfl,rfl⟩
+    | false => exact .inl ⟨rfl,rfl⟩
   · intro ticket text
     have set (s : State μ lim α) o (f : FieldText lim) : (s.setField o f).grab = s.grab := by
       cases f <;> rfl
@@ -6891,6 +6993,52 @@ theorem present_heard (cfg : Config μ lim α) (s : State μ lim α) (now : Inst
       rw [ite_eq_right kept]
       exact mem
 
+/-- Time gives nothing but a cancellation to the holder. -/
+theorem clockSent_cancel (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) :
+    ∀ d ∈ clockSent cfg s now, ∃ h, s.grab = some h ∧ d = ⟨h.recipient,.cancel h.button⟩ := by
+  intro d mem
+  unfold clockSent settled at mem
+  dsimp only at mem
+  split at mem
+  · cases shown : context cfg ({s with activation := s.activation.tick lim now} : State μ lim α) with
+    | none => simp [shown] at mem
+    | some _ =>
+      rw [shown] at mem
+      cases held : s.grab with
+      | none => simp [held,Grab.finish_deliveries] at mem
+      | some h =>
+        rw [Option.elim_some,held] at mem
+        exact ⟨h,rfl,List.mem_singleton.mp mem⟩
+  · cases mem
+
+/-- What time does to a hold. It gives nothing and leaves the grab, unless the holder is a protected view
+whose press began `Limits.secureHold` ago or longer. Then the holder gets one cancellation. -/
+theorem clock_ends (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (h : Grab.Held μ lim)
+    (anchored : s.Anchored) (held : s.grab = some h) :
+    let late := s.approved.isSome = true ∧ s.approvedAt + lim.secureHold ≤ max s.activation.now now
+    (¬late → clockSent cfg s now = [] ∧ (clock cfg s now).state.grab = some h) ∧
+      (late → clockSent cfg s now = [⟨h.recipient,.cancel h.button⟩] ∧
+        (clock cfg s now).state.grab = none) := by
+  intro late
+  have test : ({s with activation := s.activation.tick lim now} : State μ lim α).overdue = true ↔ late := by
+    simp only [State.overdue,holdDeadline,held,Option.isSome_some,Bool.and_true,late]
+    cases s.approved with
+    | none => simp
+    | some o =>
+      simp only [Option.isSome_some,↓reduceIte,Option.any_some,decide_eq_true_eq,true_and]
+      exact Iff.rfl
+  obtain ⟨root,shown,_⟩ := anchored h held
+  rw [(clock_hold cfg s now).1]
+  unfold clockSent
+  dsimp only
+  constructor
+  · intro no
+    rw [Bool.eq_false_iff.mpr fun yes => no (test.mp yes)]
+    exact ⟨rfl,held⟩
+  · intro yes
+    rw [test.mpr yes]
+    simp [settled,context,shown,held,Grab.finish_deliveries]
+
 /-- A press that reaches its target came from one press of the display. It names the first target at the
 clamped place, and the policy of protected actions allowed it there. `native_admits` says the same of a
 press that begins a grab. -/
@@ -6992,6 +7140,318 @@ theorem dealt_down (cfg : Config μ lim α) (s : State μ lim α) (es : List Eve
   have gate : (after cfg s pre).gate = _ := congrArg Prod.fst watch
   simp only [allowed,gate,now] at ok ⊢
   exact ok
+
+/-! ## The press on a protected view while it is held (Plan.md §4.6 H-4, H-8)
+
+`State.oath` is written by a press, and it ends with the hold. Nothing between them changes it. -/
+
+private theorem scroll_oath (s : State μ lim α) (t : HitTarget μ lim)
+    (f : Scroll.State → Option Scroll.State) : (scroll s t f).oath = s.oath := by
+  simp only [scroll,Id.run,bind,pure]
+  generalize t.node :: t.ancestors = xs
+  split
+  · rename_i r e
+    refine forIn_keeps (fun r : Option (State μ lim α) × Unit => ∀ x ∈ r.1, x.oath = s.oath) _ ?_ xs
+      (none,()) (by simp) r e
+    intro t b h
+    repeat' split
+    all_goals first
+      | exact h
+      | (intro x hx; cases hx; rfl)
+      | (intro x hx; cases hx)
+  · rfl
+
+private theorem dragSelection_oath (s : State μ lim α) (r : Grab.Recipient μ lim) (p : Point) :
+    (dragSelection s r p).oath = s.oath := by
+  simp only [dragSelection,Id.run,pure]
+  repeat' split
+  all_goals rfl
+
+private theorem hover_oath (cfg : Config μ lim α) (s : State μ lim α)
+    (n : Option (Grab.Recipient μ lim)) (m y : Bool) (p : Option Point) :
+    (hover cfg s n m y p).state.oath = s.oath := by
+  obtain ⟨_,_,h⟩ := hover_state cfg s n m y p
+  rw [h]
+  rfl
+
+private theorem track_oath (cfg : Config μ lim α) (s : State μ lim α) (at' : Option Point)
+    (m y : Bool) (p : Option Point) : (track cfg s at' m y p).state.oath = s.oath := by
+  unfold track
+  split <;> exact hover_oath ..
+
+-- Observations of the holder leave the approved press.
+private theorem delivery_oath (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ lim α)
+    (d : Grab.Delivery μ lim) (obs : Grab.observation d.signal = true) :
+    (delivery cfg ctx s d).state.oath = s.oath := by
+  obtain ⟨r,sig⟩ := d
+  cases sig with
+  | input e =>
+    have same : (merge (advance cfg s (.event s.activation.now e))
+        (notify cfg (advance cfg s (.event s.activation.now e)).state ⟨r,.input e⟩)).state.oath =
+          s.oath := by
+      simp only [merge]
+      exact (notify_same ..).2.2.trans (advance_same ..).2.2
+    unfold delivery
+    dsimp only
+    repeat' split
+    all_goals first
+      | exact same
+      | exact (scroll_oath ..).trans same
+      | exact (dragSelection_oath ..).trans same
+  | chord _ | hover _ => exact (notify_same ..).2.2
+  | _ => contradiction
+
+private theorem delivery_sworn (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ lim α)
+    (r : Grab.Recipient μ lim) (b : UInt8) (p : PointerEvent)
+    (ok : allowed cfg ctx s r.target p.position = true) :
+    (delivery cfg ctx s ⟨r,.down b p⟩).state.oath =
+      (if cfg.secure r.target.id then some r.owner else none,s.activation.now) := by
+  unfold delivery
+  simp only [ok,Bool.not_true,Bool.false_eq_true,↓reduceIte,merge]
+  rw [(notify_same ..).2.2,(advance_same ..).2.2,(begin_same ..).2.2]
+  split
+  · rw [(focusAt_same ..).2.2]
+    simp only [Id.run,pure]
+    repeat' split
+    all_goals rfl
+  · simp only [Id.run,pure]
+    repeat' split
+    all_goals rfl
+
+private theorem changed_oath (cfg : Config μ lim α) (s : State μ lim α)
+    (a : TextInput.Act) (r : Result (TextInput lim)) : (changed cfg s a r).state.oath = s.oath := by
+  unfold changed
+  split <;> rfl
+
+private theorem physical_oath (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
+    (physical cfg s k).state.oath = s.oath := by
+  have keys (s : State μ lim α) : (keys cfg s k).state.oath = s.oath := by
+    unfold Route.keys
+    have same : (if k.down then s else
+        {s with keyboard := s.keyboard.filter fun pair => pair.2 != k.physical}).oath = s.oath := by
+      split <;> rfl
+    generalize (if k.down then s else
+      {s with keyboard := s.keyboard.filter fun pair => pair.2 != k.physical}) = t at *
+    dsimp only
+    refine Eq.trans ?_ same
+    repeat' split
+    all_goals first
+      | rfl
+      | exact scroll_oath ..
+      | exact changed_oath ..
+      | exact (focusAt_same ..).2.2
+  unfold physical
+  repeat' split
+  all_goals first
+    | rfl
+    | exact keys _
+    | exact changed_oath ..
+
+private theorem fieldAnswer_oath (cfg : Config μ lim α) (token : Option UserActivation) (held : Bool)
+    (s : State μ lim α) (f : LiveField μ lim) (action : TextField.Action) :
+    (fieldAnswer cfg token held s f action).state.oath = s.oath := by
+  have set (text : FieldText lim) : (s.setField f.owner text).oath = s.oath := by cases text <;> rfl
+  unfold fieldAnswer
+  repeat' split
+  all_goals first
+    | rfl
+    | exact set _
+
+private theorem deliveries_oath (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+    (ds : List (Grab.Delivery μ lim)) (o : Output μ lim α) (obs : ∀ d ∈ ds, Grab.observation d.signal = true) :
+    (ds.foldl (fun out d => merge out (delivery cfg ctx out.state d)) o).state.oath = o.state.oath := by
+  induction ds generalizing o with
+  | nil => rfl
+  | cons d ds ih =>
+    exact (ih (merge o (delivery cfg ctx o.state d)) fun x mem => obs x (List.mem_cons_of_mem _ mem)).trans
+      (delivery_oath cfg ctx _ d (obs d List.mem_cons_self))
+
+/-- Where the hold `g` in the state `t` comes from, if `e` was routed in the state `s`: from the same hold
+before it, with the same approved press, or from `e`, a genuine press that `allowed` accepted. -/
+def HeldBy (cfg : Config μ lim α) (s : State μ lim α) (e : Event) (t : State μ lim α)
+    (g : Grab.Held μ lim) : Prop :=
+  (Grab.token s.grab = Grab.token t.grab ∧ t.oath = s.oath) ∨
+  ∃ p ctx r, e = ⟨.pointer p,false⟩ ∧ p.action = .down g.button ∧ context cfg s = some ctx ∧
+    Grab.pick ctx p.position = some r ∧ r.owner = g.recipient.owner ∧
+    allowed cfg ctx {s with gate := (heard cfg (some ctx) s.activation.now s.watch e).1}
+      r.target p.position = true ∧
+    t.oath = (if cfg.secure r.target.id then some r.owner else none,s.activation.now)
+
+private theorem same_token {a b : Option Grab.Token} (h : Grab.Paired (μ := μ) (lim := lim) a [] b) :
+    a = b := by
+  cases h; rfl
+
+private theorem dispatch_hold (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ lim α)
+    (now : Instant) (e : Event) (calm : e.raw.resets = false) (g : Grab.Held μ lim)
+    (held : (dispatch cfg ctx s (Grab.step ctx s.grab now e)).state.grab = some g) :
+    (Grab.token s.grab = some ⟨g.recipient.owner,g.button⟩ ∧
+      (dispatch cfg ctx s (Grab.step ctx s.grab now e)).state.oath = s.oath) ∨
+    ∃ p r, e = ⟨.pointer p,false⟩ ∧ p.action = .down g.button ∧ Grab.pick ctx p.position = some r ∧
+      r.owner = g.recipient.owner ∧ allowed cfg ctx s r.target p.position = true ∧
+      (dispatch cfg ctx s (Grab.step ctx s.grab now e)).state.oath =
+        (if cfg.secure r.target.id then some r.owner else none,s.activation.now) := by
+  have shape := Grab.step_shape ctx s.grab now e calm
+  generalize Grab.step ctx s.grab now e = b at held shape ⊢
+  have same : b.state = some g := by
+    rcases (dispatch_tame cfg ctx s b).2.1 with eq | eq
+    · exact eq.symm.trans held
+    · cases eq.symm.trans held
+  have paired := b.paired
+  rw [same] at paired
+  rcases shape with other | ⟨pre,r,n,p,ds,other,here,down,hit,_⟩
+  · rcases Grab.Paired.opened (k := ⟨g.recipient.owner,g.button⟩) paired with
+      ⟨before,all⟩ | ⟨_,r,p,_,eq,_⟩
+    · exact .inl ⟨before,deliveries_oath cfg ctx _ _ fun d mem => (all d mem).1⟩
+    · exact (other ⟨r,.down g.button p⟩ (by rw [eq]; simp) _ _ rfl).elim
+  · rw [ds] at paired
+    obtain ⟨x,_,right⟩ := Grab.Paired.split _ _ paired
+    have own : (⟨r.owner,n⟩ : Grab.Token) = ⟨g.recipient.owner,g.button⟩ := by
+      cases right with
+      | down rest => exact Option.some.inj (same_token rest)
+      | observe obs _ _ => contradiction
+    have mine : r.owner = g.recipient.owner := congrArg Grab.Token.owner own
+    have button : n = g.button := congrArg Grab.Token.button own
+    subst button
+    obtain ⟨_,still⟩ := deliveries_grab cfg ctx pre {state := {s with grab := b.state}} other
+    unfold dispatch at held ⊢
+    rw [ds,List.foldl_append] at held ⊢
+    simp only [List.foldl_cons,List.foldl_nil] at held ⊢
+    generalize pre.foldl _ _ = o at held still ⊢
+    have same : allowed cfg ctx o.state r.target p.position = allowed cfg ctx s r.target p.position := by
+      simp only [allowed,still.1,still.2.2.1]
+    change (delivery cfg ctx o.state _).state.grab = _ at held
+    rw [delivery_down,same] at held
+    split at held
+    · rename_i ok
+      exact .inr ⟨p,r,here,down,hit,mine,ok,
+        (delivery_sworn cfg ctx o.state r _ p (same.trans ok)).trans (by rw [still.2.2.1])⟩
+    · cases held
+
+private theorem pointer_hold (cfg : Config μ lim α) (s : State μ lim α) (e : Event)
+    (calm : e.raw.resets = false) (kind : (∃ p, e.raw = .pointer p) ∨ ∃ p, e.raw = .scroll p)
+    (g : Grab.Held μ lim) (held : (pointer cfg s e).state.grab = some g) :
+    HeldBy cfg s e (pointer cfg s e).state g := by
+  have token : Grab.token (pointer cfg s e).state.grab = some ⟨g.recipient.owner,g.button⟩ := by
+    rw [held]; rfl
+  unfold HeldBy
+  rw [token]
+  clear token
+  revert held
+  unfold pointer
+  dsimp only
+  generalize at'' : (match e.raw with
+    | .pointer p => if p.action == PointerAction.leave then none else some p.position
+    | .scroll p => some p.position
+    | _ => none : Option Point) = place
+  generalize (match e.raw with | .pointer p => p.action == PointerAction.move | _ => false : Bool) = move
+  generalize (match e.raw with | .pointer p => some p.position | _ => none : Option Point) = sample
+  have heard' : ∀ ctx a, heard cfg ctx s.activation.now a e = seen cfg ctx s.activation.now a place := by
+    intro ctx a
+    unfold heard placed
+    rw [ite_eq_right (by simp [calm])]
+    rcases kind with ⟨p,eq⟩ | ⟨p,eq⟩ <;> simp only [eq] at at'' ⊢ <;> rw [at''] <;> rfl
+  have watch := track_watch cfg s place move e.synthetic sample
+  have held := track_grab cfg s place move e.synthetic sample
+  have here := track_context cfg s place move e.synthetic sample
+  have time := (track_calm cfg s place move e.synthetic sample).1
+  have oath := track_oath cfg s place move e.synthetic sample
+  generalize track cfg s place move e.synthetic sample = a at watch held here time oath
+  rw [here]
+  cases shown : context cfg s with
+  | none =>
+    intro eq
+    exact .inl ⟨by rw [← held]; exact congrArg Grab.token eq,oath⟩
+  | some ctx =>
+    simp only [merge]
+    rw [hover_grab,hover_oath]
+    rw [shown] at watch
+    have both (c : Bool) (clear : c = true → s.grab = none) :
+        let out := (if c then focusAt a.state none false
+          else dispatch cfg ctx a.state (Grab.step ctx a.state.grab s.activation.now e)).state
+        out.grab = some g → (Grab.token s.grab = some ⟨g.recipient.owner,g.button⟩ ∧ out.oath = s.oath) ∨
+          ∃ p ctx' r, e = ⟨.pointer p,false⟩ ∧ p.action = .down g.button ∧ some ctx = some ctx' ∧
+            Grab.pick ctx' p.position = some r ∧ r.owner = g.recipient.owner ∧
+            allowed cfg ctx' {s with gate := (heard cfg (some ctx') s.activation.now s.watch e).1}
+              r.target p.position = true ∧
+            out.oath = (if cfg.secure r.target.id then some r.owner else none,s.activation.now) := by
+      cases c with
+      | true =>
+        intro out eq
+        have none : out.grab = none := ((focusAt_same a.state none false none).1.trans held).trans (clear rfl)
+        cases none.symm.trans eq
+      | false =>
+        intro out eq
+        rcases dispatch_hold cfg ctx a.state _ e calm g eq with ⟨before,same⟩ | ⟨p,r,a1,a2,a3,a4,a5,a6⟩
+        · exact .inl ⟨by rw [← held]; exact before,same.trans oath⟩
+        · refine .inr ⟨p,ctx,r,a1,a2,rfl,a3,a4,?_,a6.trans (by rw [time])⟩
+          rw [← a5,heard']
+          simp only [allowed,time,show a.state.gate = _ from congrArg Prod.fst watch]
+    refine both _ fun clear => ?_
+    split at clear
+    · simp only [Bool.and_eq_true,Option.isNone_iff_eq_none] at clear
+      exact clear.1.2
+    · contradiction
+
+private theorem routeEvent_hold (cfg : Config μ lim α) (s : State μ lim α) (e : Event)
+    (g : Grab.Held μ lim) (held : (routeEvent cfg s e).state.grab = some g) :
+    HeldBy cfg s e (routeEvent cfg s e).state g := by
+  cases calm : e.raw.resets with
+  | true =>
+    unfold routeEvent at held
+    rw [ite_eq_left calm] at held
+    simp only [reset,merge,lose_grab] at held
+    cases held
+  | false =>
+    obtain ⟨raw,y⟩ := e
+    unfold routeEvent at held ⊢
+    rw [ite_eq_right (by simp [calm])] at held ⊢
+    cases raw with
+    | pointer p => exact pointer_hold cfg s ⟨.pointer p,y⟩ calm (.inl ⟨p,rfl⟩) g held
+    | scroll p => exact pointer_hold cfg s ⟨.scroll p,y⟩ calm (.inr ⟨p,rfl⟩) g held
+    | magnify m => exact .inl ⟨rfl,rfl⟩
+    | window w => exact .inl ⟨rfl,rfl⟩
+    | key k =>
+      left
+      dsimp only
+      split
+      · exact ⟨rfl,rfl⟩
+      · split
+        · exact ⟨congrArg Grab.token (multiline_grab ..).symm,(multiline_same ..).2.2⟩
+        · exact ⟨congrArg Grab.token ((physical_grab ..).trans (multiline_grab ..)).symm,
+            (physical_oath ..).trans (multiline_same ..).2.2⟩
+    | text t =>
+      left
+      dsimp only
+      repeat' split
+      all_goals first
+        | exact ⟨rfl,rfl⟩
+        | exact ⟨congrArg Grab.token (multiline_grab ..).symm,(multiline_same ..).2.2⟩
+        | exact ⟨by rw [changed_grab],by rw [changed_oath]; rfl⟩
+
+private theorem answer_hold (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
+    (e : Event) (g : Grab.Held μ lim) (held : (answer cfg token s e).state.grab = some g) :
+    HeldBy cfg s e (answer cfg token s e).state g := by
+  have moved (x : DragDrop.State lim) (held : (routeEvent cfg {s with transfer := x} e).state.grab = some g) :
+      HeldBy cfg s e (routeEvent cfg {s with transfer := x} e).state g :=
+    routeEvent_hold cfg {s with transfer := x} e g held
+  rcases answer_cases cfg token s e with eq | ⟨_,_,_,rfl,_,_,eq⟩
+  · have found : ∃ x, (receive cfg s e).state = (routeEvent cfg {s with transfer := x} e).state := by
+      simp only [receive,Id.run,pure]
+      split
+      · exact ⟨s.transfer,rfl⟩
+      · split
+        · exact ⟨_,rfl⟩
+        · exact ⟨none,rfl⟩
+    obtain ⟨x,same⟩ := found
+    rw [eq,same] at held ⊢
+    exact moved x held
+  · rw [eq]
+    exact .inl ⟨congrArg Grab.token (fieldAnswer_grab ..).symm,fieldAnswer_oath ..⟩
+
+/-- A hold after one accepted event was there before it, or this event is its press. -/
+theorem deliver_hold (cfg : Config μ lim α) (s : State μ lim α) (e : Event) (g : Grab.Held μ lim)
+    (held : (after cfg s [e]).grab = some g) : HeldBy cfg s e (after cfg s [e]) g :=
+  answer_hold (cfg.during (s.activation.observe e).2) (s.activation.observe e).2 s e g held
 
 /-- A new scale, the end of a window and a new view only ever cancel. -/
 theorem ended_cancels (cfg : Config μ lim α) (s : State μ lim α) (root : LaidOut μ lim) :

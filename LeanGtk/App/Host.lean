@@ -565,10 +565,7 @@ theorem clock_activation (cfg : Config μ lim) (subs : List (Sub μ)) (s : State
     (clock cfg subs s time).state.route.activation =
       s.route.activation.tick lim (s.clock.tick time).now := by
   simp only [clock,report_state,enqueueTransactions,offer,sample_route,register_route]
-  generalize s.route = route
-  cases route with
-  | mk _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ c =>
-    cases c <;> dsimp only [Route.clock] <;> split <;> rfl
+  exact Route.clock_activation ..
 
 /-- A clock input moves the frame anchor and the published time together, and only from the
 next grid point on. Without a due frame it only tells the time. -/
@@ -741,14 +738,19 @@ theorem present_anchored (cfg : Config μ lim) (subs : List (Sub μ)) (s : State
   simp only [present,report_state]
   exact (Route.present_anchored (routing cfg subs) s.route s.clock.now root).2
 
-/-- Only an event of the display can change who holds the pointer before the next view. -/
+/-- What the clock does to the hold is what it does in the router. -/
+theorem clock_route (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim) (s : State μ lim)
+    (t : Instant) : (input p model cfg s (.clock t)).state.route =
+      (Route.clock (routing cfg (p.subscriptions model)) s.route (s.clock.tick t).now).state := by
+  simp only [input,clock,report_state,enqueueTransactions,offer,sample_route,register_route]
+
+/-- Only an event of the display and the passing of time can change who holds the pointer before the
+next view. -/
 theorem input_grab (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim) (s : State μ lim)
-    (e : HostInput μ ρ) (other : ∀ raw, e ≠ .native raw) :
+    (e : HostInput μ ρ) (other : ∀ raw, e ≠ .native raw) (still : ∀ t, e ≠ .clock t) :
     (input p model cfg s e).state.route.grab = s.route.grab := by
   cases e with
-  | clock t =>
-    simp only [input,clock,report_state,enqueueTransactions,offer,sample_route,register_route]
-    exact (Route.quiet_grab _ _).2.1 _
+  | clock t => exact (still t rfl).elim
   | native e => exact (other e rfl).elim
   | pasted ticket text => exact (Route.quiet_grab _ _).2.2.1 ticket text
   | _ => rfl

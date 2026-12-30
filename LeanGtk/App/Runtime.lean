@@ -2513,11 +2513,13 @@ theorem publish_staged (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Ho
 
 /-! ## What a turn gives to the targets of the pointer (Plan.md §4.6 H-4, §3.3) -/
 
-/-- The deliveries of one input: those of the accepted events. Time, answers, a staged scale and local
-messages give none. -/
+/-- The deliveries of one input: those of the accepted events, and the cancellation of a press on a
+protected view that time ends. Answers, a staged scale and local messages give none. -/
 def inputSent (s : State σ μ lim) : HostInput μ ρ → List (Grab.Delivery μ lim)
   | .native raw => Route.batchSent (Host.routing s.cfg.host s.subscriptions) s.dispatchHost.route
       s.host.clock.now [raw]
+  | .clock t => Route.clockSent (Host.routing s.cfg.host s.subscriptions) s.dispatchHost.route
+      (s.host.clock.tick t).now
   | _ => []
 
 /-- One input leads from the grab before it to the grab after it. -/
@@ -2525,22 +2527,27 @@ theorem receiveInput_sent (p : Program σ μ ε ρ) (s : State σ μ lim) (e : H
     (h : s.host.route.Anchored) :
     Grab.Paired (Grab.token s.host.route.grab) (inputSent s e)
       (Grab.token (receiveInput p s e).state.route.grab) := by
-  have quiet (e : HostInput μ ρ) (other : ∀ raw, e ≠ .native raw) :
+  have quiet (e : HostInput μ ρ) (other : ∀ raw, e ≠ .native raw) (still : ∀ t, e ≠ .clock t) :
       (Host.input {p with subscriptions := fun _ => s.subscriptions} s.model s.cfg.host s.dispatchHost
-        e).state.route.grab = s.host.route.grab := Host.input_grab _ _ _ _ e other
+        e).state.route.grab = s.host.route.grab := Host.input_grab _ _ _ _ e other still
   cases e with
   | native raw => exact Route.batch_sent _ s.dispatchHost.route _ [raw] h
+  | clock t =>
+    rw [show (receiveInput p s (.clock t)).state.route = _ from Host.clock_route _ _ _ _ t]
+    exact Route.clock_sent _ s.dispatchHost.route _ h
   | scale value =>
-    have : ∀ raw, s.heed (.scale value : HostInput μ ρ) ≠ .native raw := by
-      intro raw eq
-      simp only [State.heed] at eq
-      repeat' split at eq
-      all_goals cases eq
-    simp only [receiveInput,quiet _ this]
+    have : (∀ raw, s.heed (.scale value : HostInput μ ρ) ≠ .native raw) ∧
+        ∀ t, s.heed (.scale value : HostInput μ ρ) ≠ .clock t := by
+      constructor <;>
+      · intro raw eq
+        simp only [State.heed] at eq
+        repeat' split at eq
+        all_goals cases eq
+    simp only [receiveInput,quiet _ this.1 this.2]
     exact .nil _
   | _ =>
     rw [show (receiveInput p s _).state.route.grab = s.host.route.grab from
-      quiet _ (by intro _ eq; cases eq)]
+      quiet _ (by intro _ eq; cases eq) (by intro _ eq; cases eq)]
     exact .nil _
 
 /-- One input keeps the button of the holder among those that the validator counts as held. -/
@@ -2559,8 +2566,15 @@ theorem receiveInput_pressed (p : Program σ μ ε ρ) (s : State σ μ lim) (e 
         repeat' split at eq
         all_goals cases eq
       | _ => cases eq
-    have grab := Host.input_grab {p with subscriptions := fun _ => s.subscriptions} s.model s.cfg.host
-      s.dispatchHost (s.heed e) other
+    have grab : (receiveInput p s e).state.route.grab = s.host.route.grab ∨
+        (receiveInput p s e).state.route.grab = none := by
+      by_cases time : ∃ t, s.heed e = .clock t
+      · obtain ⟨t,eq⟩ := time
+        simp only [receiveInput,eq]
+        rw [Host.clock_route]
+        exact ((Route.quiet_grab _ _).2.1 _).imp (·.2) (·.2)
+      · exact .inl (Host.input_grab {p with subscriptions := fun _ => s.subscriptions} s.model s.cfg.host
+          s.dispatchHost (s.heed e) other fun t eq => time ⟨t,eq⟩)
     have still (i : HostInput μ ρ) (other : ∀ raw, i ≠ .native raw) :
         (Host.input {p with subscriptions := fun _ => s.subscriptions} s.model s.cfg.host s.dispatchHost
           i).state.route.stream = s.host.route.stream := by
@@ -2574,7 +2588,9 @@ theorem receiveInput_pressed (p : Program σ μ ε ρ) (s : State σ μ lim) (e 
     have none : (receiveInput p s e).state.route.stream = s.host.route.stream := still _ other
     intro g held
     rw [none]
-    exact pressed g (grab.symm.trans held)
+    rcases grab with same | gone
+    · exact pressed g (same.symm.trans held)
+    · cases gone.symm.trans held
 
 /-- The deliveries of a published view with this tree. A new scale cancels first, so that nothing is left
 for the repair. -/

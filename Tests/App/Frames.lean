@@ -545,8 +545,8 @@ private def program : Program (Face × List Nat) Nat Empty Unit where
 
 variable {lim : Limits}
 
-private def cfg (board : Runtime.Config Nat lim) : Runtime.Config Nat lim :=
-  {board with host.routing.secure := fun id => id.kind == .button}
+private def cfg (board : Runtime.Config Nat lim) (safe : Bool := true) : Runtime.Config Nat lim :=
+  {board with host.routing.secure := fun id => safe && id.kind == .button}
 
 /-- The state after these steps, with all their continuations. -/
 private def go (first : Runtime.State (Face × List Nat) Nat lim) (acts : List Act) :
@@ -563,8 +563,8 @@ private def go (first : Runtime.State (Face × List Nat) Nat lim) (acts : List A
       s := next
   return s
 
-private def taps (board : Runtime.Config Nat lim) (acts : List Act) : List Nat :=
-  (go (Runtime.start program (cfg board)).1 acts).model.2
+private def taps (board : Runtime.Config Nat lim) (acts : List Act) (safe : Bool := true) : List Nat :=
+  (go (Runtime.start program (cfg board safe)).1 acts).model.2
 
 /-- Over the button on the left, and over what is on the right. -/
 private def inside : Point := ⟨20,30⟩
@@ -620,8 +620,25 @@ private def during (board : Board) (two : Scale) : List (String × Bool) :=
   let enter := [at' 0,point .enter,at' rest]
   let held (acts : List Act) : List Nat := taps board (enter ++ [down] ++ acts ++ [up])
   let late := at' (20*rest)
+  -- The longest press begins at `rest`, so it ends here.
+  let limit := rest+shallow.secureHold
+  let free (acts : List Act) : List Nat := taps board (enter ++ [down] ++ acts ++ [up]) false
+  let holds (acts : List Act) : Bool := (go (Runtime.start program (cfg board)).1 (enter ++ [down] ++ acts)).host.route.grab.isSome
   [ ("an approved press is a click",held [] == [1]),
-    -- A control has no limits of time and movement.
+    -- Catches a press without a limit, and one that is over before its time.
+    ("one nanosecond before the limit it still is",held [at' (limit-1)] == [1]),
+    ("at the limit it is none",held [at' limit] == []),
+    ("the clock alone lets the button go",holds [at' (limit-1)] && !holds [at' limit]),
+    ("a move does not begin the time again",held [at' (limit-1),point .move,at' limit] == []),
+    ("nor does a new view",held [at' (limit-1),turn .disabled,turn .plain,turn .plain,at' limit] == [] &&
+      held [at' (limit-1),turn .plain] == [1] && held [at' (limit-1),turn .plain,at' limit] == []),
+    ("the next press has the whole time again",
+      held [at' limit,up,at' (limit+1),down,at' (2*limit-rest)] == [1]),
+    ("a waiting window is woken at the limit",
+      Route.deadline (go (Runtime.start program (cfg board)).1 (enter ++ [down])).host.route == some limit &&
+        Route.deadline (go (Runtime.start program (cfg board)).1 enter).host.route == none),
+    ("a button that is not protected has no limit",free [at' (4*limit)] == [1] && free [] == [1]),
+    -- A control has no limit of movement, and this one none that is as short as that of a tap.
     ("also after a long time",held [late] == [1]),
     ("also after a way around",held [point .move beside,point .move ⟨500,-40⟩,late,point .move] == [1]),
     ("not beside the button",taps board (enter ++ [down,point .move beside,up beside]) == []),

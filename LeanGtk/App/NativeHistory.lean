@@ -1042,6 +1042,9 @@ theorem Feed.down (f : Feed μ ρ) (s : State σ μ lim) {d : Grab.Delivery μ l
   | input i =>
     cases i with
     | native raw => exact Route.dealt_down _ _ _ d b q mem down
+    | clock t =>
+      obtain ⟨_,_,rfl⟩ := Route.clockSent_cancel _ _ _ d mem
+      cases down
     | _ => cases mem
   | group raw => exact Route.dealt_down _ _ _ d b q mem down
   | lost => exact Route.dealt_down _ _ _ d b q mem down

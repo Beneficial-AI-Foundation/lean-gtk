@@ -109,11 +109,12 @@ theorem grab_ends : Spec.grab_ends := by
 /-- By cases on the input and on the branch of the publisher. -/
 theorem grab_quiet : Spec.grab_quiet := by
   intro σ μ ε ρ lim p mode
-  refine ⟨?_,?_,?_,fun cfg r id => (Route.quiet_grab cfg r).1 id⟩
-  · intro s i anchored other
+  refine ⟨?_,?_,?_,?_,fun cfg r id => (Route.quiet_grab cfg r).1 id⟩
+  · intro s i anchored other still
     have none : Runtime.inputSent s i = [] := by
       cases i with
       | native raw => exact absurd rfl (other raw)
+      | clock t => exact absurd rfl (still t)
       | _ => rfl
     have paired := Runtime.receiveInput_sent p s i anchored
     rw [none] at paired
@@ -122,6 +123,9 @@ theorem grab_quiet : Spec.grab_quiet := by
     generalize Grab.token _ = b at paired ⊢
     cases paired
     rfl
+  · intro s t h anchored held r late i
+    rw [show (Runtime.receiveInput p s i).state.route = _ from Host.clock_route _ _ _ _ t]
+    exact Route.clock_ends _ s.dispatchHost.route _ h anchored held
   · intro incoming w anchored post no stays
     have did := Runtime.publish_settles mode p incoming w anchored
     change Runtime.Settles post.published _ _ post.state at did

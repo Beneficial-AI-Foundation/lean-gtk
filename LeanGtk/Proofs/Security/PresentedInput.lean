@@ -344,6 +344,7 @@ private theorem rested_down {σ μ ρ : Type} {lim : Limits} {host : Host.Config
   | native raw =>
     obtain ⟨root,press,rfl,down,shown,clamped,hit,ok⟩ := Route.native_down _ _ _ _ _ _ _ mem rfl
     exact ⟨press,rfl,down,clamped,rested_at holds shown secure hit ok⟩
+  | clock t => obtain ⟨_,_,eq⟩ := Route.clockSent_cancel _ _ _ _ mem; cases eq
   | _ => cases mem
 
 /-- The budget routes the press in a runtime that the expected samples describe. -/
@@ -604,6 +605,7 @@ private theorem made_down {σ μ ε ρ : Type} {lim : Limits} {p : Program σ μ
     have made := punctual.made (r := ⟨w.host.clock.now,stamp⟩) (by simp [isPress,down])
       (by simp [reading,has]) (start positive) delay
     rwa [readings,List.filterMap_nil,List.append_nil] at made
+  | clock t => obtain ⟨_,_,eq⟩ := Route.clockSent_cancel _ _ _ _ mem; cases eq
   | _ => cases mem
 
 /-- By `Run.press`, `Run.calm` and `Punctual.made`. -/
