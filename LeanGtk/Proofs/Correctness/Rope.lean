@@ -23,4 +23,11 @@ theorem rope_history : Spec.rope_history := by
   intro lim r edits
   exact Rope.applyAll_eq r edits
 
+/-- No piece is empty. -/
+theorem rope_pieces_bounded : Spec.rope_pieces_bounded := by
+  intro lim t
+  refine ⟨?_,t.fits⟩
+  rw [← t.count]
+  exact Rope.pieces_length _
+
 end LeanGtk.Proofs

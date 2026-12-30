@@ -126,12 +126,12 @@ the entry to a child can already use **one extra call frame** on rejection.
 | 7c.rec.raster, `Graphics/{Fill,Flatten,Stroke,Checksum}`, `Graphics/Fast/{DenseRow,Image,Parallel,PixelFormat,SmallSort,Solid,SolidRow,Triple,TripleCursor}`, `App/Fast/Blit` | Pixels, scan rows, edges, active spans, path commands, samples, dash steps and segments per curve. Input path length separate from per-curve caps | `fill_work_bound`, `stroke_work_bound`, `dash_rounds_suffice`, `raster_rounds_suffice`, `parallel_bands_bounded`. The answer for each site is in [Loops of the rasterizer](#loops-of-the-rasterizer-7crecraster) |
 | 7c.Event, `Event/{Pointing,Focus,Validate}`, `A11y/Tree`, `Backend/AtSpi/Accessible` | Presented tree depth, ordered children, accessibility projection, ancestor paths, repair list length | `hit_depth`, and `accepted_tree_depth` for the tree that all of them walk. See [levels of every tree](#levels-of-every-tree-7c). `dispatch_route` concerns dispatch. Open list scans of the accessibility diff and the bus |
 | 7c.hit and 7c.work, `Event/HitTest.collect`, `frontToBack`, `accepts`, `hitTest` | Build the complete ordered candidate list before find. Charge each visit, ancestor predicate, clip and acceptance call even on a miss | `hit_work_bound`, `hit_work_reachable`. See [levels of every tree](#levels-of-every-tree-7c). The cost of the acceptance policy itself is not counted, only its calls |
-| 7c.rec.text, `Text/{Edit,Navigate,Markdown,Search}`, `Text/Unicode/Tables/Lookup`, `Text/Fast/Rope` | Remaining units, piece count, cluster spans, delimiter nesting and binary search interval. No P premise on arbitrary strings | Open non-tail payload paths and fuel adequacy. Bound output expansion and failure after longest prefix |
-| 7c.rec.font, `Text/Font/{Glyf,Kern,Outline,Gpos,Gsub}` | Composite depth, point count, component indices, table records and remaining bytes. Keep active composite parents until child returns | `outline_visit` and table bounds are local. Audit recursion on malformed references and repeated components |
-| 7c.rec.image, `Graphics/{Deflate,Inflate}`, `Graphics/Png/{Chunks,Encode,Pixels}` | Compressed bits, Huffman depth, output bytes, scanlines, chunks and palette entries. Compressed data and decoded pixels may coexist | `inflate_output_bounded`, `inflate_work_bounded`. Open chunk accumulation, encoder recursion and peak temporaries |
-| 7c.rec.audio, `Audio/{Wav,Voices}`, `Backend/Pulse/{Client,Wire/Value}` | Chunk bytes, voices, frames, remaining tagged fields and nested values. No progress from receiving zero bytes | `wav_decode_work_bounded`. Open counted costs for reply parsing and repeated partial input |
-| 7c.rec.bus, `Backend/DBus/Wire/{Signature,Message,Value}` | Signature arrays/records each default to 32, depth 64 in `Ty.bounded`. Also count values, bytes, array elements and nested variants | Audit dynamic nesting, malformed lengths and empty containers against reader proofs in §8. Bound even rejected work |
-| 7c.rec.display, `Backend/X11/{Present,Sequence,Wire/Xauth,Wire/RandRReply,XSettings,XkbMap}`, `Backend/Wayland/{Wire,Seat,XkbKeymap}`, `Backend/{Win,Mac}/Event` | Remaining bytes/records, pending serials, split packets, map entries and text units. Consume, suspend once for more input or fail | Reader progress and consumption are separate from complexity. Pair §8 counted decoders with fragmentation, repeated scanning and accumulated prefix-copy costs |
+| 7c.rec.text, `Text/{Edit,Navigate,Markdown,Search}`, `Text/Unicode/Tables/Lookup`, `Text/Fast/Rope` | Clusters, pieces, spans and matches are bounded by bytes and `Limits`. Markdown does not nest spans | `text_units_bounded`, `text_results_bounded`. The answer for each site is in [Units of a text](#units-of-a-text-7crectext) |
+| 7c.rec.font, `Text/Font/{Glyf,Kern,Outline,Gpos,Gsub}` | Composite depth, point count, component indices, table records and remaining bytes. Keep active composite parents until child returns | `outline_visit`, `outline_levels_suffice`, `cmap_rounds_suffice`. The answer for each site is in [Crafted fonts](#crafted-fonts-7crecfont) |
+| 7c.rec.image, `Graphics/{Deflate,Inflate}`, `Graphics/Png/{Chunks,Encode,Pixels}` | Compressed bits, Huffman depth, output bytes, scanlines, chunks and palette entries. Compressed data and decoded pixels may coexist | `inflate_output_bounded`, `inflate_work_bounded`, `codec_rounds_suffice`, `png_chunks_bounded`. The answer for each site is in [Compressed pictures](#compressed-pictures-7crecimage) |
+| 7c.rec.audio, `Audio/{Wav,Voices}`, `Backend/Pulse/{Client,Wire/Value}` | Chunk bytes, voices, frames, remaining tagged fields and nested values. No progress from receiving zero bytes | `wav_decode_work_bounded`, `sound_packets_bounded`, `sound_value_rounds_suffice`, `sound_reply_rounds_suffice`, `voices_work_bounded`. The answer for each site is in [Sound](#sound-7crecaudio) |
+| 7c.rec.bus, `Backend/DBus/Wire/{Signature,Message,Value}` | Signature arrays/records each default to 32, depth 64 in `Ty.bounded`. Also count values, bytes, array elements and nested variants | `bus_signature_levels`, `bus_values_bounded`, `bus_message_bounded`. The work of a refused message is argued, not proved. The answer for each site is in [Messages of a bus](#messages-of-a-bus-7crecbus) |
+| 7c.rec.display, `Backend/X11/{Present,Sequence,Wire/Xauth,Wire/RandRReply,XSettings,XkbMap}`, `Backend/Wayland/{Wire,Seat,XkbKeymap}`, `Backend/{Win,Mac}/Event` | Remaining bytes/records, pending serials, split packets, map entries and text units. Consume, suspend once for more input or fail | `segment_plan_bounded`, `mac_wait_bounded`, `mac_areas_bounded`, `randr_reply_work`, `xsettings_work`, `wayland_keymap_work`, `wayland_tables_work`. The answer for each site is in [Displays](#displays-7crecdisplay). The copies of a prefix when packets come in parts are bounded by `display_parts_copied` |
 
 ## Accounting and exit checks
 
@@ -158,15 +158,21 @@ additional work. Prove ordered prefix consumption and retry progress under
 explicit service or peer readiness. A stalled peer requires bounded storage
 and a defined wait, timeout or failure path.
 
-For 7c.test exercise limit minus one, exact and plus one under small valid
-configurations. Include a stalled peer, same-time gestures, repeat keys,
-partial writes and drains, failed service collection, close/reopen with
-outstanding work, deeply nested and maximum-width trees, mixed-key reuse,
-failed final child and a complete hit miss. Run the gate's 1 MiB
-`Tests/Core/Stress.lean` probe and `scripts/mem-test.sh` where supported.
-These measurements sample physical stack and process memory. They cannot
-establish the logical bounds. This inventory records static inspection and
-left the S-4, S-6 and S-7 verdicts unchanged. S-4 is partly proved since 7c.
+### What the tests cover (7c.test)
+
+| Asked for in review/PLAN.md §7 | Suites |
+|---|---|
+| One less, the limit and one more | `core.limit-triples` has an answer for each of the 34 limits, and a new limit does not compile without one. 23 refuse and are tested from both sides, `undo` keeps the newest, 10 bound a time, a quality or a turn. In whole sessions: `app.bounds`, `tree.depth`, `x11.display-bounds`, `wayland.display-bounds` |
+| A stalled peer | `x11.display-bounds` and `wayland.display-bounds`: one that stops, one that is slow, one that sends too much. `x11.multi` for a transfer and for IBus |
+| Many events at one reading of the clock | `app.bounds` with three, four and five gestures, and `Tests/Kit/Backlog.lean` with the loops of the other platforms |
+| Close and open again, many times | `x11.multi`: a hundred times at one reading of the clock, and the session keeps as much as after the first time. `wayland.display-bounds`: all objects given back and taken again five times |
+| Partial writes and drains | `app.bounds`: thirty ends of tasks with a full queue. `x11.display-bounds`: one short write each second |
+| Deep and wide trees | `tree.depth`: 7, 8 and 9 levels under a limit of 8 at every stage, and 127, 128 and 129 nested views in a window with the default limits. `core.stress`: 2²⁰ children |
+| Stack of 1 MiB | `core.stress` in the gate, with every case in a process of its own |
+| Memory of the process | `scripts/mem-test.sh`, on Linux, by hand. The gate does not run it |
+
+Parts that still have no bound are in the table "Rows without a bound or without a statement" below. These tests
+sample. They do not replace the statements.
 
 ## What a program can return (7b.app)
 
@@ -647,7 +653,8 @@ Whether a call is a tail call is decided by the compiler, not by the source. `de
 (`Tests/Kit/DeepCalls.lean`) reads the compiled declarations of whole module trees and lists each function that
 calls itself, directly or through others, where the call is not its last action. The suite `core.recursion`
 compares the result with a list in which each function has a reason. A new function of this kind makes it fail.
-The reader sees what the compiler made. It does not see loops inside precompiled functions of Lean's library.
+`libraryCalls%` in the same file lists the functions of Lean's precompiled library that are not loops and that a
+module tree reaches. The suite has a reason for each of those too.
 
 ### Before the check of a view (7c.rec.view)
 
@@ -664,12 +671,30 @@ The reader sees what the compiler made. It does not see loops inside precompiled
 
 A mapped view beyond the limits is refused with the same typed error as the view itself.
 
-**Exception: loops of Lean's library in a builder.** `List.foldlM` and `Nat.forM` in a view builder are functions of
-the library and not tail calls there. With a stack of 1 MiB they work for 20 000 rounds and overflow at 100 000.
-`for`, `forM` and `mapM` over lists and arrays, `while` and `ForEach` work for 1 000 000. Use `for`.
+**For authors: use `for` in a view.** `foldlM`, `foldrM` and `Nat.forM` in a view builder are functions of Lean's
+library, and lean-gtk cannot make them loops. Each round uses stack, and with 1 MiB they fail somewhere between
+5 000 and 100 000 rounds. The process then ends without an error value. `for` with `let mut` does the same work in
+constant stack. `for`, `while`, `ForEach`, and `forM` and `mapM` over lists and arrays work for 1 000 000 rounds.
 
-**Open: the depth of a key.** A key is a `Value`, and a `Value` can contain others. `Node.check` counts the levels of
-the view but not those of its keys. Comparing two different keys with 100 000 levels overflows a stack of 1 MiB.
+### Inside a key (7c.rec.key)
+
+A key, a local state and an environment value are a `Value`, and a `Value` can contain others to any depth.
+`Node.check` counts the levels of the view and not these. No key is refused for its depth, because nothing that the
+toolkit does with one uses stack for its levels.
+
+| Site | Stack | Statement |
+|---|---|---|
+| `Value.decEq`, `decEqList`, `decEqFields` (keys, local state, environment, equality of nodes) | Constant. Compiled code runs `sameLoop`, with the open comparisons in a list | `value_walks` |
+| `Value.toText`, `listText`, `fieldsText` (hash of a key, debug text) | Constant, `emit`. Linear in the text, where the recursion copied the inner text at each level | `value_walks` |
+| `FileDrop.decode`, sum of the path sizes | Constant, `Fold.sum` | `library_loops` |
+| `slots` of a transaction, `Tree/Fast/Moves` | Constant, `Fold.zip`. The `List.zip` of the library uses stack for each pair | `library_loops` |
+
+The time and the memory for a key still grow with its size, and no limit bounds that size (7c.rec.size). That stays
+so, for a reason: a key is a value of the program, in its memory before the toolkit sees it, like the model. A check
+would have to walk every key of every frame. Each use of a key in a frame is one walk, linear in its text. A program that
+makes keys from data of others, such as names of files, has to limit them, for example with an index or a hash.
+**A small value can have a large text:** `x₀ = .unit`, `xₙ₊₁ = .list [xₙ, xₙ]` needs n cells of memory, and its text has
+2ⁿ parts. So no bound in terms of memory is true.
 
 ### Between two frames (7c.rec.frame)
 
@@ -698,6 +723,66 @@ that no accepted view loses one). The drawn layers of the front are at most N wi
 `side`. The sets of windows of every X11 start are in `windows_kept_bounded`, and the one window of Wayland, Win32 and
 AppKit is in `native_window_kept_bounded`.
 
+### Units of a text (7c.rec.text)
+
+`deepCalls%` lists no function under `Text/` that uses stack for each round, except in the fonts. The number of
+rounds is the number of units, and a text has at most as many clusters as bytes (`text_units_bounded`). The
+default limit for a paragraph is 16 MiB. No function outside the fonts has fuel, so there is nothing to show
+enough of. Each loop ends by a measure that Lean checked.
+
+| Site | Rounds | Statement |
+|---|---|---|
+| `Text/Edit`: `leftWhile`, `rightWhile` | At most the clusters between the caret and the end of the word or line | `text_units_bounded` |
+| `Text/Navigate`: `firstOf`, `after`, `cell`, `vertical` | At most the clusters of the text, or the rows | `text_units_bounded` |
+| `Text/Markdown.scan` | One for each character. Spans do not nest, so the state is one open mark and its text, not a stack | `text_results_bounded` |
+| `Text/Search`: `compile`, `scan`, `advance` | At most two comparisons for each cluster of text and query. More matches than the limit give an error, not a shorter list | `text_results_bounded` |
+| `Text/Unicode/Tables/Lookup.upperBound` | The interval halves, so at most 14 for a table of 10 000 ranges | |
+| `Text/Fast/Rope`: `cut`, `splice`, `contents` | One for each piece. A piece is not empty, so there are at most as many as characters | `rope_pieces_bounded`, in the group `Correctness/Rope` |
+| `Unicode/Grapheme`, `LineBreak`, `Utf8` | One for each character or byte | `text_units_bounded` |
+| `Unicode/Bidi*`: isolates, embeddings, brackets | Loops with explicit stacks on the heap: open isolates up to the length of the text, levels up to 125, brackets up to 63 | `explicit_bound` |
+| `Text/{Shape,Paragraph,Break,Truncate,EditorLayout,BidiLayout}` | One for each cluster, glyph or row | `shape_count` |
+
+The cases "characters" and "glyphs" of `core.stress` run these with texts that make one unit, one nesting or one
+table as large as the text: one cluster of 1 000 000 marks, 1 000 000 open isolates or brackets, 1 000 000 pieces.
+
+A piece keeps its whole source array alive. After many deletions a table can hold more memory than its text, until
+`Buffer.compact`. The drivers do not use this table.
+
+### Crafted fonts (7c.rec.font)
+
+A font is untrusted input. One recursion in `Text/Font` uses stack for each level, `outlineAux`, for glyphs that are
+made of other glyphs. All others are loops or searches that halve an interval.
+
+| Site | Rounds or levels | On more | Statement |
+|---|---|---|---|
+| `Outline.outlineAux` | At most `Limits.glyphDepth` + 1 levels, 9 by default, and at most 4097 whatever the limit is. At most 4096 visits for one outline, which count repeated and empty glyphs | Typed error for the levels, malformed for a cycle or the visits | `outline_visit`, `outline_levels_suffice` |
+| `Outline.componentsFit`, `Glyf.decodeComponents` | One for each component. The visits that are left are the fuel, so a glyph with more components is refused before an array is made | Malformed | `outline_bounds` |
+| `Outline.contourSegs`, `OutlineInt.walk` | One for each point, at most `Limits.glyphPoints` | Typed error | `outline_bounds` |
+| `Glyf.decodeFlags`, `decodeCoords`, `endPoints`, `readGlyphs` | One for each point, contour or glyph, at most 65 535 | Malformed | `glyph_record_valid`, `glyph_slice_bounds` |
+| `Cmap.seg4Find`, `group12Find` | One for each segment or group. The fuel is their number | No glyph | `cmap_rounds_suffice`, `font_cmap_bounds`, `cmap_search_work` |
+| `Kern.search`, `Kern.lookup`, `parse` | The interval halves in each table. At most 1024 tables for pairs, `maxPairTables` | Malformed, unsupported for more tables | `font_kerning_tables`, `kerning_work` |
+| `Gpos`, `GposMarks`, `OpenTypeLayout` | Counts of 16 bits from the table, checked against its size. The size of the table is the budget for repeated references | Malformed | |
+| `Gsub` | One budget for a whole text, at most `Limits.fontBytes` units. A lookup inside another is not followed further | Unsupported | |
+| `Gsub.coverage` | One level for each level of a balanced tree | | |
+
+Measured with a stack of 1 MiB: 3 000 levels of glyphs work and 4 000 overflow it. With 8 MiB all 4 096 work. So keep
+`Limits.glyphDepth` at 2 000 or less if a font can come from outside. `core.stress` runs crafted fonts at that limit:
+a chain of 60 000 glyphs, glyphs that double at each level, 1 000 000 groups, and 65 535 kerning tables, which are refused.
+
+**The time for one character.** `group12Find` reads the groups in order. Compiled code searches by halves, because
+the order of the groups is a fact that `Cmap` keeps from the check: at most 21 groups for a character
+(`cmap_search_work`). A font with 1 000 000 groups took 21 ms for its last character and takes 0.3 µs. The pinned
+Inter has gained too: U+2192 took 36 µs and takes 0.2 µs. `seg4Find` still reads the segments in order. The length of
+its table has 16 bits, so it has at most 8 191 segments, and the last one takes about 50 µs.
+
+**The time for the distance of two glyphs.** `Kern.lookup` and `Gpos.pair` look into each table for each pair of a text.
+A font could have 65 535 tables in `kern`, 2 ms for each pair, and in `GPOS` one reference for each of its bytes. A font
+with more than 1024 is now refused with a typed error when it is read (`kerning_work`). The five pinned Inter fonts have 5
+references, the pinned JetBrains Mono has none, and the DejaVu, Noto and Droid fonts of a Debian system have 2 or fewer,
+for five scripts each. The worst accepted font takes about 16 µs for a pair with empty tables. A text has at
+most as many pairs as bytes, so a paragraph at the limit of 16 MiB in such a font would still take minutes: bounded, not
+short. `Shape2` has budgets of its own for substitutions and marks.
+
 ### Loops of the rasterizer (7c.rec.raster)
 
 | Site | Rounds | Stack | Statement |
@@ -715,7 +800,146 @@ AppKit is in `native_window_kept_bounded`.
 
 **Repaired:** the sum of the dash rounds used `List.sum`, which is not a loop. A dashed path with 40 000 subpaths
 overflowed a stack of 1 MiB. The cases "edges" of `core.stress` run 1 000 000 subpaths and edges with this stack.
-`Graphics/{Deflate,Inflate,Png}` belong to 7c.rec.image. The suite lists their functions but gives no bound.
 
 **Not proved:** the memory of the strips in `Fast/Parallel`. Each band works on a copy of its rows, so together
 they hold the drawn rows a second time until they are joined. The runtime does not use this renderer.
+
+### Compressed pictures (7c.rec.image)
+
+A PNG file is untrusted input. No function that the decoder or the encoder runs uses stack for each byte, row, block
+or chunk.
+
+| Site | Rounds | Statement |
+|---|---|---|
+| `Inflate.blocks`, `codes`, `stored`, `copyBack` | Bits of the input, and bytes of the output up to the limit | `inflate_work_bounded`, `inflate_output_bounded` |
+| `Inflate.decodeGo`, `decodeSym` | At most 15, one for each bit of a code. More read nothing else | `codec_rounds_suffice` |
+| `Inflate.readLengths`, `readClLengths`, `build` | At most 316 code lengths, 19 and 288 symbols | `inflate_work_bounded` |
+| `Inflate.{blocksW,codesW,decodeGoW,readLengthsW}` | They count the steps for `inflate_work_bounded` and use stack. Only statements and one test on small input use them | |
+| `Deflate.deflateStoredFrom` | The specification, one call for each block of 65 535 bytes. Compiled code runs `storedGo`, a loop | `deflateStored_eq_fast` |
+| `Deflate.fixedGo`, `matchLen` | One for each byte. A match has at most 258 bytes, the most that the format has | |
+| `Deflate.BitW.flush` | 3, enough for fewer than 32 pending bits. The encoder adds at most 16 bits to at most 7 | `codec_rounds_suffice` |
+| `Deflate.Ref.rev` | At most 9 levels, for the codes of the fixed table. Runs once | |
+| `Png/Chunks.readRest` | One for each chunk, which has at least 12 bytes. The joined data are not larger than the file | `png_chunks_bounded` |
+| `Png/Encode.idatGo`, `scanlines` | One for each chunk of 1 MiB, one for each byte | `png_framing_round_trip` |
+| `Png/Pixels.unfilter`, `reconstruct`, `plainRows` | Bytes of a row, rows and pixels. The sides are checked before inflation | `png_stored_round_trip` |
+
+**Memory of one decode:** the file, its joined compressed data (at most as large again), the decompressed rows (at
+most what the header promises, after the check of `Limits.imageSide` and `Limits.side`) and the surface (4 bytes for
+each pixel) can exist at the same time. The file itself has no limit in `Png.decode`. The caller chose what to read.
+
+The cases "chunks", "blocks", "rows" and "bytes" of `core.stress` run 1 000 000 chunks with one byte each, 1 000 000
+empty blocks, 1 000 000 rows and data that expand to 100 MB, with a stack of 1 MiB.
+
+### Sound (7c.rec.audio)
+
+A wave file, the messages of a sound server and the replies of a sound device are untrusted input. No function that
+reads them uses stack for each byte, chunk, packet, value or frame.
+
+| Site | Rounds | On more | Statement |
+|---|---|---|---|
+| `Audio/Wav.walk` | One for each chunk, at most one for 8 bytes of a file. The file is at most `Limits.audioClip` | Typed error, from the size alone | `wav_decode_work_bounded`, `wav_decode_bounded` |
+| `Audio/Wav.chunksBytes` | One call for each chunk. It writes reference files for statements and tests | | |
+| `Audio/Pcm.decodePairs` | The simple definition. Compiled code runs `decodePairsTR` | | `decodePairs_eq_decodePairsTR` |
+| `Audio/Voices`: `render`, `cycleGo` | At most 64 frames read for each voice and each frame asked for, with at most `audioVoices` voices and `audioQueue` frames | Typed error | `voices_work_bounded`, `voices_pool_bounded` |
+| `Pulse/Client.scanFrom` | One for each packet, and each takes 21 bytes or more of what was received | A malformed packet ends the session | `sound_packets_bounded` |
+| `Pulse/Client.frames` | The simple definition. It uses stack and copies the rest for each packet. Only statements use it | | `sound_packets_bounded` |
+| `Pulse/Client.State.receive` | It keeps less than `audioReply` + 20 bytes. Each read copies these and what has arrived | | `sound_packets_bounded`, `pulse_client_bounded` |
+| `Pulse/Wire/Value`: `readSeq`, `readProps`, `readWords`, `zeroFrom` | The bytes of the packet, at most `audioReply`. Volumes have at most 255 | Typed error | `sound_value_rounds_suffice`, `pulse_value_progress` |
+| `Audio/Mac.carry` | Three levels of replies. One call for each command of a step, and a step has a few for each stream | | `sound_reply_rounds_suffice` |
+
+**Values do not nest.** A property list has entries, and an entry holds bytes. So there are no levels to bound.
+
+**Repaired:** the check of a property list before it is sent used `List.decidableBAll` of Lean's library, which is not
+a loop. A list with 100 000 entries overflowed a stack of 1 MiB. `Fold.ball` replaces it in compiled code of
+every module that imports `Core/Fold`. Only lists that this side sends were affected.
+
+**The slowest input.** A voice that repeats a clip of one frame at 64 times the speed copies each frame alone. Four such voices take
+about 2 s for the largest request, 262 144 frames, which is 5 s of sound at 48 kHz. The speed is a choice of the program,
+not of the file. A server that sends one packet byte by byte makes the client copy the kept part for each byte, which
+takes less than 10 ms for 65 000 bytes.
+
+The cases "sound" of `core.stress` run 3 000 000 empty chunks, 3 000 000 packets, 10 000 000 values and
+1 000 000 entries with a stack of 1 MiB.
+
+### Messages of a bus (7c.rec.bus)
+
+Every byte of a message on a bus can come from another program. Values can have values inside them, and the codec uses
+stack for each level. It counts the levels itself.
+
+| Site | Rounds | On more | Statement |
+|---|---|---|---|
+| `Wire/Signature.scan` | One for each byte, at most 255, without using stack | Typed error before the first byte is read | `bus_signature_levels` |
+| `Wire/Signature`: `Ty.codes`, `typeCodes`, `Ty.bounded` | One level for each code of a signature, at most 255 | 32 arrays and 32 records inside each other are the most that is accepted | `bus_signature_levels` |
+| `Wire/Value`: `readAt`, `putAt` | At most 64 levels, counted down | Typed error | `bus_values_bounded` |
+| `Wire/Value`: `within`, `same`, `sameList`, `sameEntries`, `Message.indices` | They walk an accepted value: at most 64 levels and `Limits.nodes` values | | `bus_values_bounded`, `bus_message_bounded` |
+| `Wire/Value`: `elements`, `sequence`, `pairs` | One for each value, and each value counts before it is read | Typed error of `Limits.nodes` | `bus_values_bounded` |
+| `DBus/Client` (`hello`, `cancel`), `DBus/Export` (`build`, `invoke`), `Message.unique` | Levels of a balanced tree | | |
+| `AtSpi/Accessible.keyText` | The simple definition. Compiled code runs `keyTextLoop` | | private `keyText_eq` |
+| `AtSpi.buildWithBirth` | A bucket of a hash table | | |
+| `IBus/Wire/Text.decodeW` | A count for statements only | | |
+
+**Not proved:** the statements bound the values of accepted messages. For a refused one the argument is that `readAt`
+checks `Limits.nodes` and the levels before it reads a value. No theorem counts the work of a refused message.
+
+**Repaired:** `keyText` writes the key of a view as text and used stack for each value inside another. Such a key
+comes from the program, may have any depth, and is written only in the parity mode of the tests. 99 999 levels
+overflowed a stack of 1 MiB.
+
+The cases "bus" of `core.stress` run 1 000 000 array elements, 500 000 dictionary entries and header fields,
+3 000 000 variants inside each other, which are refused at the 65th, and signatures of 255 open brackets.
+
+### Displays (7c.rec.display)
+
+| Site | Rounds | On more | Statement |
+|---|---|---|---|
+| `X11/Wire/RandRReply.records` | One for each monitor, without using stack. The names go into a balanced tree | Typed error of `Limits.children` | `randr_reply_work` |
+| `X11/XSettings.records` | One for each setting, at most `Limits.eventQueue` | Typed error before the first one | `xsettings_work` |
+| `X11/Shm.Pool.planAll` | One for each upload that got a segment, at most 3, and one more | The frame goes through PutImage | `segment_plan_bounded` |
+| `X11/Host`: `copies`, `commands` | One for each segment of a step, and one for each output, at most `Limits.eventQueue` | | `shared_memory_step`, `display_output_bounded` |
+| `X11/Host.farewell` | At most 4 tries | The rest is dropped | |
+| `Wayland/Registry`, `Wayland/XkbKeymap` (`keycode`, `keycodes`) | Levels of a balanced tree | | `wayland_tables_work`, `wayland_keymap_work` |
+| `Wayland/DataDevice.Request.encodeAll` | The requests of one step. The source fixes their number | | |
+| `Wayland/Seat.words`, all functions `…W`, `Backend.History.applied` | For statements only | | |
+| `Mac/Loop.readOn` | One for each record that waited, at most `Limits.eventQueue` | The rest stays for the next wait | `mac_wait_bounded` |
+| `Mac/Surfaces.upload` | At most 16 areas | One write covers all | `mac_areas_bounded` |
+| `Mac/Merge.Held.run`, `Win/Clipboard.lines` | The simple definitions. Compiled code runs loops | | `Held.run_eq_fast`, `bytes_fast` |
+| `Mac/Ax.prepare`, `Mac/Menu.Build.add` | A bucket of a hash table | | |
+
+The cases "display" of `core.stress` run the longest RandR reply with 699 049 monitors, 4096 settings, a full queue of
+moves on macOS and 3 000 000 lines of copied text.
+
+### Files and packets from outside (7c.rec.size)
+
+| Input | What bounds it | Statement |
+|---|---|---|
+| The file given to `Png.decode` | The caller, who has it in memory already. The decoder keeps less than its size, reads each byte a fixed number of times, and gives a picture within `Limits.imageSide` and `Limits.side` | `png_input_kept`, `inflate_work_bounded` |
+| A reply of an X11 server in parts | `Limits.displayReply`, 16 MiB. Each part copies what is there, so p parts copy at most p times the limit | `display_parts_copied` |
+| A message of a Wayland compositor in parts | 65 532 bytes, whatever the limit is | `display_parts_copied` |
+
+A limit for the PNG file itself would refuse correct pictures with long comments and save nothing. A program that reads
+files of others checks the size before it reads them.
+
+The host reads at most 64 KiB at a time. The largest reply then needs 256 reads and copies about 2 GiB in all. A server
+that sends single bytes makes the program copy up to 16 MiB for each, but it has to send each one, and the loop
+serves its other work between two reads. The server already sees every key and pixel, so this gives it nothing new.
+No change was made: a buffer that grows in place would need the only reference to it, and the state before a turn keeps one.
+
+### The application, the drivers and the rest (7c.rec.app)
+
+| Site | Rounds | Statement |
+|---|---|---|
+| `App/Route.tellKeys` | The simple definition. Compiled code runs a loop over the shortcuts | private `tellKeys_eq_loop` |
+| `Runtime.needsCapture`, `ScrollMotion.install`, `Pointing.anywhere`, `HitTarget.collect`, `A11y.collect`, `Box.snap`, `LayoutNode.prepare`, `LayoutScratch.prepare`, `DebugPaint.visit` | The levels of an accepted tree | `accepted_tree_depth`, `layout_depth`, `hit_depth` |
+| `WindowRoster.advance`, `Windows.absorb`, `Machine.restrain`, `Controls.stage`, `Storage.Memory`, `KeyState.update` | A bucket of a hash table | |
+| `Vsync.run`, `Vsync.timerRun`, `Latency.play`, `Route.dealt`, `Magnify.run`, `Validator.loopW`, `LayoutCheck.tree` and the counts of `HitWork` | For statements and tests only | |
+| `Driver.drive`, `run` of the drivers for Wayland, Windows and macOS, `serve` of both drivers of sound | They run as long as the program does. The next round is the last action of a round, so it is a jump and uses no stack | |
+| `Driver.Audio.serve` | Also calls itself for the time of a connection: at most three levels, since a session connects at most twice | `pulse_loop_connects` |
+| `Driver.DeviceAudio.step` | At most three levels of replies | `sound_reply_rounds_suffice` |
+| `Driver.Posix.withAll` | Three sockets | |
+
+**Which modules are read.** `Tests/Core/RecursionUnlinked.lean` reads the drivers and the tools for a developer when it
+is compiled. The test program does not link them, because the C code of the macOS driver exists only there. The suite
+`core.recursion` reads all other modules, and compares the modules read in both places with the files below `LeanGtk/`.
+A new file that nobody reads makes it fail. Statements and proofs are left out, because no program contains them.
+
+**Repaired:** `tellKeys` used stack for each shortcut of the program when a key counts as an action of the user.

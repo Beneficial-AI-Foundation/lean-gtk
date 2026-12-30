@@ -48,11 +48,12 @@ structure PairLookup (size : Nat) where
   stride : offsets.stride = 2
 
 /-- The original positioning table and selected lookups. The sum of the counts of
-subtable references visited in a query is bounded by the size of the table. -/
+subtable references visited in a query is bounded by the size of the table and by a fixed number. -/
 structure Gpos (numGlyphs : Nat) where
   bytes : ByteArray
   lookups : Array (PairLookup bytes.size)
   work : (lookups.toList.map (fun l => l.offsets.count)).sum ≤ bytes.size
+  few : (lookups.toList.map (fun l => l.offsets.count)).sum ≤ maxPairTables
 
 namespace Gpos
 
@@ -274,10 +275,12 @@ def parse (d : ByteArray) (n : Nat) (script : String := "latn") : Result (Gpos n
   let scripts ← rel d 0 4 2
   let features ← rel d 0 6 2
   let lookups ← rel d 0 8 2
-  let some lang ← defaultLanguage d scripts (tagOf script) | return ⟨d,#[],by simp⟩
-  let some feature ← kernFeature d lang features | return ⟨d,#[],by simp⟩
+  let some lang ← defaultLanguage d scripts (tagOf script) | return ⟨d,#[],by simp,by simp⟩
+  let some feature ← kernFeature d lang features | return ⟨d,#[],by simp,by simp⟩
   let ls ← lookupsFor d feature lookups
-  if h : (ls.toList.map (fun l => l.offsets.count)).sum ≤ d.size then return ⟨d,ls,h⟩
+  if h : (ls.toList.map (fun l => l.offsets.count)).sum ≤ d.size then
+    if few : (ls.toList.map (fun l => l.offsets.count)).sum ≤ maxPairTables then return ⟨d,ls,h,few⟩
+    throw (.unsupported "font with more than 1024 pair positioning subtables")
   throw (err lookups "too many aliased subtable references")
 
 private def lookupPair {n : Nat} (g : Gpos n) (l : PairLookup g.bytes.size)

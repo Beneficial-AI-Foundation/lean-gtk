@@ -32,7 +32,9 @@ theorem bounds {n : Nat} (s : RecordSpan n) (i : Nat) (hi : i < s.count) :
   have := s.fits
   omega
 
-private def search (read : Nat → Result Nat) (key lo hi : Nat) : Result Nat :=
+/-- The first number from `lo` on, before `hi`, whose key is at least `key`, for keys in order. It halves the
+interval in each round. -/
+def search (read : Nat → Result Nat) (key lo hi : Nat) : Result Nat :=
   if lo < hi then
     let mid := (lo + hi) / 2
     match read mid with
@@ -42,6 +44,50 @@ private def search (read : Nat → Result Nat) (key lo hi : Nat) : Result Nat :=
   else .ok lo
 termination_by hi - lo
 decreasing_by all_goals omega
+
+/-- `search` with the number of records that it reads. -/
+def searchW (read : Nat → Result Nat) (key lo hi : Nat) : Result Nat × Nat :=
+  if lo < hi then
+    let mid := (lo + hi) / 2
+    match read mid with
+    | .error e => (.error e,1)
+    | .ok v =>
+      let r := if v < key then searchW read key (mid + 1) hi else searchW read key lo mid
+      (r.1,r.2+1)
+  else (.ok lo,0)
+termination_by hi - lo
+decreasing_by all_goals omega
+
+/-- The count is of the search itself, and it is at most one more than the binary logarithm of the interval. -/
+theorem searchW_spec (read : Nat → Result Nat) (key lo hi : Nat) :
+    (searchW read key lo hi).1 = search read key lo hi ∧
+      (searchW read key lo hi).2 ≤ Nat.log2 (hi - lo) + 1 ∧ (hi ≤ lo → (searchW read key lo hi).2 = 0) := by
+  have half : ∀ n m w : Nat, 0 < n → m ≤ n / 2 → w ≤ Nat.log2 m + 1 → (m = 0 → w = 0) → w ≤ Nat.log2 n := by
+    intro n m w pos le bound zero
+    rcases Nat.eq_zero_or_pos m with h | h
+    · rw [zero h]; omega
+    · have a := Nat.log2_self_le (n := m) (by omega)
+      refine Nat.le_trans bound ((Nat.le_log2 (by omega)).2 ?_)
+      rw [Nat.pow_succ]
+      omega
+  fun_induction search read key lo hi with
+  | case1 lo hi lt mid e he =>
+    rw [searchW]
+    simp only [lt,↓reduceIte,show (lo+hi)/2 = mid from rfl,he]
+    exact ⟨by trivial,by omega,fun h => by omega⟩
+  | case2 lo hi lt mid v he small ih =>
+    rw [searchW]
+    simp only [lt,↓reduceIte,show (lo+hi)/2 = mid from rfl,he,small]
+    exact ⟨ih.1,by have := half (hi-lo) (hi-(mid+1)) _ (by omega) (by omega) ih.2.1 (fun h => ih.2.2 (by omega)); omega,
+      fun h => by omega⟩
+  | case3 lo hi lt mid v he big ih =>
+    rw [searchW]
+    simp only [lt,↓reduceIte,show (lo+hi)/2 = mid from rfl,he,big]
+    exact ⟨ih.1,by have := half (hi-lo) (mid-lo) _ (by omega) (by omega) ih.2.1 (fun h => ih.2.2 (by omega)); omega,
+      fun h => by omega⟩
+  | case4 lo hi no =>
+    rw [searchW]
+    simp [no]
 
 /-- Find the first record whose selected key is at least the requested value. The
 result, if any, is an index into the span. -/
@@ -59,10 +105,15 @@ structure KernSub (size : Nat) where
   stride : records.stride = 6
   override : Bool
 
+/-- The most tables for pairs of glyphs that one font can have for one script. Each pair of a text looks into all of
+them. The pinned Inter has 5, and fonts of a system have 1 or 2. -/
+def maxPairTables : Nat := 1024
+
 /-- All supported subtables share the original legacy kern buffer. -/
 structure Kern (numGlyphs : Nat) where
   bytes : ByteArray
   subs : Array (KernSub bytes.size)
+  few : subs.size ≤ maxPairTables
 
 namespace Kern
 
@@ -101,7 +152,8 @@ def parse (b : ByteArray) (numGlyphs : Nat) : Result (Kern numGlyphs) := do
         subs := subs.push ⟨⟨base+14,count,6,h⟩, rfl, flags &&& 8 != 0⟩
       else throw (.malformed "kern" base "truncated pair array")
     base := base + len
-  return ⟨b,subs⟩
+  if h : subs.size ≤ maxPairTables then return ⟨b,subs,h⟩
+  throw (.unsupported "font with more than 1024 kern subtables")
 
 /-- Resolve one pair in design units. No matching record means zero adjustment. -/
 def lookup {n : Nat} (k : Kern n) (left right : Nat) : Result Int := do

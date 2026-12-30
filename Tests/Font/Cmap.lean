@@ -38,6 +38,17 @@ private def lookups (b : ByteArray) (codes : List Nat) : List (Option Nat) :=
 
 private def rejects (b : ByteArray) : Bool := !(parseCmap b 4).isOk
 
+-- `n` groups of three code points each, with a gap of two between them. All start at glyph 1.
+private def gaps (n : Nat) : ByteArray :=
+  ((List.range n).foldl (fun (w : Writer) i =>
+      w.u32be (5 * i + 1).toUInt32 |>.u32be (5 * i + 3).toUInt32 |>.u32be 1)
+    ((directory 3 10).u16be 12 |>.u16be 0 |>.u32be (16 + 12 * n).toUInt32 |>.u32be 0 |>.u32be n.toUInt32)).bytes
+
+/-- Whether a search through `n` groups finds each code point in them and none in the gaps or behind the last. -/
+def everyCode (n : Nat) : Bool :=
+  lookups (gaps n) (List.range (5 * n + 9)) ==
+    (List.range (5 * n + 9)).map fun c => if c < 5 * n && 0 < c % 5 && c % 5 < 4 then some (c % 5) else none
+
 /-- Cover each format, truncation, glyph limits, indirect offsets and group ordering. -/
 def suite : Suite where
   name := "font.cmap"
@@ -49,6 +60,7 @@ def suite : Suite where
       (lookups (f6 90) [89,90,91,92,93] == [none,some 2,none,none,none]))
     n := n + (← expect "format 12 supplementary-plane glyph and gap"
       (lookups (f12 2) [65,66,67,0x1F600] == [some 1,some 2,none,some 3]))
+    n := n + (← expect "every code point of 0 to 40 and 300 groups" ((300 :: List.range 41).all everyCode))
     n := n + (← expect "all strict prefixes rejected"
       ([f4 4, f6 90, f12 2].all fun b => (List.range b.size).all fun i =>
         rejects (b.extract 0 i)))

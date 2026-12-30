@@ -57,10 +57,10 @@ private theorem fits {lim : Limits} {n : Nat} (h : n ≤ lim.clipboard) : lim.ch
 
 /-- The edit is that of the buffer, wrapped by the history of the control. -/
 theorem field_paste_once : Spec.field_paste_once := by
-  intro μ α lim cfg s ticket text f b open' live settled small done
+  intro μ α lim cfg s ticket text f b open' live settled small done fits'
   have all := pasted_live cfg s ticket text f open' live settled
   simp only [fits small,bind,Except.bind,done] at all
-  obtain ⟨next,eq,there,rfl,quiet,undo⟩ := all
+  obtain ⟨next,eq,there,rfl,quiet,undo⟩ := all.2 fits'
   refine ⟨by cases f.text <;> rfl,TextBuffer.insert_text done,next,eq,there,?_,rfl,quiet,undo⟩
   rw [eq]
   cases next <;> rfl
@@ -72,15 +72,18 @@ theorem field_paste_refused : Spec.field_paste_refused := by
     refine ⟨live,?_⟩
     have all := pasted_live cfg s ticket text f open' live settled
     split at all
-    · exact ⟨_,all⟩
+    · exact ⟨_,all,fun hidden => by simp [hidden]⟩
     · rename_i b ok
       cases size : lim.check .clipboard text.utf8ByteSize with
       | error e => simp [size,bind,Except.bind] at ok
       | ok _ =>
         simp only [size,bind,Except.bind] at ok
-        rcases bad with big | ⟨e,no⟩
+        rcases bad with big | ⟨e,no⟩ | ⟨c,fine,no⟩
         · simp [Limits.check,Limits.get,Nat.not_le.mpr big] at size
         · rw [no] at ok; cases ok
+        · rw [fine] at ok
+          cases ok
+          exact ⟨_,all.1 no,fun _ => rfl⟩
   · intro σ μ ε ρ lim p s ticket text
     rfl
 

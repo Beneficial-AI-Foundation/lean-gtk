@@ -25,6 +25,7 @@ say what went wrong; none carries a closure, so errors compare with `DecidableEq
 - `.invalidArgument (what : String)` — A caller passed an argument outside a function's domain.
 - `.notFound (what : String)` — A looked-up item (resource, node, glyph, atom, …) does not exist.
 - `.protocol (source : String) (message : String)` — A peer (display server, D-Bus, …) named by `source` broke its protocol: `message` says how.
+- `.secretRefused` — A field for a secret, such as a password, refused a text. This says neither why nor how long the text was, because everybody who sees the error would learn it.
 
 ### `Result`
 
@@ -81,6 +82,8 @@ refers to.
 - `.commands` — `Limits.commands`: commands waiting or decided in one turn of a session.
 - `.commandBytes` — `Limits.commandBytes`: bytes of text in those commands.
 - `.activations` — `Limits.activations`: live user activations of one window.
+- `.secretLength` — `Limits.secretLength`: characters in a field for a secret.
+- `.secretCharacterBytes` — `Limits.secretCharacterBytes`: bytes in one character of a field for a secret.
 
 ### `Limits`
 
@@ -125,6 +128,8 @@ The resource limits of Plan.md §3.7. All sizes are counts or bytes; all duratio
 - `commands : Nat := 65536` — Most commands of one session that wait or are decided in one turn, over all windows. Default 65 536.
 - `commandBytes : Nat := 67108864` — Most bytes of UTF-8 text in those commands. Default 64 MiB.
 - `activations : Nat := 65536` — Most user activations of one window that have not expired. Default 65 536.
+- `secretLength : Nat := 16384` — Most characters (extended grapheme clusters) in a field for a secret, such as a password. Default 16 384. Whoever lowers `paragraphBytes` should lower this too: the product with `secretCharacterBytes` should not be above it. Otherwise a text can be refused because of its bytes, which shows more of it than its length.
+- `secretCharacterBytes : Nat := 1024` — Most bytes of UTF-8 in one character of such a field. A letter has 1 to 4 and the longest emoji about 40, but a character may have any number of accents. Default 1 024.
 
 ### `Limits.default`
 

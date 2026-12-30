@@ -306,6 +306,180 @@ theorem outlineAux_exhausted (f : Font lim n) (d : Nat) (v : List Nat) (b : Work
   | zero => rfl
   | succ d => by_cases hv : g ∈ v <;> simp only [outlineAux, hv, h, ↓reduceIte] <;> rfl
 
+/-! ### Levels that a chain of components can have (Plan.md §4.1 S-4, review/PLAN.md §7c) -/
+
+private theorem attach_calls {acc child e : Expansion} {cm : Component}
+    (h : attach acc child cm = .ok e) : e.work = child.work := by
+  unfold attach at h
+  cases o : cm.offset acc.flat child.flat with
+  | none => rw [o] at h; cases h
+  | some p => rw [o] at h; cases h; rfl
+
+/-- The loop over the components of one record. -/
+private noncomputable abbrev parts (rec : Work → Nat → Result Expansion) (cs : List Component)
+    (acc : Expansion) : Result Expansion :=
+  cs.foldlM (fun acc cm => do attach acc (← rec acc.work cm.glyph) cm) acc
+
+private theorem parts_calls {rec : Work → Nat → Result Expansion}
+    (step : ∀ w g e, rec w g = .ok e → w.calls ≤ e.work.calls) (cs : List Component) (acc e : Expansion)
+    (h : parts rec cs acc = .ok e) : acc.work.calls ≤ e.work.calls := by
+  induction cs generalizing acc with
+  | nil => cases h; exact Nat.le_refl _
+  | cons c cs ih =>
+    rw [parts,List.foldlM_cons] at h
+    cases r : rec acc.work c.glyph with
+    | error x => simp only [r] at h; cases h
+    | ok child =>
+      cases a : attach acc child c with
+      | error x => simp only [r,bind,Except.bind,a] at h; cases h
+      | ok next =>
+        simp only [r,bind,Except.bind,a] at h
+        have := ih next h
+        rw [attach_calls a] at this
+        exact Nat.le_trans (step _ _ _ r) this
+
+private theorem parts_congr {f g : Work → Nat → Result Expansion} (least : Nat)
+    (same : ∀ w i, least ≤ w.calls → f w i = g w i)
+    (step : ∀ w i e, f w i = .ok e → w.calls ≤ e.work.calls) (cs : List Component) (acc : Expansion)
+    (h : least ≤ acc.work.calls) : parts f cs acc = parts g cs acc := by
+  induction cs generalizing acc with
+  | nil => rfl
+  | cons c cs ih =>
+    rw [parts,parts,List.foldlM_cons,List.foldlM_cons,← same _ _ h]
+    cases r : f acc.work c.glyph with
+    | error x => rfl
+    | ok child =>
+      cases a : attach acc child c with
+      | error x => simp only [bind,Except.bind,a]
+      | ok next =>
+        simp only [bind,Except.bind,a]
+        refine ih next ?_
+        rw [attach_calls a]
+        exact Nat.le_trans h (step _ _ _ r)
+
+private theorem parts_mono {f g : Work → Nat → Result Expansion}
+    (same : ∀ w i e, f w i = .ok e → g w i = .ok e) (cs : List Component) (acc e : Expansion)
+    (h : parts f cs acc = .ok e) : parts g cs acc = .ok e := by
+  induction cs generalizing acc with
+  | nil => exact h
+  | cons c cs ih =>
+    rw [parts,List.foldlM_cons] at h ⊢
+    cases r : f acc.work c.glyph with
+    | error x => simp only [r] at h; cases h
+    | ok child =>
+      rw [same _ _ _ r]
+      cases a : attach acc child c with
+      | error x => simp only [r,bind,Except.bind,a] at h; cases h
+      | ok next =>
+        simp only [r,bind,Except.bind,a] at h ⊢
+        exact ih next h
+
+/-- What follows after a record was read. -/
+private noncomputable def after (lim : Limits) (next : Work) (g : Glyph)
+    (rec : Work → Nat → Result Expansion) : Result Expansion :=
+  match g.shape with
+  | .empty => return ⟨#[], #[], next⟩
+  | .simple cs => do
+    let total := next.points + numPoints cs
+    lim.check .glyphPoints total
+    return ⟨cs, cs.flatMap id, {next with points := total}⟩
+  | .composite comps => parts rec comps.toList ⟨#[], #[], next⟩
+
+/-- A level fails for a reason of its own, ends without components, or runs the loop over them. -/
+private def Split (w : Work) (run : (Work → Nat → Result Expansion) → Result Expansion) : Prop :=
+  (∃ x, ∀ rec, run rec = .error x) ∨ (∃ e, w.calls ≤ e.work.calls ∧ ∀ rec, run rec = .ok e) ∨
+    (w.calls < maxOutlineCalls ∧ ∃ cs acc, acc.work.calls = w.calls + 1 ∧ ∀ rec, run rec = parts rec cs acc)
+
+private theorem after_split (lim : Limits) (w next : Work) (g : Glyph) (free : w.calls < maxOutlineCalls)
+    (h : next.calls = w.calls + 1) : Split w (after lim next g) := by
+  unfold after
+  cases g.shape with
+  | empty => exact .inr (.inl ⟨_,by simp [h],fun _ => rfl⟩)
+  | simple cs =>
+    cases c : lim.check .glyphPoints (next.points + numPoints cs) with
+    | error x => exact .inl ⟨x,fun _ => by simp only [c]; rfl⟩
+    | ok u =>
+      exact .inr (.inl ⟨⟨cs,cs.flatMap id,{next with points := next.points + numPoints cs}⟩,
+        by simp [h],fun _ => by simp only [c]; rfl⟩)
+  | composite comps => exact .inr (.inr ⟨free,comps.toList,_,h,fun _ => rfl⟩)
+
+private theorem outlineAux_split (f : Font lim n) (v : List Nat) (w : Work) (gid : Nat) :
+    ∃ run, Split w run ∧ ∀ d, outlineAux f (d+1) v w gid = run (outlineAux f d (gid :: v)) := by
+  by_cases seen : gid ∈ v
+  · exact ⟨fun _ => _,.inl ⟨_,fun _ => rfl⟩,fun d => by rw [outlineAux,ite_eq_left seen]⟩
+  by_cases full : w.calls ≥ maxOutlineCalls
+  · exact ⟨fun _ => _,.inl ⟨_,fun _ => rfl⟩,fun d => by rw [outlineAux,ite_eq_right seen,ite_eq_left full]⟩
+  cases s : f.spans[gid]? with
+  | none => exact ⟨fun _ => _,.inl ⟨_,fun _ => rfl⟩,fun d => by
+      rw [outlineAux,ite_eq_right seen,ite_eq_right full,s]; rfl⟩
+  | some r =>
+  cases c : lim.check .fontBytes (w.bytes + (r.stop - r.start)) with
+  | error x => exact ⟨fun _ => .error x,.inl ⟨_,fun _ => rfl⟩,fun d => by
+      rw [outlineAux,ite_eq_right seen,ite_eq_right full,s]; simp only [c]; rfl⟩
+  | ok u =>
+  by_cases bad : (r.start + 2 ≤ r.stop && decide ((i16At f.data r.start).getD 0 < 0)) = true ∧
+      (!componentsFit f.data r.stop (maxOutlineCalls - (w.calls + 1)) (r.start + 10)) = true
+  · exact ⟨fun _ => _,.inl ⟨_,fun _ => rfl⟩,fun d => by
+      rw [outlineAux,ite_eq_right seen,ite_eq_right full,s]
+      simp only [c]
+      rw [ite_eq_left bad.1,ite_eq_left bad.2]; rfl⟩
+  cases g : f.glyph gid with
+  | error x => exact ⟨fun _ => .error x,.inl ⟨_,fun _ => rfl⟩,fun d => by
+      rw [outlineAux,ite_eq_right seen,ite_eq_right full,s]
+      simp only [c,g]
+      split
+      · rename_i one
+        rw [ite_eq_right fun two => bad ⟨one,two⟩]; rfl
+      · rfl⟩
+  | ok g' => exact ⟨_,after_split lim w _ g' (Nat.lt_of_not_ge full) rfl,fun d => by
+      rw [outlineAux,ite_eq_right seen,ite_eq_right full,s]
+      simp only [c,g]
+      split
+      · rename_i one
+        rw [ite_eq_right fun two => bad ⟨one,two⟩]
+        simp only [bind,Except.bind,after,parts,Array.foldlM_toList]; rfl
+      · simp only [bind,Except.bind,after,parts,Array.foldlM_toList]⟩
+
+/-- A visit never gives back visits. -/
+theorem outlineAux_calls (f : Font lim n) (d : Nat) : ∀ (v : List Nat) (w : Work) (gid : Nat) (e : Expansion),
+    outlineAux f d v w gid = .ok e → w.calls ≤ e.work.calls := by
+  induction d with
+  | zero => intro v w gid e h; cases h
+  | succ d ih =>
+    intro v w gid e h
+    obtain ⟨run,(⟨x,all⟩ | ⟨e',le,all⟩ | ⟨_,cs,acc,eq,all⟩),same⟩ := outlineAux_split f v w gid <;>
+      rw [same,all] at h
+    · cases h
+    · cases h; exact le
+    · have := parts_calls (fun w g e => ih _ w g e) cs acc e h
+      omega
+
+/-- The budget for visits ends the recursion by itself. More levels than visits change nothing, not even the
+error. -/
+theorem outlineAux_levels (f : Font lim n) (d : Nat) : ∀ (v : List Nat) (w : Work) (gid : Nat),
+    0 < d → maxOutlineCalls < w.calls + d → outlineAux f (d+1) v w gid = outlineAux f d v w gid := by
+  induction d with
+  | zero => intro v w gid h; cases h
+  | succ d ih =>
+    intro v w gid _ h
+    obtain ⟨run,(⟨x,all⟩ | ⟨e',_,all⟩ | ⟨free,cs,acc,eq,all⟩),same⟩ := outlineAux_split f v w gid <;>
+      rw [same,same,all,all]
+    exact parts_congr (w.calls + 1) (fun w' i le => ih _ w' i (by omega) (by omega))
+      (fun w' i e => outlineAux_calls f _ _ w' i e) cs acc (by omega)
+
+/-- A higher limit for the levels changes no outline that was accepted before. -/
+theorem outlineAux_mono (f : Font lim n) (d : Nat) : ∀ (v : List Nat) (w : Work) (gid : Nat) (e : Expansion),
+    outlineAux f d v w gid = .ok e → outlineAux f (d+1) v w gid = .ok e := by
+  induction d with
+  | zero => intro v w gid e h; cases h
+  | succ d ih =>
+    intro v w gid e h
+    obtain ⟨run,(⟨x,all⟩ | ⟨e',_,all⟩ | ⟨_,cs,acc,_,all⟩),same⟩ := outlineAux_split f v w gid <;>
+      rw [same,all] at h ⊢
+    · exact h
+    · exact h
+    · exact parts_mono (fun w' i e' => ih _ w' i e') cs acc e h
+
 /-- Validated, flattened contours and their closed quadratic path. -/
 structure Outline (lim : Limits) (n gid : Nat) where
   contours : Array Contour

@@ -175,6 +175,55 @@ private def retirement (fonts : Fonts) : Bool := Id.run do
     done.exit == some 0 && done.state.session.any (·.client.closed)
 
 
+-- The number of the last request in two bytes, for transcripts with more than 255 requests.
+private def number16 (s : S) : UInt8 × UInt8 :=
+  let n := (s.session.map fun w => w.client.seq.next-1).getD 0
+  (n.toUInt8,(n/256).toUInt8)
+
+private def settleLong (initial : Round) : Option Round := do
+  let mut r := initial
+  for _ in [:100] do
+    let wire ← r.state.session
+    if !wire.client.seq.pending.getLast?.any (·.opcode == 43) then return r
+    let (lo,hi) := number16 r.state
+    let t ← send r.state (.display (frame #[1,0,lo,hi]))
+    r := ⟨t.state,r.wire ++ t.wire,r.outputs ++ t.outputs,r.uploads ++ t.uploads,t.wake,t.exit⟩
+  none
+
+-- The window that the requests create.
+private def created (wire : ByteArray) : Option ByteArray := do
+  let mut pos := 0
+  for _ in [:wire.size/4+1] do
+    let stop := pos + 4*((← wire[pos+2]?).toNat + 256*(← wire[pos+3]?).toNat)
+    guard (pos < stop && stop ≤ wire.size)
+    if wire[pos]? == some 1 then return wire.extract (pos+4) (pos+8)
+    pos := stop
+  none
+
+/-- The server closes the second window and the program opens it again, `rounds` times at one reading of the clock.
+Each window is new, and afterwards the session holds as many identifiers, windows, requests, waiting commands and bytes
+as after the first round. Mutation: `Ids` that do not forget a destroyed window. -/
+private def cycles (fonts : Fonts) (rounds : Nat) : Bool := Option.isSome do
+  let mut r ← opening fonts >>= settle
+  let mut window : ByteArray := ⟨#[2,0,32,0]⟩
+  let mut births : List Nat := []
+  let mut kept : List (List Nat) := []
+  for _ in [:rounds] do
+    let (lo,hi) := number16 r.state
+    let closed ← send r.state (.display
+      (frame (#[161,32,lo,hi] ++ window.data ++ #[101,0,0,0,102]))) >>= settleLong
+    guard (closed.outputs.any (·.removed.any (·.key == b.key)))
+    r ← send closed.state (.reopen b.key) >>= settleLong
+    window ← created r.wire
+    let owner ← (← r.state.runtime).state.roster.owner? b.key
+    births := owner.birth :: births
+    let wire ← r.state.session
+    kept := [wire.client.ids.rows.length,(← r.state.runtime).state.roster.owners.length,wire.pending,
+      wire.client.seq.pending.length,(← r.state.runtime).waiting.length,r.state.buffered] :: kept
+  guard (births.length == rounds && births.Pairwise (· > ·))
+  guard (kept.all (some · == kept.getLast?))
+  guard (r.state.epoch == 1000 && !r.state.closing)
+
 private def clock (fonts : Fonts) : Bool := Id.run do
   let p := {counter with init := (0,[.after 7 3]),subscriptions := fun _ => [.frames (fun _ => 4)]}
   let some ready := opening fonts p >>= settle | return false
@@ -1045,6 +1094,7 @@ def suite : Suite where
     let x ← expect "interrupted initial frames and idle" (initial fonts)
     let y ← expect "owner-tagged clicks, effects and task" (updates fonts)
     let z ← expect "WM close, blocked reopen, stale reply and shutdown" (retirement fonts)
+    let cy ← expect "a window that closes and opens a hundred times leaves nothing" (cycles fonts 100)
     let t ← expect "shared frame clock, timer and EOF" (clock fonts)
     let u ← expect "budget, fragmented key and ordered command retry" (pressure fonts)
     let v ← expect "single window and explicit continuation" (single fonts)
@@ -1067,7 +1117,7 @@ def suite : Suite where
     let sl ← expect "scoped transfers through one slot have their own tag and ID" (ScopedPeer.logged fonts)
     let sc ← expect "scoped text reaches only its recipient" (ScopedPeer.recipients fonts)
     let sd ← expect "standard and class-only restricted launches" (ScopedPeer.deployed fonts)
-    let initialFailures := x+y+z+t+u+v+cp+cc+cg+m+n+sizes+denied+allowed+noDrop+drop+sc+sl+sd+sr+ss+su+sv+sw
+    let initialFailures := cy+x+y+z+t+u+v+cp+cc+cg+m+n+sizes+denied+allowed+noDrop+drop+sc+sl+sd+sr+ss+su+sv+sw
     let some ime := imeStart fonts | return initialFailures + (← expect "Multi IBus setup" false)
     let a ← expect "IBus short writes, key order, stall timeout and teardown" (imePair ime).isSome
     let b ← expect "IBus signal, EOF fallback and split focus barrier" (imeFocus ime).isSome

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Attacks on the sandbox of docs/restricted-linux.md, with a control for each (row 9c.test). Private Xvfb,
 # temporary files and sockets, /dev/zero in the place of a camera.
-#   scripts/test-restricted.sh     (LGTK_RESTRICTED_PARTS="early ends": only these parts)
+#   scripts/test-restricted.sh     (LGTK_RESTRICTED_PARTS="early ends": only these parts;
+#                                   LGTK_SEALED_SET=FOLDER: test the set that is installed there)
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 if [[ "$(uname -s) $(uname -m)" != "Linux aarch64" ]]; then
@@ -12,9 +13,10 @@ for tool in python3 xdotool xprop xwininfo Xvfb; do
   command -v "$tool" >/dev/null || { echo "test-restricted needs $tool" >&2; exit 127; }
 done
 lake build restricted-hello sealed-hello +Tests.Backend.Restricted.Early:c.o.export
-scripts/restricted-hello.sh --build
+[[ -n "${LGTK_SEALED_SET:-}" ]] || scripts/restricted-hello.sh --build
+export LGTK_SEALED_LAUNCH="${LGTK_SEALED_SET:-$PWD/.lake/build/sandbox}/launch"
 code=0
-.lake/build/sandbox/launch 9999999999 /none >/dev/null 2>&1 </dev/null || code=$?
+"$LGTK_SEALED_LAUNCH" 9999999999 /none >/dev/null 2>&1 </dev/null || code=$?
 if [[ $code == 65 || $code == 66 ]]; then
   echo "test-restricted: SKIPPED, the launcher refuses this kernel ($code): it needs Landlock ABI 6 and seccomp"
   exit 0

@@ -205,7 +205,8 @@ private def pointer (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
   let routed := if raw.isEmpty then Route.cancelPointer cfg h.route h.clock.now
     else Route.batch cfg h.route h.clock.now raw
   let incoming := {Host.enqueueTransactions {h with route := routed.state} routed.emissions with
-    events := routed.events,errors := routed.errors}
+    events := routed.events,errors := routed.errors
+    refused := routed.errors.filter (· == .secretRefused)}
   let work := Runtime.update mode p rt incoming commands
   Runtime.finish incoming work (Runtime.publish mode p incoming work)
 

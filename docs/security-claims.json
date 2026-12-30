@@ -88,6 +88,28 @@
         "manual": {"status": "unknown", "reviews": ["native-call-paths", "display-and-broker-access"]},
         "deployment": {"status": "unknown", "controls": ["artifact-identity", "device-denial", "inherited-handles", "broker-denial"]}
       }
+    },
+    "sealed-hello.camera": {
+      "application": "sealed-hello",
+      "revision": "6f9a49ce87bcefebf5dcb5e0bca6183e1785fad6",
+      "profile": "pinned-installation",
+      "platform": "linux-aarch64",
+      "backend": "x11",
+      "operation": "Opening a camera device, reaching a camera service over a socket of its own, or receiving an open device from the display",
+      "permitted_differences": [],
+      "exclusions": ["Programs on the same X11 screen are not isolated from it.", "Receiving a supplied picture is a separate operation.", "The kernel, launcher, loader, C library, Lean runtime, root and other processes of the user are trusted.", "The evidence file has no signature."],
+      "dependencies": [],
+      "properties": ["C-0", "C-5", "S-1"],
+      "question": "Can this program open my camera?",
+      "answer": "No, not by itself, for an installation that profile-evidence.py verify accepts. Otherwise unknown.",
+      "text_review": "pending",
+      "evidence": {
+        "lean": {"status": "unknown", "theorems": []},
+        "static": {"status": "required", "checks": ["profile-evidence-policy", "envscan"]},
+        "tests": {"status": "required", "suites": ["test-sealed-hello", "test-restricted", "sanitize", "test-profile-evidence"]},
+        "manual": {"status": "unknown", "reviews": ["native-call-paths", "display-and-broker-access"]},
+        "deployment": {"status": "required", "controls": ["artifact-identity", "root-owned-installation", "device-denial", "inherited-handles", "broker-denial"]}
+      }
     }
   }
 }

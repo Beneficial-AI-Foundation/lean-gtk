@@ -54,7 +54,7 @@ def build(directory):
     subprocess.run(["lake", "env", "lean", "-c", source.with_suffix(".c"), source], check=True)
     objects = BUILD / "ir/Tests/Bench"
     subprocess.run(["lake", "env", "leanc", "-O3", "-o", binary, source.with_suffix(".c"),
-                    objects / "Images.c.o.export", objects / "Motion.c.o.export",
+                    objects / "Images.c.o.export", objects / "Motion.c.o.export", objects / "Wire.c.o.export",
                     BUILD / "lib/liblean_x2dgtk_LeanGtk.a"], check=True)
     return binary
 

@@ -187,6 +187,27 @@ theorem scan_progress {lim : Limits} {e : Endian} {b : ByteArray} {start : Nat} 
   rename_i hc
   exact payload_ok (by omega) rh ((Header.check_iff ..).mp hc) h
 
+/-- The decoder never waits for more than one message of the largest size. -/
+theorem scan_need {lim : Limits} {e : Endian} {b : ByteArray} {start n : Nat}
+    (h : scan lim e b start = .ok (.need n)) : n ≤ start + 65532 := by
+  unfold scan at h
+  split at h
+  · contradiction
+  split at h
+  · contradiction
+  split at h
+  · cases h; omega
+  split at h
+  · contradiction
+  split at h
+  · contradiction
+  rename_i hc
+  have valid := ((Header.check_iff ..).mp hc).2.2.1
+  unfold payload at h
+  split at h
+  · cases h; omega
+  · split at h <;> simp at h
+
 /-- No unconsumed bytes are accepted by the strict decoder. -/
 theorem decode_ok {lim : Limits} {e : Endian} {b : ByteArray} {f : Frame}
     (h : decode lim e b = .ok f) : Progress lim e b 0 (.done f b.size) := by

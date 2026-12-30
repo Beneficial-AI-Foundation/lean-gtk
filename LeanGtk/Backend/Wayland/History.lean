@@ -27,7 +27,8 @@ def incoming (rt : Runtime.State σ μ lim) (raw : List RawEvent) : Host.Output 
   let routed := if raw.isEmpty then Route.cancelPointer cfg h.route h.clock.now
     else Route.batch cfg h.route h.clock.now raw
   {Host.enqueueTransactions {h with route := routed.state} routed.emissions with
-    events := routed.events,errors := routed.errors}
+    events := routed.events,errors := routed.errors
+    refused := routed.errors.filter (· == .secretRefused)}
 
 /-- A sample before the batch and one after issue for a published frame. -/
 def actions (rt : Runtime.State σ μ lim) (raw : List RawEvent) (published : Bool) : List Action :=

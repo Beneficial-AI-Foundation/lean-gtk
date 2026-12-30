@@ -33,4 +33,10 @@ def rope_history : Prop :=
   ∀ {lim : Limits} (r : Rope.Buffer lim) (edits : List Edit),
     (r.applyAll edits).map Rope.Buffer.abs = edits.foldlM TextBuffer.apply r.abs
 
+/-- SECONDARY SPEC
+S-4, T-3. The piece table has at most one piece for each character, whatever edits made it, so the loops over its
+pieces have at most as many rounds as the limit for the bytes of a text. -/
+def rope_pieces_bounded : Prop :=
+  ∀ {lim : Limits} (t : Rope.Table lim), t.pieces.length ≤ t.size ∧ t.size ≤ lim.paragraphBytes
+
 end LeanGtk.Spec

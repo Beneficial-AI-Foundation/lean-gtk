@@ -305,7 +305,8 @@ def Selection.pairs {d : Directory lim n} (s : Selection d) : Result (Gpos n) :=
       some (⟨l.base,l.extension,l.offsets,l.stride⟩ : PairLookup d.bytes.size)
     else none
   if ok : (pairs.toList.map (fun l => l.offsets.count)).sum ≤ d.bytes.size then
-    return ⟨d.bytes,pairs,ok⟩
+    if few : (pairs.toList.map (fun l => l.offsets.count)).sum ≤ maxPairTables then return ⟨d.bytes,pairs,ok,few⟩
+    throw (.unsupported "font with more than 1024 pair positioning subtables")
   throw (err d.kind d.lookups.start "excessive pair references")
 
 
