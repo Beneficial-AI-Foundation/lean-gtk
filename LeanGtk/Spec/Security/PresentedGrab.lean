@@ -10,9 +10,9 @@ each of them, and never from the grab that is stored after them. So `grab_trace`
 `grab_continues`, `grab_begins`, `grab_ends` and `grab_quiet` say what one step does, from any state.
 `grab_heard` and `grab_speakers` connect the deliveries with the messages of the program.
 
-What the code does **not** do: it does not cancel a grab because another view lies over the holder. An
-overlay that leaves the button enabled leaves it the pointer. A release over the overlay still goes to the
-button, but it is no tap. A sheet disables what is behind it, and so it does cancel. -/
+A cover ends the grab of a protected view and of no other one. An overlay that leaves an ordinary button
+enabled leaves it the pointer. A release over the overlay still goes to that button, but it is no tap. A
+sheet disables what is behind it, and so it does cancel. -/
 
 namespace LeanGtk.Spec
 open Presented
@@ -101,9 +101,10 @@ def grab_begins : Prop :=
 H-4, H-8, H-9. When a turn ends a grab, from any state. The end of the window gives the holder one
 cancellation. A new view gives it nothing or one cancellation. It gives nothing exactly if the scale
 stayed, a view with the same identity and lifetime is still eligible at the corner of its own visible
-frame, and the policy of protected actions still approves it. A view that is hidden, disabled, fully
+frame, and the policy of protected actions still approves it. For a protected holder this includes that no
+other layer lies over any part of it, also none that takes no input. A view that is hidden, disabled, fully
 transparent or does not take input, itself or by a view around it, is eligible nowhere. That another view
-lies over the holder is not asked. -/
+lies over a holder that is not protected is not asked. -/
 def grab_ends : Prop :=
   ∀ {σ μ : Type} {lim : Limits} (s : Runtime.State σ μ lim) (h : Grab.Held μ lim),
     s.host.route.Anchored → s.host.route.grab = some h →
@@ -116,7 +117,8 @@ def grab_ends : Prop :=
       (Runtime.drawnSent s root = [] ↔ s.rescaling = none ∧
         ∃ q, Grab.refresh ctx h.recipient = some q ∧
           (∀ a ∈ q.target.ancestors, routing.secure a.id = false) ∧
-          (routing.secure q.target.id = true → s.host.route.approved = some q.owner)) ∧
+          (routing.secure q.target.id = true → s.host.route.approved = some q.owner ∧
+            SecureAction.Uncovered root q.target.id)) ∧
       (Grab.refresh ctx h.recipient = none ↔
         Lifecycle.owner? ctx.session h.recipient.target.id ≠ some h.recipient.owner ∨
         ∀ n ∈ HitTarget.frontToBack root, n.id = h.recipient.target.id →
@@ -131,8 +133,8 @@ def grab_ends : Prop :=
 H-4, H-8. What leaves a grab alone. Every input that is neither an event of the display nor the time keeps
 it: answers of the clipboard, a staged scale, messages. Time keeps it too, with one exception. If the
 holder is a protected view and its press began `Limits.secureHold` ago or longer, then time ends the hold
-with one cancellation. That is measured on the input clock of the window. A publisher that shows no new view keeps it too, unless it ends
-the window. That covers a view that failed, a waiting retry, an idle turn and a repair of the focus. A
+with one cancellation. That is measured on the input clock of the window. A publisher that shows no new view
+keeps it too, unless it ends the window. That covers a view that failed, a waiting retry, an idle turn and a repair of the focus. A
 request for the focus keeps it as well. -/
 def grab_quiet : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ),

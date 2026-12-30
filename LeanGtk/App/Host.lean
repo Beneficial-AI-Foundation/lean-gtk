@@ -195,7 +195,8 @@ def routing (cfg : Config μ lim) (subs : List (Sub μ)) :
     Route.Config μ lim SecureAction.State :=
   { cfg.routing with
     secure := fun id => id.secureDefault || cfg.routing.secure id
-    subscriptions := subs, observe := SecureAction.observe, permit := SecureAction.permit }
+    subscriptions := subs, observe := SecureAction.observe, permit := SecureAction.permit
+    clear := SecureAction.clear }
 
 private def routed (s : State μ lim) (r : Route.Output μ lim SecureAction.State) :
     Output μ lim :=
@@ -755,6 +756,16 @@ theorem input_grab (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim) 
   | pasted ticket text => exact (Route.quiet_grab _ _).2.2.1 ticket text
   | _ => rfl
 
+/-- The same with the approved press of the holder. -/
+theorem input_hold (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim) (s : State μ lim)
+    (e : HostInput μ ρ) (other : ∀ raw, e ≠ .native raw) (still : ∀ t, e ≠ .clock t) :
+    (input p model cfg s e).state.route.hold = s.route.hold := by
+  cases e with
+  | clock t => exact (still t rfl).elim
+  | native e => exact (other e rfl).elim
+  | pasted ticket text => exact (Route.quiet_hold _ _).2.1 ticket text
+  | _ => rfl
+
 /-- A presentation stores the grab of the router. -/
 theorem present_grab (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
     (root : LaidOut μ lim) : (present cfg subs s root).state.route.grab =
@@ -928,6 +939,29 @@ theorem rescale_watch (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ
     have h := congrArg Prod.snd (Route.rescale_watch (routing cfg subs) s.route k)
     exact Prod.ext rfl h
 
+/-- A new view, after a real change of the scale or without one, ends a hold or leaves it with its approved
+press. A protected holder that it leaves is not covered in the new tree. -/
+theorem present_hold (cfg : Config μ lim) (subs news : List (Sub μ)) (s : State μ lim) (ratio : Option Rat)
+    (root : LaidOut μ lim) :
+    let post := (present cfg news (rescale cfg subs s ratio).state root).state.route
+    post.grab = none ∨ post.hold = s.route.hold ∧
+      ∀ k, Grab.token s.route.grab = some k → (k.owner.id.secureDefault || cfg.routing.secure k.owner.id) = true →
+        SecureAction.Uncovered root k.owner.id := by
+  simp only [present,report_state]
+  change (Route.present (routing cfg news) _ _ root).state.grab = none ∨
+    (Route.present (routing cfg news) _ _ root).state.hold = _ ∧ _
+  rcases Route.present_hold (routing cfg news) (rescale cfg subs s ratio).state.route
+    (rescale cfg subs s ratio).state.clock.now root with gone | ⟨same,over⟩
+  · exact .inl gone
+  · cases ratio with
+    | none => exact .inr ⟨same,fun k held secure => (SecureAction.clear_iff ..).mp (over k held secure)⟩
+    | some x =>
+      have none : (rescale cfg subs s (some x)).state.route.grab = none :=
+        (rescale_preserves cfg subs s (some x)).2.2 rfl
+      have token := congrArg Prod.fst same
+      simp only [Route.State.hold,none] at token
+      exact .inl (Option.map_eq_none_iff.mp token)
+
 /-- The end of a window is one observation without a pointer. -/
 theorem close_watch (cfg : Config μ lim) (s : State μ lim) :
     (close cfg s).state.route.watch =
@@ -936,6 +970,11 @@ theorem close_watch (cfg : Config μ lim) (s : State μ lim) :
   have h := Route.close_watch (routing cfg []) s.route
   simp only [close,arm]
   split <;> exact h
+
+/-- A closed window holds no pointer. -/
+theorem close_grab (cfg : Config μ lim) (s : State μ lim) : (close cfg s).state.route.grab = none := by
+  simp only [close,arm]
+  split <;> rfl
 
 /-- A closed window presents nothing, and its lifetimes have ended. -/
 theorem close_route (cfg : Config μ lim) (s : State μ lim) :

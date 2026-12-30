@@ -61,7 +61,7 @@ theorem settings_never_change : Spec.settings_never_change := by
   refine ⟨(all ⟨.main,0⟩).choose_spec.1,fun o w stored => ?_⟩
   obtain ⟨_,_,h⟩ := all o
   rw [stored] at h
-  exact h.2.2.2
+  exact h.2.2.2.1
 
 /-- By `ScrollMotion.State.update_whole`. -/
 theorem scroll_tracks_kept : Spec.scroll_tracks_kept := by

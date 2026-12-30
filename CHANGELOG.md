@@ -6,6 +6,11 @@
   `authentication`. It works only where the compositor is GNOME Shell, which draws the prompt. The program learns one of five
   outcomes and never the password. All other drivers answer `unavailable`. So far this was tested against a mock of
   polkit only, not the real one. [What it promises, and how to use it](docs/authentication.md).
+* **Changed, protected buttons** (`secureDefault`, or named by `routing.secure`): a press that lasts 10 seconds is cancelled, and its
+  release sends nothing. The new `Limits.secureHold` sets the time. A press is also refused or cancelled if another layer lies over
+  any part of the button, even one that takes no input. So a badge over a corner of such a button now blocks it: put it inside
+  the button. Other buttons are as before. A `match` on every case of `LimitKind` needs one more.
+  [The rules](docs/publications.md#covers-and-long-presses).
 * **Changed, password fields:** Control or ⌘ with the left and right arrow goes to the beginning and the end of a `SecureField`.
   Until now it stopped at the words of the password, and everybody could see the caret there.
 * **Changed:** a space typed into a text field no longer scrolls the `ScrollView` around the field. The field could lose the

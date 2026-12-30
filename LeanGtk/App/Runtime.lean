@@ -2327,7 +2327,8 @@ def State.rescaling (s : State σ μ lim) : Option Rat :=
 
 /-- What one call of the publisher did to the monitor and the pointer of a window. A published view is
 one observation of its tree, after a reset if the scale changed. The end of the window is one without a
-pointer. Everything else is none. -/
+pointer. Everything else is none. The last part is about the hold of the pointer. A published view ends it or
+leaves it with its approved press, and then nothing lies over a protected holder. -/
 def Watched (published ended : Bool) (s post : State σ μ lim) : Prop :=
   post.cfg.host = s.cfg.host ∧
   let cfg := Host.routing s.cfg.host []
@@ -2338,35 +2339,55 @@ def Watched (published ended : Bool) (s post : State σ μ lim) : Prop :=
     q.watch = Route.seen cfg (some {root, session := q.session, accept := s.cfg.host.routing.accept})
       (r.activation.tick lim s.host.clock.now).now
       (if s.rescaling.isSome then {} else r.gate,at') at'
-  else if ended then q.watch = Route.seen cfg (Route.context cfg r) r.activation.now r.watch none
-  else q.watch = r.watch
+      ∧ (q.grab = none ∨ q.hold = r.hold ∧ ∀ k, Grab.token r.grab = some k →
+        (k.owner.id.secureDefault || s.cfg.host.routing.secure k.owner.id) = true →
+          SecureAction.Uncovered root k.owner.id)
+  else if ended then
+    q.watch = Route.seen cfg (Route.context cfg r) r.activation.now r.watch none ∧ q.grab = none
+  else q.watch = r.watch ∧ q.hold = r.hold
 
 private theorem focus_watch (s : State σ μ lim) :
-    (applyFocus s).1.host.route.watch = s.host.route.watch ∧ (applyFocus s).1.cfg = s.cfg := by
+    ((applyFocus s).1.host.route.watch = s.host.route.watch ∧
+      (applyFocus s).1.host.route.hold = s.host.route.hold) ∧ (applyFocus s).1.cfg = s.cfg := by
   refine ⟨?_,(focus_told s).1⟩
   unfold applyFocus
   split
-  · rfl
-  · exact Prod.ext (Route.requestFocus_shows ..).2 ((Route.quiet_pointer (Host.routing _ _) _).1 _)
+  · exact ⟨rfl,rfl⟩
+  · exact ⟨Prod.ext (Route.requestFocus_shows ..).2 ((Route.quiet_pointer (Host.routing _ _) _).1 _),
+      (Route.quiet_hold (Host.routing _ _) _).1 _⟩
 
 private theorem installFrame_watch (p : Program σ μ ε ρ) (s : State σ μ lim) (f : Rendered σ μ ε lim)
     (bounded : f.front.surface.Bounded lim) (ended : Bool) :
     Watched true ended s (installFrame p s f bounded).state := by
-  refine ⟨by simp only [installFrame,(focus_watch _).2],f.snapshot.layout.root,?_,?_⟩
+  refine ⟨by simp only [installFrame,(focus_watch _).2],f.snapshot.layout.root,?_,?_,?_⟩
   · simp only [installFrame,focus_root,Host.present_root]
-  · simp only [installFrame,(focus_watch _).1,(focus_registration _).2,Host.present_watch,
+  · simp only [installFrame,(focus_watch _).1.1,(focus_registration _).2,Host.present_watch,
       (Host.present_registration _ _ _ _).2,Host.rescale_watch,Host.rescale_now,
       (Host.rescale_preserves _ _ _ _).1,(Host.rescale_preserves _ _ _ _).2.1]
     rw [show (Host.rescale s.cfg.host s.subscriptions _ _).state.route.pointer = _ from
       congrArg Prod.snd (Host.rescale_watch ..)]
     rfl
+  · have hold := Host.present_hold s.cfg.host s.subscriptions (Sub.resolve (· == .main) (p.subscriptions s.model))
+      (Host.enqueue s.dispatchHost (s.scaleNews (Sub.resolve (· == .main) (p.subscriptions s.model)))).state
+      s.rescaling f.snapshot.layout.root
+    dsimp only at hold
+    have focus := fun t : State σ μ lim => (focus_watch t).1.2
+    rcases hold with gone | ⟨same,over⟩
+    · left
+      simp only [installFrame]
+      refine Option.map_eq_none_iff.mp ((congrArg Prod.fst (focus _)).trans ?_)
+      exact congrArg Grab.token gone
+    · right
+      refine ⟨?_,over⟩
+      simp only [installFrame,focus]
+      exact same
 
 /-- The end of a window, also of one that waits for its last callbacks. -/
 theorem shutdown_watch (s : State σ μ lim) : Watched false true s (shutdown s).state :=
-  ⟨rfl,Host.close_watch ..⟩
+  ⟨rfl,Host.close_watch ..,Host.close_grab ..⟩
 
 private theorem failed_watch (s : State σ μ lim) (e : Error) :
-    Watched false false s (failedFrame s e).state := ⟨rfl,rfl⟩
+    Watched false false s (failedFrame s e).state := ⟨rfl,rfl,rfl⟩
 
 /-- Every branch of the publisher of a single window. -/
 theorem publish_watch (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
@@ -2381,7 +2402,7 @@ theorem publish_watch (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Hos
       cases a : incoming.retry.isEmpty <;> cases b : w.state.host.queue.items.isEmpty <;>
         simp [a,b] at waits ⊢
     rw [open']
-    exact ⟨rfl,rfl⟩
+    exact ⟨rfl,rfl,rfl⟩
   rename_i settled
   have settled : incoming.retry.isEmpty = true ∧ w.state.host.queue.items.isEmpty = true := by
     simpa using settled

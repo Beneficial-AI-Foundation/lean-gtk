@@ -408,7 +408,8 @@ window lifetime by a press of the same button on the same lifetime of the target
 target was given anything. The press came from an input that one entry of the run really routed, and at
 that moment the pointer had rested on this very appearance of the target for the secure delay. So a
 message that a protected button sends on release comes from a press that had its rest. The rest was
-before the press. Nothing is said about how long ago the press was. -/
+before the press. How long ago the press was, and that nothing covered the target since then, is in
+`secure_hold_reachable`. -/
 def secure_release_reachable : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
     (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)
@@ -454,6 +455,62 @@ def secure_release_reachable_single : Prop :=
         Rested cfg.host.routing.accept watch e.prior.host.clock.now place.position owner ∧
         ∀ x, SecureAction.Observation.sample x ∈ watch.seen → ∃ before v, before <+: pre ∧
           Runtime.History.Last mode p before (.shown v) ∧ x.ctx = v.context cfg.host.routing.accept
+
+/-- A press of this button on this target could still count at `now`. The target is not covered on the
+screen. The press is one of the presses that the entries made, it is less than `Limits.secureHold` old, and
+from it on every sample shows a view in which nothing lies over any part of the target. Each published view
+is one of these samples. `Limits.secureHold` zero is no limit. The validator accepts no second press of a
+button that is down. So this press is the one of the hold, or an earlier one, and then more is said. -/
+def HeldShort {μ : Type} {lim : Limits} (watch : Watch μ lim) (now : Instant) (b : UInt8)
+    (owner : Lifecycle.Owner) : Prop :=
+  (∃ v, watch.screen = .shown v ∧ SecureAction.Uncovered v.root owner.id) ∧
+  ∃ before press rest, watch.seen = before ++ .sample press :: rest ∧
+    (b,before.length) ∈ watch.presses ∧ (0 < lim.secureHold → now < press.time + lim.secureHold) ∧
+    SecureAction.Uncovered press.ctx.root owner.id ∧
+    ∀ x, SecureAction.Observation.sample x ∈ rest → SecureAction.Uncovered x.ctx.root owner.id
+
+/-- PRIMARY SPEC
+H-4, H-8. In every initialized run of a set of windows, ordinary or restricted: if a protected target got the
+release of a press, with or without a tap, then the hold was short and nothing covered the target in it.
+The release came from an input that one entry of the run really routed. At that moment the press was less
+than `Limits.secureHold` old on the input clock of the window, and no view that was published since the press
+had another layer over any part of the target, also none that takes no input (`HeldShort`). Every other hold
+of a protected target ends with a cancellation, which sends nothing (`grab_trace`, `grab_speakers`). That the
+message is still the one shown at the press is **not** said here. -/
+def secure_hold_reachable : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
+    (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)
+    (m : Windows.Machine σ μ ε ρ lim) entries,
+    Windows.History.Run profile p cfg mode serialize m entries →
+    ∀ o all, Windows.History.Trace profile mode p cfg serialize o entries all →
+    ∀ left d right b q tap, all = left ++ d :: right → d.signal = .up b q tap →
+      let owner := d.recipient.owner
+      (owner.id.secureDefault || cfg.host.routing.secure owner.id) = true →
+      ∃ pre e post watch t release w, entries = pre ++ e :: post ∧
+        (∃ first rest, Windows.History.Trace profile mode p cfg serialize o pre first ∧
+          left = first ++ rest) ∧
+        e.source? p cfg serialize = some t ∧ t.turn? = some (o,.native (.pointer release),w) ∧
+        release.action = .up b ∧ RawEvent.clamp lim (.pointer release) = .pointer q ∧
+        Windows.History.Watched profile mode p cfg serialize o pre watch ∧
+        HeldShort watch w.host.clock.now b owner
+
+/-- PRIMARY SPEC
+H-4, H-8. The same for one window, and so for embedding and the headless host by
+`gate_from_presentations_hosts`. -/
+def secure_hold_reachable_single : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim)
+    (mode : Runtime.Mode μ) model initial (s : Runtime.State σ μ lim) out entries,
+    Runtime.History.Run p cfg mode model initial s out entries →
+    ∀ all, Runtime.History.Trace mode p entries all →
+    ∀ left d right b q tap, all = left ++ d :: right → d.signal = .up b q tap →
+      let owner := d.recipient.owner
+      (owner.id.secureDefault || cfg.host.routing.secure owner.id) = true →
+      ∃ pre e post watch release, entries = pre ++ e :: post ∧
+        (∃ first rest, Runtime.History.Trace mode p pre first ∧ left = first ++ rest) ∧
+        e.input = .native (.pointer release) ∧ release.action = .up b ∧
+        RawEvent.clamp lim (.pointer release) = .pointer q ∧
+        Runtime.History.Watched mode p cfg.host.routing.accept pre watch ∧
+        HeldShort watch e.prior.host.clock.now b owner
 
 /-- SECONDARY SPEC
 H-8. The rule does let presses through. From any state that the expected samples describe, with nothing
@@ -608,6 +665,25 @@ def scoped_secure_release_reachable : Prop :=
         ∀ x, SecureAction.Observation.sample x ∈ watch.seen → ∃ before v, before <+: pre ∧
           Scoped.Trail.Last profile mode p cfg o before (.shown v) ∧
           x.ctx = v.context cfg.host.routing.accept
+
+/-- PRIMARY SPEC
+H-4, H-8, C-1. `secure_hold_reachable` for a scoped application, the default of a restricted launch. -/
+def scoped_secure_hold_reachable : Prop :=
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Windows.Restricted.Profile)
+    (config : Windows.Restricted.Scoped.Config μ) (p : Program σ μ ε ρ)
+    (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (m : Windows.Machine σ μ ε ρ lim) entries,
+    Windows.Restricted.Scoped.Trail profile p cfg config mode m entries →
+    ∀ o all, Windows.Restricted.Scoped.Trail.Trace profile mode p cfg o entries all →
+    ∀ left d right b q tap, all = left ++ d :: right → d.signal = .up b q tap →
+      let owner := d.recipient.owner
+      (owner.id.secureDefault || cfg.host.routing.secure owner.id) = true →
+      ∃ pre e post watch t release w, entries = pre ++ e :: post ∧
+        (∃ first rest, Windows.Restricted.Scoped.Trail.Trace profile mode p cfg o pre first ∧
+          left = first ++ rest) ∧
+        e.source? p cfg true = some t ∧ t.turn? = some (o,.native (.pointer release),w) ∧
+        release.action = .up b ∧ RawEvent.clamp lim (.pointer release) = .pointer q ∧
+        Windows.Restricted.Scoped.Trail.Watched profile mode p cfg o pre watch ∧
+        HeldShort watch w.host.clock.now b owner
 
 /-- PRIMARY SPEC
 H-1, H-4, H-8, H-9, C-1. The X11 connection of the default restricted launch has such a history. This is

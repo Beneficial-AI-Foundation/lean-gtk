@@ -172,8 +172,8 @@ private theorem pressed {σ μ ε ρ : Type} {lim : Limits} {p : Program σ μ �
       Watched mode p cfg.host.routing.accept pre watch ∧
       let now := e.prior.host.clock.now
       let told := (if e.restarted then [.restart] else []) ++
-        before.filterMap fun x => (Route.placed x).map (Notice.moved now)
-      (∃ rest, e.notices = told ++ .moved now (some place.position) :: rest) ∧
+        before.filterMap (Notice.ofEvent now)
+      (∃ rest, e.notices = told ++ .moved now (some place.position) (some b) :: rest) ∧
       (∃ view, (watch.next cfg.host.routing.accept told).screen = .shown view ∧ ∃ old first rest,
         (watch.next cfg.host.routing.accept told).seen ++
             [.sample ⟨view.context cfg.host.routing.accept,now,some place.position⟩] =
@@ -188,7 +188,7 @@ private theorem pressed {σ μ ε ρ : Type} {lim : Limits} {p : Program σ μ �
   obtain ⟨before,after,root,events,action,shown,hit,ok⟩ := e.feed.down e.prior mem rfl
   refine ⟨pre,e,post,watch,before,after,split,part,events,action,replay,?_⟩
   intro now told
-  have only : ∀ n ∈ told, n = .restart ∨ ∃ t at', n = .moved t at' := by
+  have only : ∀ n ∈ told, n = .restart ∨ ∃ t at' b, n = .moved t at' b := by
     intro n mem
     rcases List.mem_append.mp mem with start | moved
     · split at start
@@ -196,17 +196,19 @@ private theorem pressed {σ μ ε ρ : Type} {lim : Limits} {p : Program σ μ �
       · cases start
     · obtain ⟨x,_,eq⟩ := List.mem_filterMap.mp moved
       obtain ⟨at',_,rfl⟩ := Option.map_eq_some_iff.mp eq
-      exact .inr ⟨_,at',rfl⟩
+      exact .inr ⟨_,at',_,rfl⟩
   have here : watch.next cfg.host.routing.accept told =
       (watch.next cfg.host.routing.accept (if e.restarted then [.restart] else [])).next
-        cfg.host.routing.accept (before.filterMap fun x => (Route.placed x).map (Notice.moved now)) :=
+        cfg.host.routing.accept (before.filterMap (Notice.ofEvent now)) :=
     Watch.next_append ..
-  refine ⟨⟨after.filterMap fun x => (Route.placed x).map (Notice.moved now),?_⟩,?_,?_⟩
+  refine ⟨⟨after.filterMap (Notice.ofEvent now),?_⟩,?_,?_⟩
   · unfold Entry.notices Feed.notices
     rw [events,List.filterMap_append,List.filterMap_cons]
-    have placed : Route.placed ⟨.pointer place,false⟩ = some (some place.position) := by
-      simp [Route.placed,RawEvent.resets,action]
-    simp only [placed,Option.map_some]
+    have placed : Notice.ofEvent (μ := μ) (lim := lim) now ⟨.pointer place,false⟩ =
+        some (.moved now (some place.position) (some b)) := by
+      simp [Notice.ofEvent,pressOf,Route.placed,RawEvent.resets,action]
+    simp only [now] at placed
+    simp only [placed]
     simp [told,now]
   · have heard := holds.heard before
     dsimp only at heard
@@ -261,6 +263,16 @@ theorem native_press_made : Spec.native_press_made := by
   rw [all] at punctual
   exact punctual.made (by simp [SecureAction.isPress,down]) (by simp [SecureAction.reading,has]) (start positive)
     delay
+
+/-- `Run.entryOf` finds the budget of the release, and `Feed.up` the event and what the notices before it say. -/
+theorem native_secure_hold : Spec.native_secure_hold := by
+  intro σ μ ε ρ lim p cfg mode s saved entries run all trace left d right b q tap cut up owner secure
+  obtain ⟨pre,e,post,watch,split,replay,holds,accept,safe,part,mem⟩ := run.entryOf trace cut (by rw [up]; nofun)
+  obtain ⟨before,after,events,action,⟨v,shown,over⟩,_,⟨old,press,rest,seen,made,rfl,first,every⟩,soon⟩ :=
+    e.feed.up holds mem up (by rw [safe]; exact secure)
+  rw [accept,← Watch.next_append] at shown seen made
+  exact ⟨pre,e,post,watch,before,after,split,part,events,action,replay,⟨v,shown,over⟩,
+    old,press,rest,seen,made,soon,first,every⟩
 
 /-- By `Run.traced`, and the lemmas about the grammar of a trace. -/
 theorem native_grab : Spec.native_grab := by

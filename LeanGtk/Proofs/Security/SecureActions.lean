@@ -89,7 +89,7 @@ theorem secure_press_start (xs : List (Sample μ lim)) (ctx : Grab.Context μ li
   · contradiction
   next o start hs =>
     simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at ok
-    obtain ⟨⟨⟨⟨le,delay⟩,id⟩,_⟩,hit⟩ := ok
+    obtain ⟨⟨⟨⟨⟨le,delay⟩,id⟩,_⟩,hit⟩,_⟩ := ok
     have hh := recorded xs.reverse o start (by simpa using hs)
     rw [List.reverse_reverse] at hh
     obtain ⟨pre,first,rest,split,rfl,all⟩ := hh
@@ -104,13 +104,17 @@ theorem secure_press : Spec.secure_press := by
   obtain ⟨o,pre,first,rest,_,all⟩ := secure_press_start xs ctx time target p hp
   exact ⟨o,pre,first,rest,all⟩
 
+/-- The last test of `permit`. -/
+theorem secure_uncovered : Spec.secure_uncovered :=
+  fun _ _ _ _ _ _ _ ok => permit_clear ok
+
 /-- No press can inherit an old generation's qualifying interval. -/
 theorem secure_replacement : Spec.secure_replacement := by
   intro μ lim s ctx time target p o start h changed
   apply Bool.eq_false_iff.mpr
   intro hp
   simp only [permit,h,Bool.and_eq_true,beq_iff_eq] at hp
-  obtain ⟨⟨⟨_,id⟩,_⟩,hit⟩ := hp
+  obtain ⟨⟨⟨⟨_,id⟩,_⟩,hit⟩,_⟩ := hp
   obtain ⟨_,t,_,_,_,_,_,_,tid,live⟩ :=
     geometry (x := ⟨ctx,time,some p⟩) hit
   exact changed (by rw [id,← tid]; exact live)

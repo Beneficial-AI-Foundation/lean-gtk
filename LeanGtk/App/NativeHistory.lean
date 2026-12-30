@@ -164,7 +164,7 @@ def Feed.events (s : State σ μ lim) : Feed μ ρ → List Event
 /-- What the monitor of protected actions must hear of a feed: each accepted event of the pointer, in
 order, at the clock of the window. -/
 def Feed.notices (s : State σ μ lim) (f : Feed μ ρ) : List (Notice μ lim) :=
-  (f.events s).filterMap fun e => (Route.placed e).map (.moved s.host.clock.now)
+  (f.events s).filterMap (Notice.ofEvent s.host.clock.now)
 
 /-- What a feed gives to the targets of the pointer. -/
 def Feed.sent (s : State σ μ lim) : Feed μ ρ → List (Grab.Delivery μ lim)
@@ -207,6 +207,8 @@ structure Between (restarted : Bool) (s t : State σ μ lim) : Prop where
   pointer : t.host.route.pointer = s.host.route.pointer
   /-- The same view holds the pointer. -/
   grab : t.host.route.grab = s.host.route.grab
+  /-- The approved press of a protected holder is the same. -/
+  oath : t.host.route.oath = s.host.route.oath
   /-- The same buttons are held. -/
   held : t.host.route.stream.held = s.host.route.stream.held
   /-- No time passes. -/
@@ -226,14 +228,15 @@ structure Between (restarted : Bool) (s t : State σ μ lim) : Prop where
 
 /-- A driver may do nothing. -/
 theorem Between.refl (s : State σ μ lim) : Between false s s :=
-  ⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl,id⟩
+  ⟨.refl _,rfl,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl,id⟩
 
 /-- Two changes without a new start are one, also before a third one with it. -/
 theorem Between.trans {restarted : Bool} {s t u : State σ μ lim} (h : Between false s t)
     (k : Between restarted t u) : Between restarted s u :=
   ⟨⟨k.shows.1.trans h.shows.1,k.shows.2.trans h.shows.2⟩,
     k.gate.trans (by cases restarted; exact h.gate; rfl),k.pointer.trans h.pointer,
-    k.grab.trans h.grab,k.held.trans h.held,k.clock.trans h.clock,fun now => k.sync (h.sync now),k.accept.trans h.accept,
+    k.grab.trans h.grab,k.oath.trans h.oath,k.held.trans h.held,k.clock.trans h.clock,
+    fun now => k.sync (h.sync now),k.accept.trans h.accept,
     k.secure.trans h.secure,k.closed.trans h.closed,k.paste.trans h.paste,k.stored ∘ h.stored⟩
 
 /-- The same scale, and the same one is staged. -/
@@ -306,7 +309,7 @@ theorem restore_stores (saved : Option (Snapshot.Context lim × Presentation.Tar
       dsimp only
       split
       · rename_i idle
-        exact ⟨⟨.refl _,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl,fun h => {h with}⟩,
+        exact ⟨⟨.refl _,rfl,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl,fun h => {h with}⟩,
           .back done (Option.isNone_iff_eq_none.mp idle) rfl rfl,nofun⟩
       · rename_i more
         have more : continuation (ρ := Unit) rt out ≠ none := fun no => more (by rw [no]; rfl)
@@ -373,14 +376,14 @@ theorem Trace.unique {mode : Mode μ} {p : Program σ μ ε ρ} {entries : List 
   rw [Delivered.unique did did']
 
 private theorem notices_moved (s : State σ μ lim) (f : Feed μ ρ) :
-    ∀ n ∈ f.notices s, n = .restart ∨ ∃ t at', n = .moved t at' := by
+    ∀ n ∈ f.notices s, n = .restart ∨ ∃ t at' b, n = .moved t at' b := by
   intro n mem
   obtain ⟨e,_,eq⟩ := List.mem_filterMap.mp mem
   obtain ⟨at',_,rfl⟩ := Option.map_eq_some_iff.mp eq
-  exact .inr ⟨_,at',rfl⟩
+  exact .inr ⟨_,at',_,rfl⟩
 
 private theorem entry_moved (e : Entry σ μ ε ρ lim) :
-    ∀ n ∈ e.notices, n = .restart ∨ ∃ t at', n = .moved t at' := by
+    ∀ n ∈ e.notices, n = .restart ∨ ∃ t at' b, n = .moved t at' b := by
   intro n mem
   rcases List.mem_append.mp mem with start | moved
   · split at start
@@ -440,11 +443,12 @@ private theorem feed_input (mode : Mode μ) (p : Program σ μ ε ρ) (s : State
   | group raw =>
     refine h.moves _ (Route.batch_shows _ s.dispatchHost.route _ raw)
       (Route.batch_watch _ s.dispatchHost.route _ raw) ?_ (update_host mode p s _ cs .pump .grid)
+      (Route.batch_hold _ s.dispatchHost.route _ raw) rfl
     exact (Route.batch_now _ s.dispatchHost.route _ raw).trans (tick_now _ _ h.2.2.1)
   | lost =>
     exact h.moves _ (Route.cancelPointer_shows _ s.dispatchHost.route _)
       (Route.cancelPointer_watch _ s.dispatchHost.route _) (cancel_now s h.2.2.1)
-      (update_host mode p s _ cs .pump .grid)
+      (update_host mode p s _ cs .pump .grid) (Route.cancelPointer_hold _ s.dispatchHost.route _) rfl
 
 private theorem did_drawn {mode : Mode μ} {p : Program σ μ ε ρ} {idle pub : Bool} {s : State σ μ lim}
     {c : Outcome μ lim} (did : Delivered mode p idle s pub c) :
@@ -473,7 +477,7 @@ theorem feed_watched (mode : Mode μ) (p : Program σ μ ε ρ) (host : Host.Con
   rw [Watch.next_append]
   have still := Watch.next_moved host.routing.accept _ a (notices_moved (lim := lim) s f)
   have ledger := publish_activation mode p incoming w
-  refine fed.published (publish_watch mode p incoming w) c (by rw [still]; exact holds) ?_
+  refine fed.published (publish_watch mode p incoming w) c (by rw [still]; exact holds) ?_ ledger.1
     (did_drawn did).1 (did_drawn did).2
   rw [ledger.1,ledger.2]
   split
@@ -543,12 +547,16 @@ theorem Between.watched {restarted : Bool} {s t : State σ μ lim} (h : Between 
     (a.next s.cfg.host.routing.accept (if restarted then [.restart] else [])).Holds t.cfg.host t := by
   have pointer := h.pointer.trans (congrArg Prod.snd prior.2.1)
   have gate := h.gate
+  have now := h.sync prior.2.2.1
+  have guards := (prior.2.2.2.2.same (q := t.host.route)
+    (Prod.ext (congrArg Grab.token h.grab) h.oath)
+    (now.trans ((congrArg (·.now) h.clock).trans prior.2.2.1.symm))).hosted h.secure
   cases restarted with
   | false =>
     exact ⟨h.presented prior.1,Prod.ext (gate.trans (congrArg Prod.fst prior.2.1)) pointer,
-      h.sync prior.2.2.1,rfl⟩
+      now,rfl,guards⟩
   | true =>
-    refine ⟨h.presented prior.1,Prod.ext (gate.trans ?_) pointer,h.sync prior.2.2.1,rfl⟩
+    refine ⟨h.presented prior.1,Prod.ext (gate.trans ?_) pointer,now,rfl,guards.restart _⟩
     exact (List.foldl_append (f := SecureAction.Observation.next) (b := {}) (l := a.seen)
       (l' := [.reset])).symm
 
@@ -833,7 +841,7 @@ private structure Before (mode : Mode μ) (p : Program σ μ ε ρ) (cfg : Confi
 
 private theorem seed_holds (cfg : Config μ lim) (model : σ) :
     (({} : Watch μ lim)).Holds cfg.host (History.seed cfg model) :=
-  .blank rfl rfl rfl rfl rfl rfl rfl rfl rfl
+  .blank rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
 
 private theorem Before.first {e : Entry σ μ ε ρ lim} (fresh : e.restarted = false)
     (prior : e.prior = History.seed cfg p.init.1) (pump : e.feed = .input .pump)
@@ -873,7 +881,7 @@ private theorem Before.budget {a : Watch μ lim} {all : List (Grab.Delivery μ l
   unfold Entry.Actual at actual
   rw [actual] at did dealt next' settled down
   have told := settled e.restarted e.stamp c did
-  have host : e.result.cfg.host = e.prior.cfg.host := told.2.2.2
+  have host : e.result.cfg.host = e.prior.cfg.host := told.2.2.2.1
   have noted : Noted mode p e _ := ⟨c,did,rfl⟩
   have shown := restarted_screen cfg.host.routing.accept a e.restarted
   have final : (a.next cfg.host.routing.accept (e.notices ++
@@ -1003,10 +1011,11 @@ theorem Run.lost (run : Run mode p cfg s saved entries) {pre post : List (Entry 
     fun g held => Route.lost_cancels _ e.prior.dispatchHost.route _ known.holding.1 known.pressed held,
     Route.lost_calm _ _ _⟩
 
-/-- A press in the trace of a run came from the feed of one budget, with a known monitor before it. -/
-theorem Run.press (run : Run mode p cfg s saved entries) {all left right : List (Grab.Delivery μ lim)}
-    {d : Grab.Delivery μ lim} {b : UInt8} {q : PointerEvent} (trace : Trace mode p entries all)
-    (cut : all = left ++ d :: right) (down : d.signal = .down b q) :
+/-- What the trace of a run gave to somebody and what is no cancellation came from the input of one budget,
+with a known monitor before it. -/
+theorem Run.entryOf (run : Run mode p cfg s saved entries) {all left right : List (Grab.Delivery μ lim)}
+    {d : Grab.Delivery μ lim} (trace : Trace mode p entries all)
+    (cut : all = left ++ d :: right) (real : ∀ b, d.signal ≠ .cancel b) :
     ∃ pre e post a, entries = pre ++ e :: post ∧ Watched mode p cfg.host.routing.accept pre a ∧
       (a.next cfg.host.routing.accept (if e.restarted then [.restart] else [])).Holds
         e.prior.cfg.host e.prior ∧
@@ -1020,7 +1029,19 @@ theorem Run.press (run : Run mode p cfg s saved entries) {all left right : List 
   rcases List.mem_append.mp mem with here | later
   · exact here
   · obtain ⟨_,_,rfl⟩ := Outcome.sent_cancel _ c d later
-    cases down
+    exact absurd rfl (real _)
+
+/-- A press in the trace of a run came from the feed of one budget, with a known monitor before it. -/
+theorem Run.press (run : Run mode p cfg s saved entries) {all left right : List (Grab.Delivery μ lim)}
+    {d : Grab.Delivery μ lim} {b : UInt8} {q : PointerEvent} (trace : Trace mode p entries all)
+    (cut : all = left ++ d :: right) (down : d.signal = .down b q) :
+    ∃ pre e post a, entries = pre ++ e :: post ∧ Watched mode p cfg.host.routing.accept pre a ∧
+      (a.next cfg.host.routing.accept (if e.restarted then [.restart] else [])).Holds
+        e.prior.cfg.host e.prior ∧
+      e.prior.cfg.host.routing.accept = cfg.host.routing.accept ∧
+      e.prior.cfg.host.routing.secure = cfg.host.routing.secure ∧
+      (∃ before rest, Trace mode p pre before ∧ left = before ++ rest) ∧ d ∈ e.feed.sent e.prior :=
+  run.entryOf trace cut (by rw [down]; nofun)
 
 /-- A press that reaches a target is an accepted press among the events of its feed, not one that the
 validator made up. It names the front target at its own place, and the policy of protected actions allowed
@@ -1048,6 +1069,28 @@ theorem Feed.down (f : Feed μ ρ) (s : State σ μ lim) {d : Grab.Delivery μ l
     | _ => cases mem
   | group raw => exact Route.dealt_down _ _ _ d b q mem down
   | lost => exact Route.dealt_down _ _ _ d b q mem down
+
+/-- A release that reaches a protected target is an accepted event of its feed. The notices of the events
+before it say that the target is not covered and that its press is not too old. -/
+theorem Feed.up (f : Feed μ ρ) {host : Host.Config μ lim} {a : Watch μ lim} {s : State σ μ lim}
+    (h : a.Holds host s) {d : Grab.Delivery μ lim} {b : UInt8} {q : PointerEvent} {tap : Bool}
+    (mem : d ∈ f.sent s) (up : d.signal = .up b q tap)
+    (secure : (d.recipient.owner.id.secureDefault || host.routing.secure d.recipient.owner.id) = true) :
+    ∃ pre post, f.events s = pre ++ ⟨.pointer q,false⟩ :: post ∧ q.action = .up b ∧
+      let told := a.next host.routing.accept (pre.filterMap (Notice.ofEvent s.host.clock.now))
+      (∃ v, told.screen = .shown v ∧ SecureAction.Uncovered v.root d.recipient.owner.id) ∧
+      ∃ time, told.Pressed ⟨d.recipient.owner,b⟩ time ∧
+        (0 < lim.secureHold → s.host.clock.now < time + lim.secureHold) := by
+  cases f with
+  | input i =>
+    cases i with
+    | native raw => exact h.release _ mem up secure
+    | clock t =>
+      obtain ⟨_,_,rfl⟩ := Route.clockSent_cancel _ _ _ d mem
+      cases up
+    | _ => cases mem
+  | group raw => exact h.release _ mem up secure
+  | lost => exact h.release _ mem up secure
 
 /-! ## The clock reading before input -/
 

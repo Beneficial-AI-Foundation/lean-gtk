@@ -5,6 +5,8 @@ import LeanGtk.Event.Grab
 Sample every presented geometry and every pointer change, including stationary
 pointer updates during animation. Losing the pointer or window supplies none.
 The gate runs on down. Waiting until release cannot turn a denied press into a tap.
+`clear` says whether another layer lies over a target. It is asked at the press and for every view that is
+presented while the target is held.
 -/
 
 namespace LeanGtk.SecureAction
@@ -42,6 +44,145 @@ def candidate (ctx : Grab.Context μ lim) (point : Option Point) : Option Lifecy
         Lifecycle.owner? ctx.session t.id
       else none
 
+/-- A layer that is drawn at all. -/
+private def drawn (t : LaidOut μ lim) : Bool :=
+  !t.style.hidden && !t.source.props.hidden && t.source.props.opacity != 0
+
+/-- What the clips of one layer leave of an area. -/
+private def clipped (r : Rect) (t : LaidOut μ lim) : Rect :=
+  let r := if t.box.clip then r ∩ t.frame else r
+  match t.clip with
+  | none => r
+  | some c => r ∩ c
+
+/-- The visible area of a layer meets this area. Like `covers`, it counts the whole frame of the layer. -/
+def overlaps (r : Rect) (t : HitTarget μ lim) : Bool :=
+  (t.node :: t.ancestors).all drawn &&
+    !decide ((t.node :: t.ancestors).foldl clipped (r ∩ t.node.frame)).IsEmpty
+
+/-- The view with this identity is in the tree once, and no other layer lies over any part of it. A layer
+counts if it is painted later and `covers` some place of the visible frame, whether it takes input or not.
+What is inside the view belongs to it and does not count. -/
+def Uncovered (root : LaidOut μ lim) (id : NodeId) : Prop :=
+  ∃ before t after, HitTarget.paintOrder root = before ++ t :: after ∧ t.id = id ∧
+    (∀ x ∈ before ++ after, x.id ≠ id) ∧
+    ∀ x ∈ after, (∃ a ∈ x.ancestors, a.id = id) ∨
+      ∀ p, t.node.visibleFrame.contains p → covers p x = false
+
+/-- The check of `Uncovered`, in one pass over the layers. -/
+def clear (root : LaidOut μ lim) (id : NodeId) : Bool :=
+  let layers := HitTarget.frontToBack root
+  layers.countP (·.id == id) == 1 &&
+    (layers.find? (·.id == id)).any fun t => (layers.takeWhile (·.id != id)).all fun x =>
+      x.ancestors.any (·.id == id) || !overlaps t.node.visibleFrame x
+
+private theorem visible_split (p : Point) (t : LaidOut μ lim) (r : Rect) :
+    ((clipped r t).contains p ∧ drawn t = true) ↔ (r.contains p ∧ visible p t = true) := by
+  unfold clipped visible drawn
+  cases t.box.clip <;> cases t.clip <;>
+    simp only [Bool.false_eq_true,↓reduceIte,GRect.contains_inter,Bool.and_eq_true,Bool.not_true,
+      Bool.not_false,Bool.true_or,Bool.false_or,Option.all_none,Option.all_some,decide_eq_true_eq,
+      and_true] <;> grind
+
+/-- The areas meet exactly if `covers` holds at a point of both. -/
+theorem overlaps_iff (r : Rect) (t : HitTarget μ lim) :
+    overlaps r t = true ↔ ∃ p, r.contains p ∧ covers p t = true := by
+  have fold (p : Point) (ts : List (LaidOut μ lim)) (r : Rect) :
+      ((ts.foldl clipped r).contains p ∧ ts.all drawn = true) ↔
+        (r.contains p ∧ ts.all (visible p) = true) := by
+    induction ts generalizing r with
+    | nil => simp
+    | cons t ts ih =>
+      have one := visible_split p t r
+      have rest := ih (clipped r t)
+      simp only [List.foldl_cons,List.all_cons,Bool.and_eq_true]
+      grind
+  have area (q : Rect) : ¬q.IsEmpty ↔ ∃ p, q.contains p := by
+    rw [GRect.isEmpty_iff]
+    exact Classical.not_forall_not
+  have cover (p : Point) : covers p t = true ↔
+      t.node.frame.contains p ∧ (t.node :: t.ancestors).all (visible p) = true := by
+    simp only [covers,Bool.and_eq_true,decide_eq_true_eq,List.all_cons,and_assoc]
+  simp only [overlaps,Bool.and_eq_true,Bool.not_eq_true',decide_eq_false_iff_not,area]
+  constructor
+  · rintro ⟨shown,p,here⟩
+    have both := (fold p _ _).mp ⟨here,shown⟩
+    rw [GRect.contains_inter] at both
+    exact ⟨p,both.1.1,(cover p).mpr ⟨both.1.2,both.2⟩⟩
+  · rintro ⟨p,inside,over⟩
+    have over := (cover p).mp over
+    have both := (fold p (t.node :: t.ancestors) (r ∩ t.node.frame)).mpr
+      ⟨(GRect.contains_inter ..).mpr ⟨inside,over.1⟩,over.2⟩
+    exact ⟨both.2,p,both.1⟩
+
+/-- `clear` decides `Uncovered`. -/
+theorem clear_iff (root : LaidOut μ lim) (id : NodeId) :
+    clear root id = true ↔ Uncovered root id := by
+  have order : HitTarget.paintOrder root = (HitTarget.frontToBack root).reverse := by
+    rw [HitTarget.frontToBack_eq,List.reverse_reverse]
+  unfold clear Uncovered
+  rw [order]
+  generalize HitTarget.frontToBack root = layers
+  have none (xs : List (HitTarget μ lim)) (no : ∀ x ∈ xs, x.id ≠ id) :
+      xs.countP (·.id == id) = 0 := by
+    rw [List.countP_eq_zero]
+    exact fun x mem => by simpa using no x mem
+  have shape (front back : List (HitTarget μ lim)) (t : HitTarget μ lim) (own : t.id = id)
+      (first : ∀ x ∈ front, x.id ≠ id) :
+      (front ++ t :: back).find? (·.id == id) = some t ∧
+        (front ++ t :: back).takeWhile (·.id != id) = front := by
+    constructor
+    · rw [List.find?_append,List.find?_eq_none.mpr fun x mem => by simpa using first x mem]
+      simp [own]
+    · rw [List.takeWhile_append_of_pos fun x mem => by simpa using first x mem]
+      simp [own]
+  have layer (t x : HitTarget μ lim) :
+      (x.ancestors.any (·.id == id) || !overlaps t.node.visibleFrame x) = true ↔
+        ((∃ a ∈ x.ancestors, a.id = id) ∨
+          ∀ p, t.node.visibleFrame.contains p → covers p x = false) := by
+    have no : overlaps t.node.visibleFrame x = false ↔
+        ∀ p, t.node.visibleFrame.contains p → covers p x = false := by
+      rw [← Bool.not_eq_true,overlaps_iff]
+      simp only [not_exists,not_and,Bool.not_eq_true]
+    rw [Bool.or_eq_true,Bool.not_eq_true',no]
+    simp
+  constructor
+  · intro ok
+    simp only [Bool.and_eq_true,beq_iff_eq] at ok
+    obtain ⟨once,ok⟩ := ok
+    cases found : layers.find? (·.id == id) with
+    | none => rw [found] at ok; cases ok
+    | some t =>
+      rw [found] at ok
+      obtain ⟨own,front,back,rfl,first⟩ := List.find?_eq_some_iff_append.mp found
+      have own : t.id = id := by simpa using own
+      have first : ∀ x ∈ front, x.id ≠ id := fun x mem => by simpa using first x mem
+      rw [(shape front back t own first).2,Option.any_some,List.all_eq_true] at ok
+      rw [List.countP_append,List.countP_cons,none front first] at once
+      have last : ∀ x ∈ back, x.id ≠ id := by
+        have zero : back.countP (·.id == id) = 0 := by simp [own] at once; simpa using once
+        exact fun x mem => by simpa using List.countP_eq_zero.mp zero x mem
+      refine ⟨back.reverse,t,front.reverse,by simp,own,?_,?_⟩
+      · intro x mem
+        rcases List.mem_append.mp mem with mem | mem
+        · exact last x (List.mem_reverse.mp mem)
+        · exact first x (List.mem_reverse.mp mem)
+      · exact fun x mem => (layer t x).mp (ok x (List.mem_reverse.mp mem))
+  · rintro ⟨before,t,after,eq,own,others,over⟩
+    have eq : layers = after.reverse ++ t :: before.reverse := by
+      have := congrArg List.reverse eq
+      simpa using this
+    subst eq
+    have first : ∀ x ∈ after.reverse, x.id ≠ id := fun x mem =>
+      others x (List.mem_append_right _ (List.mem_reverse.mp mem))
+    have last : ∀ x ∈ before.reverse, x.id ≠ id := fun x mem =>
+      others x (List.mem_append_left _ (List.mem_reverse.mp mem))
+    obtain ⟨a,b⟩ := shape after.reverse before.reverse t own first
+    simp only [a,b,Option.any_some,Bool.and_eq_true,beq_iff_eq,List.all_eq_true]
+    refine ⟨?_,fun x mem => (layer t x).mpr (over x (List.mem_reverse.mp mem))⟩
+    rw [List.countP_append,List.countP_cons,none _ first,none _ last]
+    simp [own]
+
 /-- Dwell time belongs to one particular appearance, including its birth frame. -/
 structure State where
   last : Nat := 0
@@ -59,7 +200,8 @@ def observe (s : State) (ctx : Grab.Context μ lim) (time : Nat) (point : Option
     | none => ⟨time,some (o,time)⟩
 
 /-- Authorize the currently routed target only after checking its actual press
-position and the current lifecycle session. Elapsed time cannot cross lifetimes. -/
+position and the current lifecycle session. Elapsed time cannot cross lifetimes.
+No other layer may lie over any part of the target, also away from the press. -/
 def permit (s : State) (ctx : Grab.Context μ lim) (time : Nat)
     (target : HitTarget μ lim) (p : Point) : Bool :=
   match s.dwell with
@@ -67,7 +209,15 @@ def permit (s : State) (ctx : Grab.Context μ lim) (time : Nat)
   | some (o,start) =>
     decide (s.last ≤ time ∧ start + lim.secureDelay ≤ time) &&
       target.id == o.id && target.accepts ctx.accept p &&
-      candidate ctx (some p) == some o
+      candidate ctx (some p) == some o && clear ctx.root target.id
+
+/-- Nothing lies over a target whose press is permitted. -/
+theorem permit_clear {s : State} {ctx : Grab.Context μ lim} {time : Nat} {target : HitTarget μ lim} {p : Point}
+    (ok : permit s ctx time target p = true) : Uncovered ctx.root target.id := by
+  unfold permit at ok
+  split at ok
+  · cases ok
+  · exact (clear_iff ..).mp (Bool.and_eq_true_iff.mp ok).2
 
 /-- Replay a chronological trace without retaining it in runtime state. -/
 def run (xs : List (Sample μ lim)) : State :=

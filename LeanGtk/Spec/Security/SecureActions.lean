@@ -30,6 +30,15 @@ def secure_press : Prop :=
       ∀ x ∈ first :: rest, SecureAt x o ∧ first.time ≤ x.time ∧ x.time ≤ time
 
 /-- PRIMARY SPEC
+H-8. A press is permitted only if nothing lies over any part of its target, also away from the pointer. The
+visible frame of the target counts, and every layer that is painted later counts, whether it takes input or
+not. Only the content of the target itself is no cover, and neither is a layer that is hidden, fully
+transparent or clipped away there. -/
+def secure_uncovered : Prop :=
+  ∀ (μ : Type) lim (s : State) (ctx : Grab.Context μ lim) time (target : HitTarget μ lim) p,
+    permit s ctx time target p → Uncovered ctx.root target.id
+
+/-- PRIMARY SPEC
 H-8. An observation of one owner cannot authorize a different lifetime at
 the same identity, regardless of the elapsed time. -/
 def secure_replacement : Prop :=

@@ -81,7 +81,8 @@ theorem grab_ends : Spec.grab_ends := by
       have cases' := Route.present_holder routing s.host.route 0 root h held
     · exact cases'.imp (fun ⟨_,_,empty,_⟩ => empty) (fun ⟨_,one,_⟩ => one)
     · rcases cases' with ⟨q,live,empty,_,outer,own⟩ | ⟨lost,one,_⟩
-      · exact ⟨fun _ => ⟨trivial,q,live,outer,own⟩,fun _ => empty⟩
+      · exact ⟨fun _ => ⟨trivial,q,live,outer,
+          fun yes => (own yes).imp id (SecureAction.clear_iff ..).mp⟩,fun _ => empty⟩
       · constructor
         · intro empty
           rw [show Route.presentSent (Host.routing s.cfg.host []) s.host.route root = _ from one] at empty
@@ -93,7 +94,10 @@ theorem grab_ends : Spec.grab_ends := by
             rcases bad with secret | ⟨secret,wrong⟩
             · obtain ⟨a,mem,yes⟩ := List.any_eq_true.mp secret
               exact Bool.noConfusion (yes.symm.trans (outer a mem))
-            · exact absurd (own secret) wrong
+            · obtain ⟨approved,over⟩ := own secret
+              rcases wrong with no | covered
+              · exact absurd approved no
+              · exact Bool.noConfusion (covered.symm.trans ((SecureAction.clear_iff ..).mpr over))
   · intro n accept at' reason eligible
     obtain ⟨accepted,_,self,around⟩ := eligible
     rcases reason with ⟨a,mem,bad⟩ | no
