@@ -173,8 +173,8 @@ def grab_heard : Prop :=
         let before := Route.after cfg start pre
         ∀ d ∈ Route.sent cfg before e, Route.Hears (cfg.during (before.activation.observe e).2) d
           (Route.batch cfg s now raw).messages) ∧
-    (∀ root, ∀ d ∈ Route.presentSent cfg s root,
-      Route.Hears cfg d (Route.present cfg s now root).messages) ∧
+    (∀ root fresh, ∀ d ∈ Route.presentSent cfg s root,
+      Route.Hears cfg d (Route.present cfg s now root fresh).messages) ∧
     ∀ ratio, ∀ d ∈ Route.settled cfg s, Route.Hears cfg d (Route.rescale cfg s ratio).messages ∧
       Route.Hears cfg d (Route.close cfg s).messages
 

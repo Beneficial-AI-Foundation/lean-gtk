@@ -251,7 +251,8 @@ theorem syncEditor_alike {s t : State μ lim α} (same : s.Alike t) (m : Bool) (
       exact .inr ⟨_,_,rfl,rfl,.some (aimed_alike views o both.1 p)⟩
 
 /-- The fields of several lines are public, so both runs keep the same ones. -/
-theorem syncMultiline_alike {s t : State μ lim α} (same : s.Alike t) (m : Bool) : syncMultiline s m = syncMultiline t m := by
+theorem syncMultiline_alike {s t : State μ lim α} (same : s.Alike t) (m k : Bool) :
+    syncMultiline s m k = syncMultiline t m k := by
   have many : s.multiline = t.multiline := same.part (·.multiline)
   have focus : s.focus = t.focus := same.part (·.focus)
   have trees := same.root
@@ -308,13 +309,13 @@ theorem syncMultiline_alike {s t : State μ lim α} (same : s.Alike t) (m : Bool
 
 /-- **Another focus.** -/
 theorem focusAt_alike {r : μ → μ → Prop} {s t : State μ lim α} (same : s.Alike t) (choice : Focus.State) (m : Bool)
-    (p : Option Point)
+    (p : Option Point) (k : Bool)
     (model : m = true → ∀ a b u v, s.editor = some a → t.editor = some b →
       focused {s with focus := s.scope.repair choice} = some u → focused {t with focus := t.scope.repair choice} = some v →
       a.input.secret = true → u.node.source.kind = .textField → hides u = true →
       Lifecycle.owner? s.session u.id = some a.owner →
         (a.input.buffer.text == fieldText u) = (b.input.buffer.text == fieldText v)) :
-    (focusAt s choice m p).Alike r (focusAt t choice m p) := by
+    (focusAt s choice m p k).Alike r (focusAt t choice m p k) := by
   have scope : t.scope = s.scope := (same.part (·.scope)).symm
   have moved (o : Focus.State) (k : Option (NodeId × UInt32)) (e : Editors lim) :
       ({s with focus := o,keyboard := k,multiline := e} : State μ lim α).Alike
@@ -331,12 +332,12 @@ theorem focusAt_alike {r : μ → μ → Prop} {s t : State μ lim α} (same : s
     {same with rest := congrArg (fun u : State μ lim α =>
       {u with focus := s.scope.repair choice
               keyboard := s.keyboard.filter fun pair => s.scope.repair choice == some pair.1}) same.rest}
-  have lists := syncMultiline_alike first m
+  have lists := syncMultiline_alike first m k
   rw [scope] at lists
   rw [← lists]
   have next := moved (s.scope.repair choice) (s.keyboard.filter fun pair => s.scope.repair choice == some pair.1)
     (syncMultiline {s with focus := s.scope.repair choice
-                           keyboard := s.keyboard.filter fun pair => s.scope.repair choice == some pair.1} m)
+                           keyboard := s.keyboard.filter fun pair => s.scope.repair choice == some pair.1} m k)
   have editors := syncEditor_alike next m p model
   rw [scope] at next editors
   rcases editors with ⟨e,l,r'⟩ | ⟨c,d,l,r',editors⟩
@@ -352,7 +353,7 @@ theorem requestFocus_alike {r : μ → μ → Prop} (cfg : Config μ lim α) {s 
   have focus : s.focus = t.focus := same.part (·.focus)
   unfold requestFocus
   rw [scope,focus]
-  exact focusAt_alike same _ _ _ fun no => by cases no
+  exact focusAt_alike same _ _ _ _ fun no => by cases no
 
 end Route
 end LeanGtk

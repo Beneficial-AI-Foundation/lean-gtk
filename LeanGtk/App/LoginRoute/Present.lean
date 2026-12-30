@@ -7,7 +7,7 @@ A new view of the program reaches the router. The views are looked up again: the
 follows a pinch, the one whose gesture is open, the one under the pointer and the one with the keyboard. Views that are gone
 are told, and those that are new. The private text of a view decides about none of this, with one exception. The editor
 stays only if its text is that of the view. Else a new one is made, and the caret goes to the end of the text. So
-`State.keepsText` has to be equal in both runs.
+`State.keepsText` has to be equal in both runs. A view that is not fresh compares nothing.
 
 The general part is in `App/LoginRoute/Dispatch.lean`. No running code uses this module. -/
 
@@ -309,15 +309,15 @@ private def regrabbed (cfg : Config μ lim α) (s : State μ lim α) (root : Lai
   let repaired := Grab.repair {root,session := (Lifecycle.step s.session (some root.source)).1,accept := cfg.accept} s.grab
   if repaired.state.any fun h => !stays cfg s root h.recipient then Grab.finish s.grab else repaired
 
-private theorem present_eq (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) :
-    present cfg s now root =
+private theorem present_eq (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) (fresh : Bool) :
+    present cfg s now root fresh =
       let next := installed cfg s now root
       let ctx : Grab.Context μ lim := {root,session := next.session,accept := cfg.accept}
       let result := regrabbed cfg s root
       let a := dispatch cfg ctx next result
       let b := refreshContest cfg ctx a.state
       let c := track cfg b.state s.pointer
-      let f := focusAt {c.state with scope := next.scope} s.focus true
+      let f := focusAt {c.state with scope := next.scope} s.focus fresh none true
       let out := merge a (merge b (merge c f))
       { out with
         state := { out.state with
@@ -335,8 +335,9 @@ private theorem pairs_refl {r : μ → μ → Prop} (refl : ∀ m, r m m) (xs : 
 /-- **`Route.present`.** A new view of the program. -/
 theorem present_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Config μ lim α} (blind : cfg.Blind)
     (unread : cfg.Unread) (focus : cfg.FocusBlind) {s t : State μ lim α} (same : s.Alike t) (now : Instant)
-    {x y : LaidOut μ lim} (trees : x.veil = y.veil) (keeps : s.keepsText x = t.keepsText y) :
-    (present cfg s now x).Alike r (present cfg t now y) := by
+    {x y : LaidOut μ lim} (trees : x.veil = y.veil) (fresh : Bool)
+    (keeps : fresh = true → s.keepsText x = t.keepsText y) :
+    (present cfg s now x fresh).Alike r (present cfg t now y fresh) := by
   have next := installed_alike focus same now trees
   have old := same.session
   have pointer : s.pointer = t.pointer := same.part (·.pointer)
@@ -413,7 +414,7 @@ theorem present_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Conf
       {c'.state with scope := (installed cfg t now y).scope} :=
     {hc.state with
       rest := congrArg (fun u : State μ lim α => {u with scope := (installed cfg t now y).scope}) hc.state.rest}
-  have f := focusAt_alike (r := r) ready t.focus true none ?_
+  have f := focusAt_alike (r := r) ready t.focus fresh none true ?_
   · have out := merge_alike ha (merge_alike hb (merge_alike hc f))
     revert out
     generalize merge a _ = o
@@ -450,7 +451,7 @@ theorem present_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Conf
           dragClaim := o'.state.dragClaim.filter fun k => Grab.token (regrabbed cfg t y).state == some k}) out.state.rest
         simp only [State.bare,drop,claim,token,activation] at this ⊢
         exact this }
-  · intro _ e k u v old old' view view' hidden kind secret own
+  · intro new e k u v old old' view view' hidden kind secret own
     dsimp only at old old' view view' own
     rw [left.2.2] at old
     rw [right.2.2] at old'
@@ -482,6 +483,7 @@ theorem present_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Conf
     rw [show s.editor = some e from old,show t.editor = some k from old'] at editors
     cases editors with
     | some alike =>
+    have keeps := keeps new
     unfold State.keepsText at keeps
     have a := here view (left.1.trans rfl)
     have b := here view' (right.1.trans rfl)

@@ -28,8 +28,8 @@ in the new presentation and cancels any expired pointer owner. Closing the
 window removes the presentation, grab, editor and focus (V-2, H-4, H-5). -/
 def routing_present : Prop :=
   ∀ (μ α : Type) (lim : Limits) (cfg : Config μ lim α) (s : State μ lim α)
-      (now : Instant) (root : LaidOut μ lim),
-    let out := (present cfg s now root).state
+      (now : Instant) (root : LaidOut μ lim) (fresh : Bool),
+    let out := (present cfg s now root fresh).state
     let ended := (Route.close cfg s).state
     let session := (Lifecycle.step s.session (some root.source)).1
     let ctx : Grab.Context μ lim := { root, session, accept := cfg.accept }
@@ -45,7 +45,7 @@ require explicit gate approval. A live grab with continuing authorization
 survives the new frame with its current route, if a protected holder is not covered there (H-4, H-8). -/
 def routing_grab : Prop :=
   ∀ (μ α : Type) (lim : Limits) (cfg : Config μ lim α) (s : State μ lim α)
-      (now : Instant) (root : LaidOut μ lim),
+      (now : Instant) (root : LaidOut μ lim) (fresh : Bool),
     let session := (Lifecycle.step s.session (some root.source)).1
     let ctx : Grab.Context μ lim := { root, session, accept := cfg.accept }
     (∀ t p, allowed cfg ctx s t p →
@@ -55,6 +55,6 @@ def routing_grab : Prop :=
       (∀ a ∈ held.recipient.target.ancestors, cfg.secure a.id = false) →
       (cfg.secure held.recipient.target.id → s.approved = some held.recipient.owner ∧
         cfg.clear root held.recipient.target.id = true) →
-      (present cfg s now root).state.grab = some held
+      (present cfg s now root fresh).state.grab = some held
 
 end LeanGtk.Spec

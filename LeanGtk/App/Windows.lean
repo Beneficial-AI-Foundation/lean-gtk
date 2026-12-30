@@ -687,14 +687,24 @@ private def Posting.remove (old : Std.HashMap Owner (WindowState μ lim))
     if (again (ρ := ρ) o post).isSome then {next with windows := next.windows.insert o post.state}
     else next
 
--- The new state of one live window, with its frame if anything has to be drawn.
+namespace History
+
+/-- The state that a window hands to the publisher. After a change of the model the program has made a new declaration,
+which asks for a new view and may have new texts for the fields. -/
+def offeredWindow (changed : Bool) (w : WindowState μ lim) : WindowState μ lim :=
+  {w with dirty := changed || w.dirty,renewal := if changed then .due else w.renewal}
+
+end History
+
+-- The new state of one live window, with its frame if anything has to be drawn. A declaration that failed leaves the
+-- old one, which is out of date from then on.
 private def repaint (mode : Runtime.Mode μ) (failed changed : Bool) (native : WindowKey → List (Sub μ))
     (window : WindowSpec μ) (w : WindowState μ lim) : Runtime.Publication Unit μ lim :=
   if failed then
     let kept := w.keepView
-    {kept with state.focus := none}
+    {kept with state.focus := none,state.renewal := .failed}
   else if changed || w.dirty || w.cfg.target.force || w.focus.isSome then
-    Runtime.publishWindow mode {w with dirty := changed || w.dirty} window (native window.key)
+    Runtime.publishWindow mode (History.offeredWindow changed w) window (native window.key)
   else {state := w}
 
 private def Posting.show (mode : Runtime.Mode μ) (failed changed : Bool) (native : WindowKey → List (Sub μ))
@@ -2282,7 +2292,7 @@ private theorem repaint_subs (mode : Runtime.Mode μ) (failed changed : Bool)
   split
   · exact .inl rfl
   · split
-    · exact Runtime.publishWindow_subs mode {w with dirty := changed || w.dirty} spec (native spec.key)
+    · exact Runtime.publishWindow_subs mode (History.offeredWindow changed w) spec (native spec.key)
     · exact .inl rfl
 
 private theorem Posting.show_hears (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) (failed changed : Bool)
@@ -4977,7 +4987,7 @@ theorem paint_ledger (mode : Runtime.Mode μ) (failed changed : Bool) (native : 
     refine ⟨fun bad => (good bad).elim,?_⟩
     split
     · exact Runtime.publishWindow_activation mode
-        {x.2 with dirty := changed || x.2.dirty} x.1.window (native x.1.window.key)
+        (offeredWindow changed x.2) x.1.window (native x.1.window.key)
     · exact ⟨rfl,rfl⟩
 
 end History
@@ -5847,10 +5857,6 @@ theorem publication_cfg (profile : Option Restricted.Profile) (mode : Runtime.Mo
       · exact (issue_history profile _ done.out).cfg.trans keep
   · exact keep
 
-/-- The state that a slot hands to the publisher, after a change of the model asks for a new view. -/
-def offeredWindow (changed : Bool) (w : WindowState μ lim) : WindowState μ lim :=
-  {w with dirty := changed || w.dirty}
-
 /-- Whether a slot asks the publisher at all: its declaration is valid and there is a reason to draw. -/
 def asks (failed changed : Bool) (w : WindowState μ lim) : Bool :=
   !failed && (changed || w.dirty || w.cfg.target.force || w.focus.isSome)
@@ -5873,7 +5879,6 @@ theorem paint_published (mode : Runtime.Mode μ) (failed changed : Bool)
   split at pub
   · rename_i draw
     rw [ite_eq_left draw]
-    rfl
   · contradiction
 
 /-- A slot without a published view keeps its tree or ends its window. This covers a declaration that
@@ -6989,7 +6994,7 @@ private theorem show_every [Unicode.LineEndsAlone] (silent : ∀ o, P o {}) (giv
       · have kept := Runtime.keepView_says own
         exact ⟨⟨kept.1.1,kept.1.2⟩,kept.2⟩
       split
-      · exact Runtime.publishWindow_says (s := {w with dirty := changed || w.dirty}) (silent slot.owner)
+      · exact Runtime.publishWindow_says (s := History.offeredWindow changed w) (silent slot.owner)
           (gives slot.owner) ⟨own.1,own.2⟩ views (windowSubs_gives slot.window.key fun x mem => heard x mem slot.owner)
       · exact ⟨own,by simp⟩
     have next := Posting.add_every h slot.owner says

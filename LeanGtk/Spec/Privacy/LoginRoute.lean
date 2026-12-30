@@ -131,15 +131,15 @@ keep the same press, gesture, pinch, place of the pointer and focus, or break th
 came or went. An editor for a password is made in both or in neither, with equally many characters. So nobody can tell the
 two routes apart after it, nor what the router has sent.
 
-**One condition.** The router keeps the editor of the password, with its caret and its undo history, if its text is that of
+**One condition, for a fresh view.** The router keeps the editor of the password, with its caret and its undo history, if its text is that of
 the view, and makes a new one otherwise. This has to be so in both routes or in neither (`State.keepsText`). Without it, one
 caret could stay where it is and the other go to the end. **It is not proved here that two alike runs have this.**
-`Login.Related.settled` says it about the text that the program has, and the step from there to the view belongs to the
+A view that is not fresh changes no editor, so it needs no condition (`editor_kept`). `Login.Related.settled` says it about the text that the program has, and the step from there to the view belongs to the
 runtime. A test compares it in two real runs. -/
 def login_route_present : Prop :=
   ∀ {lim : Limits} {α : Type} (cfg : Config Login.Msg lim α) (s t : State Login.Msg lim α) (now : Instant)
-    (x y : LaidOut Login.Msg lim), cfg.Blind → cfg.Unread → cfg.FocusBlind → s.Alike t → x.veil = y.veil →
-    s.keepsText x = t.keepsText y →
-      (present cfg s now x).Alike (Login.Msg.Alike lim) (present cfg t now y)
+    (x y : LaidOut Login.Msg lim) (fresh : Bool), cfg.Blind → cfg.Unread → cfg.FocusBlind → s.Alike t → x.veil = y.veil →
+    (fresh = true → s.keepsText x = t.keepsText y) →
+      (present cfg s now x fresh).Alike (Login.Msg.Alike lim) (present cfg t now y fresh)
 
 end LeanGtk.Spec

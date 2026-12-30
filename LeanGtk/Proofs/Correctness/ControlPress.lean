@@ -18,7 +18,7 @@ theorem control_press_ends : Spec.control_press_ends := by
   · intro p h shown held up down out
     obtain ⟨root,shown⟩ := Option.isSome_iff_exists.mp shown
     exact t.control_released _ (native_release cfg s now root p h shown held up down)
-  · intro root session lost out
+  · intro root fresh session lost out
     exact t.control_released _ (present_lost cfg s now root lost)
   · intro shown held out
     obtain ⟨root,shown⟩ := Option.isSome_iff_exists.mp shown

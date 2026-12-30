@@ -45,7 +45,7 @@ theorem login_route_time : Spec.login_route_time := fun _ _ _ same =>
   ⟨deadline_alike same,fun blind unread =>
     ⟨expired_alike .same unread blind.tells same,clock_alike .same unread blind.tells same⟩⟩
 
-theorem login_route_present : Spec.login_route_present := fun _ _ _ now _ _ blind unread focus same trees keeps =>
-  present_alike .same blind unread focus same now trees keeps
+theorem login_route_present : Spec.login_route_present := fun _ _ _ now _ _ fresh blind unread focus same trees keeps =>
+  present_alike .same blind unread focus same now trees fresh keeps
 
 end LeanGtk.Proofs

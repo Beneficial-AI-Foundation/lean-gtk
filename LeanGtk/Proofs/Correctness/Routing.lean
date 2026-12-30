@@ -11,13 +11,13 @@ theorem routing_order : Spec.routing_order := by
 
 /-- Installation advances the session, and closure releases transient state. -/
 theorem routing_present : Spec.routing_present := by
-  intro μ α lim cfg s now root out ended session ctx
+  intro μ α lim cfg s now root fresh out ended session ctx
   exact ⟨rfl,rfl,Route.present_focus cfg s now root,Route.present_lost cfg s now root,
     rfl,rfl,rfl,rfl,rfl⟩
 
 /-- An authorized live press keeps its owner between presentations. -/
 theorem routing_grab : Spec.routing_grab := by
-  intro μ α lim cfg s now root session ctx
+  intro μ α lim cfg s now root fresh session ctx
   exact ⟨Route.allowed_press cfg ctx s, Route.present_keeps cfg s now root⟩
 
 end LeanGtk.Proofs

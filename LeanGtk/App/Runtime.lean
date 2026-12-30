@@ -105,6 +105,32 @@ structure Cache (lim : Limits) extends Presentation.Front where
   layerCache : Layers.Cache := []
   capture : Option TransitionSource := none
 
+/-- Whether the next view of a window can have a new text for its fields. The program has made a **fresh** view if it
+was asked for one after its last message. A view is not fresh because it differs from the one before, and not old because it
+is equal: a program that refuses an edit makes an equal view, and the field has to get its old text back.
+
+A view that is not fresh changes no editor (`Route.present`). -/
+inductive Renewal where
+  /-- The view on the screen is the last thing that the program has said. The next one repeats it. -/
+  | done
+  /-- The program has said something since, and the window has not shown it yet. -/
+  | due
+  /-- The program could not make its windows after its last message. The declaration from before it is shown, and it stays
+  out of date until the next one that succeeds. -/
+  | failed
+  deriving DecidableEq, Repr
+
+/-- After messages for the program or for the local state of a view. -/
+def Renewal.heard (r : Renewal) (some_ : Bool) : Renewal :=
+  match r with
+  | .failed => .failed
+  | _ => if some_ then .due else r
+
+/-- After a view has been shown. -/
+def Renewal.shown : Renewal → Renewal
+  | .due => .done
+  | r => r
+
 /-- A single evolving model. During a continuation, dispatch and subscriptions
 still refer to the last published window. Local writes stage in the retained
 tree, leaving the installed hit-test tree intact. -/
@@ -129,6 +155,8 @@ structure State (σ μ : Type) (lim : Limits) where
   (`Sub.resolve`). -/
   subscriptions : List (Sub μ) := []
   dirty : Bool := false
+  /-- Whether the next view may give a field a new text. -/
+  renewal : Renewal := .due
   focus : Option NodeId := none
   closing : Bool := false
   closed : Bool := false
@@ -439,6 +467,7 @@ def update (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
     model := batch.model, host := {h with commands := issued.state}, tree, stagedDrag
     cfg.context := {ctx with controls,env}
     dirty := w.dirty || reflow || scaled.isSome || stagedDrag.isSome || animation.2 || scroll.dirty || !messages.isEmpty || controls != w.cfg.context.controls
+    renewal := w.renewal.heard (!messages.isEmpty)
     focus := request
     closing := w.closing || issued.quit || issued.closeWindow}
   { state := next, processed := messages, issued
@@ -670,11 +699,11 @@ private def installFrame (p : Program σ μ ε ρ) (s : State σ μ lim)
   -- The scale goes first, so that a node that appears with this view already finds it in the model.
   let told := Host.enqueue s.dispatchHost (s.scaleNews subs)
   let moved := Host.rescale s.cfg.host s.subscriptions told.state ratio
-  let h := Host.present s.cfg.host subs moved.state f.snapshot.layout.root
+  let h := Host.present s.cfg.host subs moved.state f.snapshot.layout.root (s.renewal == .due)
   let (next,errors) := applyFocus {s with
     beforeScale := none, host := h.state, stagedDrag := none, animation := f.animation, scrollFix := f.scrollFix, transitions := f.transitions, front := some ⟨f.front,bounded,f.layerCache,capture⟩, tree := some f.snapshot.tree
     subscriptions := subs, reported := if Route.hearsScale subs then some s.cfg.context.scale else none
-    title := f.snapshot.title, dirty := false, cfg.target.force := false}
+    title := f.snapshot.title, dirty := false, renewal := s.renewal.shown, cfg.target.force := false}
   -- Layout can move the pointer target or repair focus. Schedule a new frame
   -- if the installed interaction state changed after compiling the last one.
   let stale := ControlInput.ofRoute next.host.route != next.cfg.context.controls
@@ -2362,7 +2391,7 @@ private theorem installFrame_watch (p : Program σ μ ε ρ) (s : State σ μ li
     rw [show (Host.rescale s.cfg.host s.subscriptions _ _).state.route.pointer = _ from
       congrArg Prod.snd (Host.rescale_watch ..)]
     rfl
-  · have hold := Host.present_hold s.cfg.host s.subscriptions (Sub.resolve (· == .main) (p.subscriptions s.model))
+  · have hold := Host.present_hold (fresh := s.renewal == .due) s.cfg.host s.subscriptions (Sub.resolve (· == .main) (p.subscriptions s.model))
       (Host.enqueue s.dispatchHost (s.scaleNews (Sub.resolve (· == .main) (p.subscriptions s.model)))).state
       s.rescaling f.snapshot.layout.root
     dsimp only at hold
@@ -2651,7 +2680,7 @@ private theorem installFrame_settles (p : Program σ μ ε ρ) (s : State σ μ 
     | some k =>
       rw [show (s.beforeScale.map fun old => old.scale.factor / s.cfg.context.scale.factor) = some k from
         ratio]
-      have gone := Route.present_free (Host.routing s.cfg.host [])
+      have gone := Route.present_free (fresh := s.renewal == .due) (Host.routing s.cfg.host [])
         (Host.rescale s.cfg.host s.subscriptions (Host.enqueue s.dispatchHost
           (s.scaleNews (Sub.resolve (· == .main) (p.subscriptions s.model)))).state (some k)).state.route
         s.host.clock.now f.snapshot.layout.root ((Host.rescale_preserves ..).2.2 rfl)
@@ -3348,7 +3377,7 @@ private theorem install_stored (p : Program σ μ ε ρ) (s : State σ μ lim) (
   generalize hs : ({s with
     beforeScale := none, host := _, stagedDrag := none, animation := f.animation, scrollFix := f.scrollFix
     transitions := f.transitions, front := some _, tree := some f.snapshot.tree, subscriptions := _
-    reported := _, title := f.snapshot.title, dirty := false, cfg.target.force := false} : State σ μ lim) = next
+    reported := _, title := f.snapshot.title, dirty := false, renewal := s.renewal.shown, cfg.target.force := false} : State σ μ lim) = next
   have h : next.Stored := by
     subst hs
     exact ⟨fun _ eq => by cases eq; exact tree,fun _ eq => by cases eq; exact front,
@@ -3905,14 +3934,14 @@ private theorem install_says [Unicode.LineEndsAlone] {p : Program σ μ ε ρ} {
       · exact (Route.news_gives subs).2.2.1 _)
   have moved := Host.rescale_says h.2.2.2 h.2.2.1 gives told.1
     (s.beforeScale.map fun old => old.scale.factor / s.cfg.context.scale.factor)
-  have shown := Host.present_says h.2.2.2 subs gives moved.1 root
+  have shown := Host.present_says (fresh := s.renewal == .due) h.2.2.2 subs gives moved.1 root
   unfold installFrame
   dsimp only
   refine ⟨?_,fun x mem => ?_⟩
   · exact focus_every (s := {s with
       beforeScale := none, host := _, stagedDrag := none, animation := f.animation, scrollFix := f.scrollFix
       transitions := f.transitions, front := some _, tree := some f.snapshot.tree, subscriptions := _
-      reported := _, title := f.snapshot.title, dirty := false, cfg.target.force := false})
+      reported := _, title := f.snapshot.title, dirty := false, renewal := s.renewal.shown, cfg.target.force := false})
       ⟨shown.1,fun r eq => by cases eq; exact tree,subs,h.2.2.2⟩
   · rcases List.mem_append.mp mem with mem | mem
     · rcases List.mem_append.mp mem with mem | mem
