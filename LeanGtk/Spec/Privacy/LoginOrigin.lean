@@ -18,7 +18,7 @@ X-6, C-5. **Only the password field speaks about the password.** Take any run of
 quiet settings of the host (`Login.Quiet`), with any profile, inputs and answers. The host itself brings no edit of the
 password for a window or a field that never had one. Then in the machine at the end:
 
-* each view that a window keeps or that is declared either has no private text and never sends an edit, or it is a password
+* each view that a window keeps or that is declared either has no private text, takes no text and never sends an edit, or it is a password
   field of the main window, with the handlers that the program gave it;
 * each message that waits for the program is no edit, or it is one from the main window for a field that has existed;
 * no subscription, timer or setting of the host sends any other edit. -/

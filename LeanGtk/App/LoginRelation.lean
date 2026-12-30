@@ -211,14 +211,13 @@ structure State.Alike (a b : State μ lim α) : Prop where
 theorem State.Alike.refl (s : State μ lim α) : s.Alike s :=
   ⟨rfl,rfl,fun _ => rfl,rfl,rfl,rel_refl Editor.Alike.refl _,rfl,rfl,rfl,rfl,rfl,rfl⟩
 
-/-- The editor of the password field that has the keyboard, or `none` if no password field has it. -/
+/-- The editor of the password field that has the keyboard, or `none` if no password field has it. A field counts if its
+editor is one for a secret. So if this is `none`, the text with the keyboard is public, and equal in alike routes. -/
 def State.secretField (s : State μ lim α) : Option (Editor lim) :=
   s.liveField.bind fun f =>
-    if f.target.handlers.secretInput.isSome then
-      match f.text with
-      | .line ed => if ed.input.secret then some ed else none
-      | .area _ => none
-    else none
+    match f.text with
+    | .line ed => if ed.input.secret then some ed else none
+    | .area _ => none
 
 /-- The text for this request would go into the field with the keyboard now. -/
 def State.awaits (s : State μ lim α) (ticket : Nat) : Bool :=
@@ -227,7 +226,7 @@ def State.awaits (s : State μ lim α) (ticket : Nat) : Bool :=
   | _,_ => false
 
 /-- What agrees between the fields with the keyboard of two alike routes. -/
-private structure LiveAlike (f g : LiveField μ lim) : Prop where
+structure LiveAlike (f g : LiveField μ lim) : Prop where
   target : f.target.veil = g.target.veil
   owner : f.owner = g.owner
   text : (∃ a b, f.text = .line a ∧ g.text = .line b ∧ a.Alike b) ∨ ∃ e, f.text = .area e ∧ g.text = .area e
@@ -247,7 +246,7 @@ private theorem focused_veil (s : State μ lim α) : (focused s).map HitTarget.v
       funext t
       simp [HitTarget.soundPath_veil]
 
-private theorem live_alike {a b : State μ lim α} (same : a.Alike b) :
+theorem live_alike {a b : State μ lim α} (same : a.Alike b) :
     Option.Rel LiveAlike a.liveField b.liveField := by
   have rest {β : Type} (f : State μ lim α → β) : f a.bare = f b.bare := congrArg f same.rest
   have focus : a.focus = b.focus := rest (·.focus)
@@ -281,11 +280,6 @@ private theorem live_alike {a b : State μ lim α} (same : a.Alike b) :
       · rename_i e f h
         exact .some ⟨views,rfl,.inl ⟨e,f,rfl,rfl,h⟩⟩
 
-private theorem LiveAlike.private_view {f g : LiveField μ lim} (h : LiveAlike f g) :
-    f.target.handlers.secretInput.isSome = g.target.handlers.secretInput.isSome := by
-  have := congrArg (fun t => (HitTarget.handlers t).secretInput.isSome) h.target
-  simpa [Handlers.veil] using this
-
 /-- **Alike routes agree on who gets the keys**, that is whether a password field has the keyboard, and their
 editors are alike. -/
 theorem State.Alike.secretField {a b : State μ lim α} (same : a.Alike b) :
@@ -295,16 +289,14 @@ theorem State.Alike.secretField {a b : State μ lim α} (same : a.Alike b) :
   cases x : a.liveField <;> cases y : b.liveField <;> rw [x,y] at live <;> cases live
   · exact .none
   rename_i f g h
-  simp only [Option.bind_some,h.private_view]
-  split
-  · rcases h.text with ⟨p,q,l,r,alike⟩ | ⟨e,l,r⟩
-    · rw [l,r]
-      simp only [alike.hidden]
-      split
-      · exact .some alike
-      · exact .none
-    · rw [l,r]; exact .none
-  · exact .none
+  simp only [Option.bind_some]
+  rcases h.text with ⟨p,q,l,r,alike⟩ | ⟨e,l,r⟩
+  · rw [l,r]
+    simp only [alike.hidden]
+    split
+    · exact .some alike
+    · exact .none
+  · rw [l,r]; exact .none
 
 /-- Alike routes agree on whether the answer to a paste is still wanted. -/
 theorem State.Alike.awaits {a b : State μ lim α} (same : a.Alike b) (ticket : Nat) :

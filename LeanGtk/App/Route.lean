@@ -8360,7 +8360,8 @@ private theorem physical_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (giv
         · cases ok; exact own
         · exact Compose.State.feed_lined _ _ own ok
 
-private theorem live_every {s : State μ lim α} (h : s.Every P) {f : LiveField μ lim} (live : s.liveField = some f) :
+/-- The views of the field with the keyboard. -/
+theorem live_every {s : State μ lim α} (h : s.Every P) {f : LiveField μ lim} (live : s.liveField = some f) :
     f.target.Every P := by
   unfold State.liveField at live
   simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at live
@@ -8371,8 +8372,8 @@ private theorem live_every {s : State μ lim α} (h : s.Every P) {f : LiveField 
     cases eq
     exact focused_every h found
 
--- The text of a field of one line has no line end.
-private def FieldText.Lined : FieldText lim → Prop
+/-- The text of a field of one line has no line end, now and in its undo history. -/
+def FieldText.Lined : FieldText lim → Prop
   | .line ed => ed.input.history.Lined
   | .area _ => True
 
@@ -8382,7 +8383,8 @@ private theorem setField_every {s : State μ lim α} (h : s.Every P) (o : Lifecy
   | line ed => exact h.typed fun e eq => by cases eq; exact own
   | area => exact h
 
-private theorem live_lined {s : State μ lim α} (h : s.Every P) {f : LiveField μ lim} (live : s.liveField = some f) :
+/-- The text of the field with the keyboard. -/
+theorem live_lined {s : State μ lim α} (h : s.Every P) {f : LiveField μ lim} (live : s.liveField = some f) :
     f.text.Lined := by
   unfold State.liveField at live
   simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at live
@@ -8431,6 +8433,24 @@ private theorem FieldText.Lined.paste [Unicode.LineEndsAlone] {t next : FieldTex
     | error _ => rw [done] at ok; cases ok
     | ok _ => rw [done] at ok; cases ok; trivial
 
+/-- The text after a paste that the field has taken. -/
+theorem FieldText.Lined.pasted [Unicode.LineEndsAlone] {t next : FieldText lim} (own : t.Lined) {text : String}
+    (ok : t.guarded (do lim.check .clipboard text.utf8ByteSize; t.paste text) = .ok next) : next.Lined := by
+  refine own.paste (text := text) ?_
+  have ok : (do lim.check .clipboard text.utf8ByteSize; t.paste text) = Except.ok next := by
+    unfold FieldText.guarded at ok
+    split at ok
+    · split at ok
+      · cases ok
+      · split at ok
+        · exact ok ▸ by assumption
+        · cases ok
+    · exact ok
+  simp only [bind,Except.bind] at ok
+  split at ok
+  · cases ok
+  · exact ok
+
 private theorem fieldAnswer_says (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) (token : Option UserActivation)
     (held : Bool) {s : State μ lim α} (h : s.Every P) {f : LiveField μ lim} (live : s.liveField = some f)
     (action : TextField.Action) : (fieldAnswer cfg token held s f action).Says P Q := by
@@ -8462,21 +8482,7 @@ theorem pasted_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h
     split
     · exact .quiet (by exact h)
     · rename_i next ok
-      have new : next.Lined := by
-        refine (live_lined (s := {s with pasting := none}) h live).paste (text := text) ?_
-        have ok : (do lim.check .clipboard text.utf8ByteSize; f.text.paste text) = Except.ok next := by
-          unfold FieldText.guarded at ok
-          split at ok
-          · split at ok
-            · cases ok
-            · split at ok
-              · exact ok ▸ by assumption
-              · cases ok
-          · exact ok
-        simp only [bind,Except.bind] at ok
-        split at ok
-        · cases ok
-        · exact ok
+      have new : next.Lined := (live_lined (s := {s with pasting := none}) h live).pasted ok
       split
       · exact .quiet (setField_every (s := {s with pasting := none}) h _ new)
       · exact says_run given gives (setField_every (s := {s with pasting := none}) h _ new) own _

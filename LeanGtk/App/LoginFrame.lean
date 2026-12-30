@@ -167,7 +167,8 @@ theorem WindowAlike.publish {v w : Windows.WindowState Msg lim} (same : WindowAl
   exact Runtime.publishWindow_alike same.ready (congrArg (fun x => x.title) views.rest)
     (congrArg (fun x => x.options) views.rest) content subs subs'
 
-private theorem secure_alike {μ : Type} (g : String → String) (label : String) (x y : Binding String μ)
+/-- Two password fields that show the same number of bullets and have the same private text up to `g`. -/
+theorem secure_alike {μ : Type} (g : String → String) (label : String) (x y : Binding String μ)
     (set : x.set = y.set) (text : A11y.masked x.get = A11y.masked y.get) (secret : g x.get = g y.get) :
     (SecureField label x).one.cover g = (SecureField label y).one.cover g := by
   have shape (t : Binding String μ) : (SecureField label t).one.cover g =

@@ -39,9 +39,9 @@ def Sent (k : Nat) (o : Owner) (msg : Msg) : Prop := ∀ field s, msg = .typed f
 def fieldHandlers (field : Nat) (s : Secret) : Handlers Msg := (s.field "Password" (.typed field)).one.handlers
 
 /-- The handlers that a view in window `o` may have when the fields up to number `k` have existed. Either it
-has no private text and never sends an edit of the password, or it is the password field. -/
+has no private text, takes no text and never sends an edit of the password, or it is the password field. -/
 def Held (k : Nat) (o : Owner) (h : Handlers Msg) : Prop :=
-  h.secretInput = none ∧ h.Gives Msg.Plain ∨ o.key = .main ∧ ∃ field s, field ≤ k ∧ h = fieldHandlers field s
+  (h.secretInput = none ∧ h.onChange = none ∧ h.Gives Msg.Plain) ∨ o.key = .main ∧ ∃ field s, field ≤ k ∧ h = fieldHandlers field s
 
 theorem Msg.Plain.sent {msg : Msg} (h : msg.Plain) (k : Nat) (o : Owner) : Sent k o msg :=
   fun field s eq => absurd eq (h field s)
@@ -53,7 +53,7 @@ theorem Held.mono {k l : Nat} (le : k ≤ l) {o : Owner} {h : Handlers Msg} (hel
   held.imp_right fun ⟨main,field,s,small,eq⟩ => ⟨main,field,s,Nat.le_trans small le,eq⟩
 
 theorem Held.gives {k : Nat} {o : Owner} {h : Handlers Msg} (held : Held k o h) : h.Gives (Sent k o) := by
-  rcases held with ⟨_,plain⟩ | ⟨main,field,s,small,rfl⟩
+  rcases held with ⟨_,_,plain⟩ | ⟨main,field,s,small,rfl⟩
   · exact plain.mono fun _ h => h.sent k o
   · constructor
     case onChange =>
@@ -66,10 +66,10 @@ theorem Held.gives {k : Nat} {o : Owner} {h : Handlers Msg} (held : Held k o h) 
 
 /-! ## The program -/
 
-private theorem silent (k : Nat) (o : Owner) : Held k o {} := .inl ⟨rfl,.silent _⟩
+private theorem silent (k : Nat) (o : Owner) : Held k o {} := .inl ⟨rfl,rfl,.silent _⟩
 
 private theorem tap (k : Nat) (o : Owner) {msg : Msg} (plain : msg.Plain) : Held k o {onTap := some msg} := by
-  refine .inl ⟨rfl,?_⟩
+  refine .inl ⟨rfl,rfl,?_⟩
   constructor <;> intros <;> first | contradiction | (rename_i eq; cases eq; exact plain)
 
 private theorem main_held (account : String) (m : Model) {o : Owner} (key : o.key = .main) :
