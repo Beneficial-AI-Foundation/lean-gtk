@@ -1413,6 +1413,8 @@ private structure Ran (f g : Flow σ μ ε lim) (issued : List (Owner × Command
   refused : f.out.refused.toList.Sublist f.out.errors.toList →
     g.out.refused.toList.Sublist g.out.errors.toList
   hosts : ∀ o : Owner, (g.state.windows[o]?).map (·.cfg.host) = (f.state.windows[o]?).map (·.cfg.host)
+  renewals : (∀ (o : Owner) w, f.state.windows[o]? = some w → w.host.queue.items = #[]) →
+    ∀ o : Owner, (g.state.windows[o]?).map (·.renewal) = (f.state.windows[o]?).map (·.renewal)
   slot : SlotFits lim f.clipboard → SlotFits lim g.clipboard
 
 -- Recover the original routing statement by forgetting the live-owner check.
@@ -1445,6 +1447,7 @@ private theorem Ran.refl (f : Flow σ μ ε lim) : Ran f f [] where
   rest := rfl
   refused h := h
   hosts _ := rfl
+  renewals _ _ := rfl
   slot h := h
 
 private theorem Ran.trans {f g h : Flow σ μ ε lim} {xs ys : List (Owner × Commands.Receipt μ ε)}
@@ -1480,6 +1483,7 @@ private theorem Ran.trans {f g h : Flow σ μ ε lim} {xs ys : List (Owner × Co
   rest := by rw [b.rest,a.rest]
   refused h := b.refused (a.refused h)
   hosts o := (b.hosts o).trans (a.hosts o)
+  renewals h o := (b.renewals (a.idle h) o).trans (a.renewals h o)
   slot h := b.slot (a.slot h)
 
 private theorem commandWork_issued (s : State σ μ lim) (w : WindowState μ lim) (c : Cmd μ ε) :
@@ -1493,6 +1497,21 @@ private theorem commandWork_issued (s : State σ μ lim) (w : WindowState μ lim
   simp only [commandWork,Runtime.update]
   rw [Snapshot.fold_eq,none _ rfl]
   rfl
+
+private theorem commandWork_renewal (s : State σ μ lim) (w : WindowState μ lim) (c : Cmd μ ε)
+    (idle : w.host.queue.items = #[]) : (commandWork s w c).state.renewal = w.renewal := by
+  have none_ : (commandWork s w c).processed = [] := by
+    have order := (Host.drain_order (lim := lim) {w.host with
+      commands.nextTask := s.nextTask,commands.nextEffect := s.nextEffect}).1
+    rw [show (Host.State.queue _).items = #[] from idle] at order
+    have empty := (List.append_eq_nil_iff.mp order).1
+    change List.filterMap _ _ = []
+    rw [empty]
+    rfl
+  unfold commandWork at none_ ⊢
+  rw [Runtime.update_renewal,none_]
+  dsimp only
+  cases w.renewal <;> rfl
 
 private theorem commandWork_refused (s : State σ μ lim) (w : WindowState μ lim) (c : Cmd μ ε) :
     ((commandWork s w c).issued.errors ++ (commandWork s w c).refused).Sublist (commandWork s w c).errors :=
@@ -1685,6 +1704,15 @@ private theorem issueOne_ran (serialize : Bool) (f g : Flow σ μ ε lim) (o : O
           cases eq_of_beq eq
           rw [here]
           exact congrArg some (Runtime.update_host ..)
+        · rfl
+      · intro idle x
+        dsimp only
+        rw [Std.HashMap.getElem?_insert]
+        split
+        · rename_i eq
+          cases eq_of_beq eq
+          rw [here]
+          exact congrArg some (commandWork_renewal _ _ _ (idle o w here))
         · rfl
       · intro old x held
         dsimp only at held
@@ -3291,10 +3319,12 @@ structure Admitted (m t : Machine σ μ ε ρ lim) : Prop where
   hosting : t.state.cfg.host = m.state.cfg.host
   hosts : ∀ o : Owner, (t.state.windows[o]?).map (·.cfg.host) =
     (m.state.windows[o]?).map (·.cfg.host)
+  renewals : ∀ o : Owner, (t.state.windows[o]?).map (·.renewal) =
+    (m.state.windows[o]?).map (·.renewal)
   scope : t.scope = m.scope
 
 private theorem Admitted.refl (m : Machine σ μ ε ρ lim) : Admitted m m :=
-  ⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,fun _ => rfl,rfl,fun _ => rfl,rfl,fun _ => rfl,rfl⟩
+  ⟨rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl,fun _ => rfl,rfl,fun _ => rfl,rfl,fun _ => rfl,fun _ => rfl,rfl⟩
 
 private theorem target_admitted {m t : Machine σ μ ε ρ lim} {o : Owner} {e : HostInput μ ρ}
     (h : target m o e = .ok t) : Admitted m t := by
@@ -3345,6 +3375,14 @@ private theorem assist_admitted (m : Machine σ μ ε ρ lim) (o : Owner) (a : A
           rw [there]; rfl
         · rfl
       hosts := fun x => by
+        dsimp only
+        rw [Std.HashMap.getElem?_insert]
+        split
+        · rename_i same
+          cases eq_of_beq same
+          rw [there]; rfl
+        · rfl
+      renewals := fun x => by
         dsimp only
         rw [Std.HashMap.getElem?_insert]
         split
@@ -3739,6 +3777,36 @@ theorem completeClipboard_pastes {m t : Machine σ μ ε ρ lim} {o : Owner} {ms
     · rw [target_ok h]
     · cases h; rfl
   · cases h; rfl
+
+/-- A clipboard answer is no message of the program yet. -/
+theorem completeClipboard_changed {m t : Machine σ μ ε ρ lim} {o : Owner} {msg : Option μ}
+    (h : m.completeClipboard o msg = .ok t) : t.changed = m.changed := by
+  simp only [Machine.completeClipboard,bind,Except.bind,pure,Except.pure] at h
+  split at h
+  · contradiction
+  split at h
+  · split at h
+    · rw [target_ok h]
+    · cases h; rfl
+  · cases h; rfl
+
+/-- Nor is the text that a field gets. -/
+theorem completePaste_changed {m t : Machine σ μ ε ρ lim} {o : Owner} {text : Option String}
+    (h : m.completePaste o text = .ok t) : t.changed = m.changed := by
+  unfold Machine.completePaste at h
+  cases found : m.clipboard.bind (·.2.request.ticket?) with
+  | none => simp [found,throw,throwThe,MonadExceptOf.throw] at h
+  | some ticket =>
+    simp only [found,bind,Except.bind,pure,Except.pure] at h
+    split at h
+    · contradiction
+    rename_i u ok
+    have first := completeClipboard_changed ok
+    split at h
+    · split at h
+      · rw [target_ok h]; exact first
+      · cases h; exact first
+    · cases h; exact first
 
 /-- The answer to a paste forgets nothing either. It gives the text to the window that asked, with the
 ticket of its request, or it only frees the slot. -/
@@ -4314,6 +4382,11 @@ structure Issued (profile : Option Restricted.Profile) (m next : Machine σ μ �
     (m.state.windows[o]?).map (·.cfg.host)
   slot : SlotFits lim m.clipboard → SlotFits lim next.clipboard
   declared : next.state.declared = m.state.declared
+  idle : (∀ (o : Owner) w, m.state.windows[o]? = some w → w.host.queue.items = #[]) →
+    ∀ (o : Owner) w, next.state.windows[o]? = some w → w.host.queue.items = #[]
+  renewals : (∀ (o : Owner) w, m.state.windows[o]? = some w → w.host.queue.items = #[]) →
+    ∀ o : Owner, (next.state.windows[o]?).map (·.renewal) = (m.state.windows[o]?).map (·.renewal)
+  changed : next.changed = m.changed
 
 /-- Every successful issue, blocked suffix, policy refusal, retired command
 and slot placement preserves the per-owner routes, clocks and global allocator.
@@ -4331,7 +4404,7 @@ theorem issue_history (profile : Option Restricted.Profile) (m : Machine σ μ �
     have events := congrArg Output.events ran.rest
     have processed := congrArg Output.processed ran.rest
     refine ⟨ran.serial,ran.roster,ran.global,ran.clock,ran.route,
-      events,processed,fun dead => (ran.closed dead).1,?_,?_,ran.cfg,ran.hosts,ran.slot,ran.declared⟩
+      events,processed,fun dead => (ran.closed dead).1,?_,?_,ran.cfg,ran.hosts,ran.slot,ran.declared,ran.idle,ran.renewals,rfl⟩
     · refine ⟨issued.map (fun x => (x.1,x.2.command,x.2)),rs,?_,records,?_,?_⟩
       · simpa [Function.comp_def,Machine.waiting] using order
       · rw [List.map_map]
@@ -4354,7 +4427,7 @@ theorem issue_history (profile : Option Restricted.Profile) (m : Machine σ μ �
     have processed := congrArg Output.processed ran.rest
     refine ⟨ran.serial,ran.roster,ran.global,ran.clock,ran.route,
       events,processed,fun dead => (ran.closed dead).1,⟨trace,rs,?_,records,delivered,?_⟩,?_,
-      ran.cfg,ran.hosts,ran.slot,ran.declared⟩
+      ran.cfg,ran.hosts,ran.slot,ran.declared,ran.idle,ran.renewals,rfl⟩
     · simpa [Machine.waiting] using order
     · intro x mem
       exact ⟨checked x mem,ran.authorized _ (List.mem_map.mpr ⟨x,mem,rfl⟩)⟩
@@ -4514,6 +4587,7 @@ structure Scheduled (before after : Machine σ μ ε ρ lim × Output μ ε) : P
     (before.1.clipboard = none ∧ ∃ o ticket, (o,ticket) ∈ before.1.pastes ∧
       after.1.clipboard = some (o,.paste ticket))
   privileged : privilegedRecords after.2 = privilegedRecords before.2
+  changed : after.1.changed = before.1.changed
 
 /-- An empty slot may acquire a field ticket here. A privileged clipboard
 write is neither created nor lost during scheduling. -/
@@ -4529,7 +4603,7 @@ private theorem ordinaryAsk (m : Machine σ μ ε ρ lim) (out : Output μ ε) :
   have exactRecords := ask_privileged m out
   obtain ⟨clip,pastes,rs,tickets,eq,delivered,less,_⟩ := ask_spec m out
   rw [eq] at exactRecords ⊢
-  refine ⟨rfl,rfl,rfl,rfl,rfl,?_,exactRecords⟩
+  refine ⟨rfl,rfl,rfl,rfl,rfl,?_,exactRecords,rfl⟩
   rcases delivered with ⟨_,same⟩ | ⟨free,pre,x,post,issued,_,stored,_⟩
   · exact .inl same
   have mem : x ∈ tickets.map (fun y => (y.1,Commands.Receipt.paste (ε := ε) y.2)) := by
@@ -4553,12 +4627,12 @@ private theorem checkedAsk (cfg : Restricted.Profile) (m : Machine σ μ ε ρ l
   split
   · exact ordinaryAsk _ _
   · split
-    · exact ⟨rfl,rfl,rfl,rfl,rfl,.inl rfl,rfl⟩
+    · exact ⟨rfl,rfl,rfl,rfl,rfl,.inl rfl,rfl,rfl⟩
     split
-    · exact ⟨rfl,rfl,rfl,rfl,rfl,.inl rfl,rfl⟩
+    · exact ⟨rfl,rfl,rfl,rfl,rfl,.inl rfl,rfl,rfl⟩
     · rename_i cap _ _ _
       have same := keep cap (m.pastes.filter (m.state.roster.live ·.1)) a
-      exact ⟨rfl,rfl,rfl,same.1,same.2.1,.inl rfl,same.2.2⟩
+      exact ⟨rfl,rfl,rfl,same.1,same.2.1,.inl rfl,same.2.2,rfl⟩
 
 /-- Both output paths preserve the entire application state and actual
 event history after publication, including early returns while busy. -/
@@ -4570,19 +4644,19 @@ theorem output_history (profile : Option Restricted.Profile) (mode : Runtime.Mod
       b.1.pastes = (beforeOutput profile mode p portion).1.pastes ∧
       b.1.clipboard = (beforeOutput profile mode p portion).1.clipboard := by
     simp only [b,advanceWith,beforeOutput,publication]
-    split <;> exact ⟨⟨rfl,rfl,rfl,rfl,rfl,.inl rfl,rfl⟩,rfl,rfl⟩
+    split <;> exact ⟨⟨rfl,rfl,rfl,rfl,rfl,.inl rfl,rfl,rfl⟩,rfl,rfl⟩
   have last : Scheduled b (afterStage profile mode p portion) := by
     cases profile with
     | none => exact ordinaryAsk _ _
     | some cfg =>
       have h := checkedAsk cfg b.1 b.2
       exact ⟨h.state,h.todo,h.waiting,h.events,h.processed,h.clipboard,
-        (release_privileged cfg _).trans h.privileged⟩
+        (release_privileged cfg _).trans h.privileged,h.changed⟩
   obtain ⟨first,pastes,slot⟩ := schedule
   exact ⟨last.state.trans first.state,last.todo.trans first.todo,last.waiting.trans first.waiting,
     last.events.trans first.events,last.processed.trans first.processed,
     by rw [← slot,← pastes]; exact last.clipboard,
-    last.privileged.trans first.privileged⟩
+    last.privileged.trans first.privileged,last.changed.trans first.changed⟩
 
 /-- No event of the display waits for its turn. What a budget leaves for the next one is the rest of the
 messages, never the event itself. -/
@@ -5748,6 +5822,18 @@ def Blank (w : WindowState μ lim) : Prop :=
     w.host.route.pointer = none ∧ w.host.route.grab = none ∧
     w.host.route.activation.now = w.host.clock.now
 
+/-- A successful launch starts without a message. -/
+theorem seed_kept {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {serialize : Bool}
+    {m : Machine σ μ ε ρ lim} (ok : seed p cfg serialize = .ok m) : m.Kept := by
+  simp only [seed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i windows success
+  cases ok
+  intro o w found more
+  exact absurd (openAll_fresh _ _ _ _ success (·.host.queue.items = #[]) (fun _ _ => rfl) (by simp) o w found) more
+
 /-- Every window of a successful launch is blank before the first budget and has the host settings of
 the launch. -/
 theorem seed_blank {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {serialize : Bool}
@@ -5905,6 +5991,21 @@ theorem paint_kept (mode : Runtime.Mode μ) (failed changed : Bool)
     rw [good,idle]
     exact ⟨.refl _,rfl⟩
 
+/-- A slot of a valid declaration that is not new waits for a view as before, if it got none. -/
+theorem paint_waits (mode : Runtime.Mode μ) (failed changed : Bool) (native : WindowKey → List (Sub μ))
+    (x : Slot μ × WindowState μ lim) (quiet : (paint mode failed changed native x).published = false)
+    (fine : failed = false) (old : changed = false) :
+    (paint mode failed changed native x).state.renewal = x.2.renewal := by
+  cases fine
+  cases old
+  unfold paint repaint at *
+  rw [ite_eq_right Bool.false_ne_true] at quiet ⊢
+  split
+  · rename_i draw
+    rw [ite_eq_left draw] at quiet
+    exact Runtime.publishWindow_waits _ _ _ _ quiet
+  · rfl
+
 private theorem drainInput_hosts (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     (m : Machine σ μ ε ρ lim) (q : Owner) (e : HostInput μ ρ) (w : WindowState μ lim)
     (incoming : Host.Output μ lim) (stored : m.state.windows[q]? = some w) (o : Owner) :
@@ -5938,6 +6039,165 @@ theorem stage_hosts (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Mach
       exact ⟨drainInput_hosts mode p {m with todo := tail} q i w _ stored o,
         fun _ => drainInput_hosts mode p {m with todo := tail} q i w _ stored o⟩
     · exact ⟨rfl,fun _ => rfl⟩
+
+/-- A window asks for new texts only after a message, and then the machine knows that the program has said something. -/
+def _root_.LeanGtk.Windows.Machine.Told (m : Machine σ μ ε ρ lim) (o : Owner) : Prop :=
+  ∀ w, m.state.windows[o]? = some w → w.renewal = .due → m.changed = true
+
+-- One input keeps this, if every message is for the program or there was none.
+private theorem drainInput_told (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (q : Owner) (e : HostInput μ ρ)
+    (w : WindowState μ lim) (incoming : Host.Output μ lim) (stored : m.state.windows[q]? = some w) (o : Owner)
+    (told : m.Told o)
+    (says : mode.application = id ∨ (drainInput mode p m q e w incoming).2.processed = []) :
+    (drainInput mode p m q e w incoming).1.Told o := by
+  intro v found due
+  unfold drainInput absorb at found ⊢
+  dsimp only at found ⊢
+  rw [Std.HashMap.getElem?_insert] at found
+  split at found
+  · rename_i same
+    cases eq_of_beq same
+    cases found
+    have due := (Runtime.update_renewal mode (capture p) {m.single w with model := (m.state.model,incoming.writes.reverse)}
+      {incoming with clips := []} [] e m.drive).symm.trans due
+    change Runtime.Renewal.heard w.renewal _ = _ at due
+    simp only [Bool.or_eq_true]
+    cases heard : (Runtime.update mode (capture p) {m.single w with model := (m.state.model,incoming.writes.reverse)}
+        {incoming with clips := []} [] e m.drive).processed.isEmpty with
+    | false =>
+      rcases says with all | none_
+      · exact .inr (by rw [all]; simp [heard])
+      · have none_ : (Runtime.update mode (capture p) {m.single w with model := (m.state.model,incoming.writes.reverse)}
+            {incoming with clips := []} [] e m.drive).processed = [] := List.map_eq_nil_iff.mp none_
+        rw [none_] at heard
+        contradiction
+    | true =>
+      rw [heard] at due
+      refine .inl (told w stored ?_)
+      revert due
+      cases w.renewal <;> simp [Runtime.Renewal.heard]
+  · rw [told v found due]; rfl
+
+/-- The input part of a budget keeps this in both profiles, if every message is for the program or there was none. A message
+for the local state alone asks for new texts too, and the machine does not count it as a change of the model. -/
+theorem stage_told (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (o : Owner) (told : m.Told o) :
+    (mode.application = id ∨ (serve mode p m).2.processed = [] → (serve mode p m).1.Told o) ∧
+      ∀ cfg, mode.application = id ∨ (Restricted.stage cfg mode p m).2.processed = [] →
+        (Restricted.stage cfg mode p m).1.Told o := by
+  unfold serve Restricted.stage
+  cases m.todo with
+  | nil => exact ⟨fun _ => told,fun _ _ => told⟩
+  | cons x tail =>
+    obtain ⟨q,i⟩ := x
+    dsimp only
+    split
+    · rename_i w stored
+      exact ⟨drainInput_told mode p {m with todo := tail} q i w _ stored o told,
+        fun _ => drainInput_told mode p {m with todo := tail} q i w _ stored o told⟩
+    · exact ⟨fun _ => told,fun _ _ => told⟩
+
+-- One input forgets no message.
+private theorem drainInput_kept (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (q : Owner)
+    (e : HostInput μ ρ) (w : WindowState μ lim) (incoming : Host.Output μ lim)
+    (kept : ∀ (o : Owner) v, o ≠ q → m.state.windows[o]? = some v → v.host.queue.items ≠ #[] → ∃ e, (o,e) ∈ m.todo) :
+    (drainInput mode p m q e w incoming).1.Kept := by
+  intro o v found more
+  unfold drainInput absorb at found ⊢
+  dsimp only at found ⊢
+  rw [Std.HashMap.getElem?_insert] at found
+  split at found
+  · rename_i same
+    cases eq_of_beq same
+    cases found
+    split
+    · exact ⟨_,List.mem_cons_self⟩
+    · rw [ite_eq_left (by simpa [Array.isEmpty_iff] using more)]
+      exact ⟨_,List.mem_cons_self⟩
+  · rename_i other
+    obtain ⟨i,mem⟩ := kept o v (fun eq => other (by simp [eq])) found more
+    refine ⟨i,?_⟩
+    repeat' split
+    all_goals first | exact mem | exact List.mem_cons_of_mem _ mem
+
+/-- The input part of a budget forgets no message, in both profiles. -/
+theorem stage_kept (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (kept : m.Kept) :
+    (serve mode p m).1.Kept ∧ ∀ cfg, (Restricted.stage cfg mode p m).1.Kept := by
+  unfold serve Restricted.stage
+  cases head : m.todo with
+  | nil => exact ⟨kept,fun _ => kept⟩
+  | cons x tail =>
+    obtain ⟨q,i⟩ := x
+    have rest (o : Owner) (v : WindowState μ lim) (other : o ≠ q) (found : m.state.windows[o]? = some v)
+        (more : v.host.queue.items ≠ #[]) : ∃ e, (o,e) ∈ tail := by
+      obtain ⟨e,mem⟩ := kept o v found more
+      rw [head] at mem
+      rcases List.mem_cons.mp mem with eq | mem
+      · exact absurd (congrArg Prod.fst eq) other
+      · exact ⟨e,mem⟩
+    dsimp only
+    split
+    · exact ⟨drainInput_kept mode p {m with todo := tail} q i _ _ rest,
+        fun _ => drainInput_kept mode p {m with todo := tail} q i _ _ rest⟩
+    · rename_i missing
+      have all : ({m with todo := tail} : Machine σ μ ε ρ lim).Kept := fun o v found more =>
+        rest o v (fun eq => by rw [eq] at found; exact nomatch missing.symm.trans found) found more
+      exact ⟨all,fun _ => all⟩
+
+/-- A machine without unfinished input has no message left. -/
+theorem _root_.LeanGtk.Windows.Machine.Kept.idle {m : Machine σ μ ε ρ lim} (kept : m.Kept) (rest : m.busy = false) :
+    ∀ (o : Owner) w, m.state.windows[o]? = some w → w.host.queue.items = #[] :=
+  fun o w found => idle_of_kept kept (by simpa [Machine.busy] using rest) o w found
+
+/-- The commands of a finished input forget no message. -/
+theorem flush_kept (profile : Option Restricted.Profile) (m : Machine σ μ ε ρ lim) (a : Output μ ε)
+    (kept : m.Kept) (rest : m.busy = false) : (flushCommands profile m a).1.Kept :=
+  fun o w found more => absurd ((issue_history profile m a).idle (kept.idle rest) o w found) more
+
+/-- The publisher forgets no message, in both profiles. -/
+theorem publication_kept (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (m : Machine σ μ ε ρ lim) (a : Output μ ε) (kept : m.Kept) : (publication profile mode p m a).1.Kept := by
+  simp only [publication]
+  split
+  · exact kept
+  unfold publishWith
+  generalize decide p m = r
+  obtain ⟨ws,delta,slots,failed⟩ := r
+  dsimp only
+  generalize (if (m.state.stopping || delta.slots.isEmpty) = true then [] else
+    if (m.changed && failed.isNone || !m.added.isEmpty) = true then
+      Sub.resolve (fun _ => false) (p.subscriptions m.state.model)
+    else m.state.subscriptions) = subs
+  generalize (if (m.changed && failed.isNone || (m.state.stopping || delta.slots.isEmpty) ||
+    !m.added.isEmpty) = true then register m.state subs else (m.state,[])) = base
+  obtain ⟨base,errs⟩ := base
+  dsimp only
+  generalize ({a with
+    removed := if m.added.isEmpty then delta.removed else []
+    added := m.added.filter delta.state.live ++ delta.added
+    errors := a.errors ++ (failed.toList ++ errs).toArray} : Output μ ε) = out
+  have gone := (remove_all (ρ := ρ) m.state.windows delta.removed {out} (by simp [Posting.Kept])).1
+  have folded (xs : List (Slot μ × WindowState μ lim)) (a : Posting μ ε ρ lim) (h : a.Kept) :
+      (xs.foldl (Posting.show mode failed.isSome (m.changed && failed.isNone) (windowSubs · subs)) a).Kept := by
+    induction xs generalizing a with
+    | nil => exact h
+    | cons x xs ih => exact ih _ (Posting.show_kept _ _ _ _ _ x h)
+  have done := folded slots.toList _ gone
+  rw [Array.foldl_toList] at done
+  generalize Array.foldl _ _ _ = b at *
+  have next (n : Machine σ μ ε ρ lim) (windows : n.state.windows = b.windows) (todo : n.todo = b.todo.reverse) :
+      n.Kept := fun o w found more => by
+    rw [windows] at found
+    obtain ⟨e,mem⟩ := done o w found more
+    exact ⟨e,by rw [todo]; simpa using mem⟩
+  split
+  · split
+    · exact next _ rfl rfl
+    · rename_i rest
+      have none_ := (next _ rfl rfl).idle (Bool.not_eq_true _ ▸ rest)
+      split
+      · exact fun o w found more => absurd (none_ o w found) more
+      · exact flush_kept profile _ _ (next _ rfl rfl) (Bool.not_eq_true _ ▸ rest)
+  · exact next _ rfl rfl
 
 /-- What the declaration bounds in a machine: the windows and all lists that have one entry for a window. The
 states of closed windows stay for their last messages, until the next publication. So there can be twice

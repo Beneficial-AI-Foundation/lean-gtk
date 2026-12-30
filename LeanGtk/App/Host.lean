@@ -979,6 +979,12 @@ theorem close_grab (cfg : Config μ lim) (s : State μ lim) : (close cfg s).stat
   simp only [close,arm]
   split <;> rfl
 
+/-- A new view reaches the router, and nothing else of the host changes the router with it. -/
+theorem present_route (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim) (root : LaidOut μ lim) :
+    (present cfg subs s root fresh).state.route =
+      (Route.present (routing cfg subs) s.route s.clock.now root fresh).state := by
+  simp only [present,report_state,routed,enqueueTransactions,offer]
+
 /-- A closed window presents nothing, and its lifetimes have ended. -/
 theorem close_route (cfg : Config μ lim) (s : State μ lim) :
     (close cfg s).state.route.root = none ∧
