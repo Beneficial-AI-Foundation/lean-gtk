@@ -659,6 +659,27 @@ private def resumed (fonts : LayoutFonts lim) : Check Unit := do
   let (t,said,_) ← lift (turns (Backend.repeated t 1740000000))
   need s!"it goes on: {repr said}" (said.flatten.contains "down 30 again" && t.repeatAt.any (1740000000 < ·))
 
+/-- Two lists of events that may wait in the same state: two letters, one of them with Shift, and the pointer with and without
+Shift. While keys are kept away the program gets the same of both (`Spec.auth_delivery_only`), and otherwise not. -/
+private def exchanged (fonts : LayoutFonts lim) : Check Unit := do
+  let list := fun (code : UInt32) (c : Char) (m : Modifiers) => ([.key ⟨code,.character c,true,m,false,.plain⟩,
+    .text (.commit c.toString),.key ⟨code,.character c,false,m,false,.plain⟩,
+    .pointer ⟨.enter,⟨⟨128⟩,⟨192⟩⟩,m,none⟩] : List RawEvent).map fun raw => (⟨raw,false⟩ : Event)
+  let played := fun (asks : Bool) (es : List Event) => do
+    let (s,_) ← lift (typing fonts asks [(30,1),(30,0)])
+    let mut said := []
+    let mut s := s.withQueue es
+    for _ in [:20] do
+      if s.settled then return said
+      let (t,out) ← lift (Backend.step s .pump)
+      said := said ++ [(out.display.data,out.outputs.map fun o => repr (o.events,o.records.length))].map fun x => s!"{repr x.1} {x.2}"
+      s := t
+    throw "never idle"
+  let (one,two) := (list 48 'b' {},list 30 'A' {shift := true})
+  let (a,b) := (← played true one,← played true two)
+  need s!"kept away: {a} and {b}" (a == b && a.length == 4)
+  need "not without a question" ((← played false one) != (← played false two))
+
 private def exactly {α : Type} (what : String) (want : Error) : LeanGtk.Result α → Check Unit
   | .ok _ => throw s!"{what}: accepted"
   | .error e => need s!"{what}: {e}" (e == want)
@@ -854,6 +875,7 @@ def suite : Suite where
         ("no modifier from a password prompt",Raw.modifiers (LayoutFonts.single face)),
         ("no turn from the repeat of a key for a password prompt",Raw.silent (LayoutFonts.single face)),
         ("a repeat goes on after a password prompt",Raw.resumed (LayoutFonts.single face)),
+        ("another key waits during a password prompt",Raw.exchanged (LayoutFonts.single face)),
         ("the bytes of a keymap in the backend",Raw.descriptor (LayoutFonts.single face)),
         ("a keymap in the loop",Raw.loop (LayoutFonts.single face) start)] do
       let why := match result with | .ok () => "" | .error e => s!" ({e})"
