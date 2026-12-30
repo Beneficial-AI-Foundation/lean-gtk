@@ -1,0 +1,11 @@
+# Audit of sections 6 and 10, and of the general requirements
+
+Work in progress, on commit 849654b6. Notes in the order in which they were found.
+
+* `Composition.Bare` holds for any drawing at a pixel where the button paints nothing itself. Proved in a scratch file. `Button.plain` is such a button.
+* The statements about the X11 host say "protected" by settings that they quantify existentially, and never say that these are the settings of the application.
+  `wayland_native`, `win_native` and `mac_native` do say it (`rc.host = cfg.backend.host`). To do: plant the fault.
+* "The picture shows the whole view" (`SecureAt`, `secure_uncovered`): the check is about the visible frame. To do: a button that is mostly clipped.
+* The stamp in `HeldShort` (`p.stamp`) is not tied to the event of the press.
+* `review/claim-proposals.md`: C, D and E are out of date.
+* All five findings of `review/audit-login.md` are repaired or named (read).
