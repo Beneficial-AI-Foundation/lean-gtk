@@ -85,6 +85,7 @@ import Tests.App.LoginRelation
 import Tests.App.LoginFrame
 import Tests.App.LoginOrigin
 import Tests.App.SingleLine
+import Tests.App.OldView
 import Tests.App.LoginObserver
 import Tests.Wayland.DisplayBounds
 import Tests.Core.Recursion
@@ -544,7 +545,7 @@ def registry : List Suite := [
   App.LoginRelation.suite,
   App.LoginFrame.suite,
   App.LoginOrigin.suite,
-  App.SingleLine.suite,
+  App.SingleLine.suite, App.OldView.suite,
   App.Login.Channels.suite,
   App.LoginObserver.suite,
   Wayland.DisplayBounds.suite,

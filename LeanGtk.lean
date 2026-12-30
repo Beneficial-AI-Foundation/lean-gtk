@@ -346,6 +346,17 @@ import LeanGtk.App.LoginRoute.Time
 import LeanGtk.App.LoginRoute.Batch
 import LeanGtk.App.LoginRoute.Pointer
 import LeanGtk.App.LoginRoute.Whole
+import LeanGtk.App.EditorHistory
+import LeanGtk.App.EditorKept
+import LeanGtk.App.LoginHost
+import LeanGtk.App.LoginHost.Cut
+import LeanGtk.App.LoginHost.End
+import LeanGtk.App.LoginHost.Input
+import LeanGtk.App.LoginHost.Queue
+import LeanGtk.App.LoginHost.Said
+import LeanGtk.App.LoginHost.Update
+import LeanGtk.Proofs.Correctness.EditorKept
+import LeanGtk.Spec.Correctness.EditorKept
 import LeanGtk.Tree.Origin
 import LeanGtk.App.Origin
 import LeanGtk.App.LoginOrigin
