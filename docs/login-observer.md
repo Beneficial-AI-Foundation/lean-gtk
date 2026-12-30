@@ -60,6 +60,14 @@ bullets, and typing goes on from that text. The program gets the result as an or
 and ordinary fields do the same. The next new view then gives the field the text that the program has. A password field also
 loses its undo history there and has the caret at the end. An ordinary field keeps both if its text is that of the program.
 
+**When no old view is left.** After a logout whose view cannot be drawn, for example in a window that is too large for a picture,
+the old view still had the password, and so had its editor with the undo history. Nobody could see it, but it stayed until the next
+picture. Now the old view is withdrawn if a password field of it is not in the new one: only its picture is left
+(`presentation_withdrawn`). This is not done after a declaration that is refused, because then nobody knows which fields the
+program still has. So a program whose windows are refused after a sign-in keeps the password in the old view until the next
+declaration that is accepted (a test in `app.login.trace`). A logout does not end like this: the program can declare its windows
+then in every run (`Login.logout_declared`, a lemma).
+
 **Every place that reads the text of a view.** L6 and L7 were two cases of one fault: something read a view that was older than
 the program's text. This list was made by reading `Route`, `Host`, `Runtime` and `Windows` for every use of the text of a
 view or of a declaration. It is not a theorem. The private text of a `SecureField` (`Handlers.secretInput`) is read at one
@@ -380,6 +388,7 @@ that driver, `Runtime.finish`, `Runtime.allow` and `Runtime.permit`, are not cov
 | 17 | The new declaration: which windows open, close and stay | `Windows.decide`, `arrange`, `register` | windows, errors of a declaration | `login_step_declare`. The shared timers and frames: `Windows.registering_alike`, a lemma. |
 | 18 | A window ends. | `Runtime.shutdown`, `Host.close` | cancelled tasks, errors, the number of turns | `Runtime.shutdown_alike`, in `login_step_end`. The router's part is `login_route`. |
 | 19 | A declaration was refused, and the old view stays. | `Runtime.State.keepView` | nothing new is drawn | `Runtime.keepView_alike`, in `login_step_end` |
+| 19a | A new view without the old password field cannot be drawn, so the old one is withdrawn. | `Runtime.withdrawFrame`, `Route.withdraw` | no focus, nothing for a screen reader, one error, cancelled tasks, messages of views that go | `Runtime.withdrawFrame_related`, in `login_step_publish`. What is left: `presentation_withdrawn` |
 | 20 | A window is drawn and its view goes to the router. | `Runtime.publishWindow` | picture, title, focus, accessibility, errors, cancelled tasks, messages of views that appear | `login_step_publish`, with all of `Runtime.Publication` (`Runtime.publishWindow_related`). The picture alone: `login_frame_next`. That the turn draws the same windows in both runs is row 17, and all windows together are `Login.publishes`, in `login_public_step`. |
 | 21 | The editor of the password stays or is made anew (`Route.State.keepsText`, `Login.settled`). | `Host.present` | caret and selection in the next picture | `login_step_publish`: in both runs or in neither, before and after the publication. `login_step_drawable` proves its conditions about one window for every run. |
 | 22 | The next wake-up | `Runtime.schedule`, `Host.plan`, `Windows.finish` | wake-up time, whether a picture is wanted, the end of the program | `Runtime.schedule_alike`, in `login_step_end`, for one window. The rest: `login_step_close`. The time of the router is in `login_route`. |
@@ -463,8 +472,9 @@ on, call by call. The lists of what `LoginObserver.observe` shows are equal. A l
   subscription. Every waiting message reaches the program: it may belong to a view, as the one of a button that a screen reader
   presses, but that view is still there. The field with the keyboard is the one whose edits the program takes, or the secret is
   about to be empty. The host must bring no edit of the password by itself, as the message of a service, of a task or of the
-  clipboard (`Login.Brings`). The answer to a paste into a field is not meant; that text is an input and may differ. A test shows that this is needed: with a view that failed, such an edit gives the program a secret for a field that
-  the screen does not have yet. `login_step_level` asks of the later inputs that they bring no edit. What a publication
+  clipboard (`Login.Brings`). The answer to a paste into a field is not meant; that text is an input and may differ. Until a view could be
+  withdrawn, a test showed that this is needed: with a view that failed, such an edit gave the program a secret for a field that
+  the screen did not have yet. Now the old view goes, and it is not known whether the condition is still needed. `login_step_level` asks of the later inputs that they bring no edit. What a publication
   leaves is none (`login_step_publish`).
 * **What the publisher knows of a window** (`Login.Drawable`). The declaration is that of the program, and a window that is up to
   date shows the private text of now. This holds in every run (`login_step_drawable`, 4b.host.drawable), ordinary or with a

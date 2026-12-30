@@ -12,14 +12,15 @@ open Presented
 /-- PRIMARY SPEC
 H-5, H-10, X-6. The editor of a secret that began with an old view does not outlive the next new view, whatever was typed into
 it. Take any run of any program with a set of windows, and any window. The run is ordinary, or restricted by a profile that
-allows kinds of requests. **The default restricted launch on X11**, with a grant for each clipboard transfer
-(`Windows.Restricted.Scoped.Trail`), is not covered by this statement or by another.
+allows kinds of requests. The default restricted launch on X11, with a grant for each clipboard transfer
+(`Windows.Restricted.Scoped.Trail`), has its own statement, `scoped_editor_renewed`.
 
 1. The router knows whether the view on the screen is out of date. Whenever the machine can take an input, the window shows
 nothing, or it shows the last thing that the program has said, or its router has the mark `behind`.
 2. A turn without a view of this window does not remove that mark. It leaves each editor of one line with the mark that it
 had, whatever was typed, pasted or undone. An editor that is made in this turn is marked if the view was out of date before
-the turn. The same is true for the input of a turn that does draw the window.
+the turn. The same is true for the input of a turn that does draw the window. If the turn withdraws the view
+(`presentation_withdrawn`), then no editor is left at all, and the router waits for the next view.
 3. After a view that is new the router no longer takes the screen for out of date. If the editor of a secret was marked before
 the view, then the field with the keyboard, if it is one for a secret, has an editor that has just begun: with the text that
 the new view declares, the caret at its end, no selection, no history and no mark. Nothing of the marked editor is left, not
@@ -39,6 +40,8 @@ def editor_renewed : Prop :=
       w.host.route.root = none ∨ w.renewal = .done ∨ w.host.route.behind = true) ∧
     ∀ s, last.source? p cfg serialize = some s →
       (did .kept → ∀ v w, s.state.windows[o]? = some v → m.state.windows[o]? = some w → w.host.route.Tags v.host.route) ∧
+      (did .withdrawn → ∀ w, m.state.windows[o]? = some w →
+        w.host.route.root = none ∧ w.host.route.editor = none ∧ w.host.route.behind = true) ∧
       ∀ picture, did (.drawn picture) →
         ∃ t x w, Windows.History.offered? profile mode p s = some t ∧ Windows.History.slot? p t o = some x ∧
           m.state.windows[o]? = some w ∧

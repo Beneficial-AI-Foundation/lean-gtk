@@ -326,7 +326,7 @@ def published (mode : Mode μ) (p : Program σ μ ε ρ) (e : Entry σ μ ε ρ 
 /-- What one budget did to the presentation, computed from the call and the state before it, and from the
 report whether a view was published. -/
 def Did (mode : Mode μ) (p : Program σ μ ε ρ) (e : Entry σ μ ε ρ lim) : Outcome μ lim → Prop :=
-  Delivered mode p (e.feed.incoming p e.prior).retry.isEmpty (published mode p e) e.output.published
+  Delivered mode p (e.feed.incoming p e.prior).retry.isEmpty (published mode p e) e.output.published e.output.withdrawn
 
 /-- The presentation after these budgets. It starts blank. -/
 abbrev Last (mode : Mode μ) (p : Program σ μ ε ρ) :
@@ -450,16 +450,6 @@ private theorem feed_input (mode : Mode μ) (p : Program σ μ ε ρ) (s : State
       (Route.cancelPointer_watch _ s.dispatchHost.route _) (cancel_now s h.2.2.1)
       (update_host mode p s _ cs .pump .grid) (Route.cancelPointer_hold _ s.dispatchHost.route _) rfl
 
-private theorem did_drawn {mode : Mode μ} {p : Program σ μ ε ρ} {idle pub : Bool} {s : State σ μ lim}
-    {c : Outcome μ lim} (did : Delivered mode p idle s pub c) :
-    (pub = true → ∃ x, c = .drawn x) ∧ (pub = false → c = if idle && s.ending then .ended else .kept) := by
-  cases did with
-  | drawn yes => exact ⟨fun _ => ⟨_,rfl⟩,fun no => absurd (yes.symm.trans no) Bool.noConfusion⟩
-  | ended no over =>
-    exact ⟨fun yes => absurd (yes.symm.trans no) Bool.noConfusion,fun _ => (ite_eq_left over).symm⟩
-  | kept no stays =>
-    exact ⟨fun yes => absurd (yes.symm.trans no) Bool.noConfusion,fun _ => by rw [stays]; rfl⟩
-
 /-- One budget from any state that the notices describe. A new start before it is already done. -/
 theorem feed_watched (mode : Mode μ) (p : Program σ μ ε ρ) (host : Host.Config μ lim)
     (s : State σ μ lim) (f : Feed μ ρ) (cs : List (Cmd μ ε)) {a : Watch μ lim} (prior : a.Holds host s) :
@@ -478,7 +468,7 @@ theorem feed_watched (mode : Mode μ) (p : Program σ μ ε ρ) (host : Host.Con
   have still := Watch.next_moved host.routing.accept _ a (notices_moved (lim := lim) s f)
   have ledger := publish_activation mode p incoming w
   refine fed.published (publish_watch mode p incoming w) c (by rw [still]; exact holds) ?_ ledger.1
-    (did_drawn did).1 (did_drawn did).2
+    did.cases.1 did.cases.2
   rw [ledger.1,ledger.2]
   split
   · exact tick_now _ _ fed.2.2.1
@@ -533,7 +523,7 @@ theorem feed_dealt (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ l
   refine ⟨_,⟨c,did,rfl⟩,?_⟩
   rw [← List.append_assoc]
   exact fed.published (publish_settles mode p incoming w fed.1)
-    (publish_anchored mode p incoming w (.inr fed.1)) c holds (did_drawn did).1 (did_drawn did).2
+    (publish_anchored mode p incoming w (.inr fed.1)) c holds did.cases.1 did.cases.2
 
 /-! ## Changes of the driver -/
 
@@ -580,8 +570,8 @@ structure Staged (s : State σ μ lim) (saved : Option Scale) (screen : Screen �
   own : ∀ c, s.beforeScale = some c → c.scale = s.cfg.context.scale
   /-- A window that has ended shows nothing. -/
   over : s.closed = true → screen.last? = none
-  /-- A change is staged exactly if the saved scale is another one. -/
-  change : s.closed = false →
+  /-- With a view on the screen a change is staged exactly if the saved scale is another one. -/
+  change : s.closed = false → screen.last?.isSome = true →
     (s.beforeScale.isSome = true ↔ ∃ old, saved = some old ∧ old ≠ s.cfg.context.scale)
   /-- The view on the screen was drawn at the saved scale, or at the stored one if none is saved. -/
   seen : ∀ v, screen.last? = some v → v.scale = saved.getD s.cfg.context.scale
@@ -611,7 +601,7 @@ private theorem Staged.stages {s t : State σ μ lim} {saved mid : Option Scale}
       split at eq
       · cases eq
       · cases eq; rfl
-    · intro _
+    · intro _ _
       rw [before]
       by_cases same : s.cfg.context.scale = t.cfg.context.scale
       · simp [same]
@@ -622,10 +612,10 @@ private structure Moves (s r : State σ μ lim) (out : HostOutput μ ε) (c : Ou
   scale : r.cfg.context.scale = s.cfg.context.scale
   shown : out.published = true → r.beforeScale = none ∧ r.closed = false ∧
     ∃ x, c = .drawn x ∧ x.scale = s.cfg.context.scale
-  hidden : out.published = false → (c = .kept ∨ c = .ended) ∧
-    (r.closed = true → s.closed = true ∨ c = .ended) ∧
+  hidden : out.published = false → (∀ a v, (c.next a).last? = some v → a.last? = some v) ∧
+    (r.closed = true → s.closed = true ∨ ∀ a, (c.next a).last? = none) ∧
     (r.closed = false → s.closed = false ∧ (r.beforeScale = s.beforeScale ∨
-      r.beforeScale = none ∧ continuation (ρ := Unit) r out = none)) ∧
+      r.beforeScale = none ∧ (continuation (ρ := Unit) r out = none ∨ ∀ a, (c.next a).last? = none))) ∧
     (r.beforeScale = s.beforeScale ∨ r.beforeScale = none)
 
 private theorem budget_moves {mode : Mode μ} {p : Program σ μ ε ρ} {e : Entry σ μ ε ρ lim}
@@ -656,7 +646,7 @@ private theorem budget_moves {mode : Mode μ} {p : Program σ μ ε ρ} {e : Ent
     subst eq
     cases did with
     | drawn _ made => obtain ⟨_,_,_,_,rfl⟩ := made; exact scale
-  have parts := did_drawn did
+  have parts := did.cases
   change (update mode p e.prior (e.feed.incoming p e.prior) e.commands e.feed.host).state.beforeScale =
     e.prior.beforeScale at before
   rw [before] at cases'
@@ -676,6 +666,7 @@ private theorem budget_moves {mode : Mode μ} {p : Program σ μ ε ρ} {e : Ent
   have rq : e.result.host.queue = post.state.host.queue := by rw [← first]
   have op : e.output.published = post.published := by rw [← second]
   have ot : e.output.retry = post.retry := by rw [← second]
+  have ow : e.output.withdrawn = post.withdrawn := by rw [← second]
   clear first second
   refine ⟨by rw [rs]; exact kept,?_,?_⟩
   · intro yes
@@ -687,20 +678,31 @@ private theorem budget_moves {mode : Mode μ} {p : Program σ μ ε ρ} {e : Ent
     simp only [Bool.false_eq_true,↓reduceIte] at cases'
     have which := parts.2 no
     refine ⟨?_,?_,?_,?_⟩
-    · rw [which]; split
-      · exact .inr rfl
-      · exact .inl rfl
+    · intro a v look
+      rw [which] at look
+      unfold Outcome.quiet at look
+      repeat' split at look
+      · cases look
+      · cases look
+      · exact look
     · intro ends
-      rcases cases' with ⟨_,same⟩ | ⟨_,⟨ending,_⟩ | ⟨_,_,same⟩⟩
+      rcases cases' with ⟨_,same⟩ | ⟨_,⟨ending,_⟩ | ⟨_,same⟩⟩
       · exact .inl (same.symm.trans (rc.symm.trans ends))
-      · exact .inr (which.trans (ite_eq_left ending))
+      · exact .inr fun a => by rw [which,Outcome.quiet,ite_eq_left ending]; rfl
       · exact .inl (same.symm.trans (rc.symm.trans ends))
     · intro live
-      rcases cases' with ⟨same,eq⟩ | ⟨none,⟨_,ends⟩ | ⟨a,b,eq⟩⟩
+      rcases cases' with ⟨same,eq⟩ | ⟨none,⟨_,ends⟩ | ⟨rest,eq⟩⟩
       · exact ⟨eq.symm.trans (rc.symm.trans live),.inl (rb.trans same)⟩
       · exact absurd (ends.symm.trans (rc.symm.trans live)) Bool.noConfusion
       · refine ⟨eq.symm.trans (rc.symm.trans live),.inr ⟨rb.trans none,?_⟩⟩
-        simp [continuation,ot,rq,a,b,live]
+        cases gone : post.withdrawn with
+        | false =>
+          obtain ⟨a,b⟩ := rest gone
+          exact .inl (by simp [continuation,ot,rq,a,b,live])
+        | true =>
+          refine .inr fun a => ?_
+          rw [which,ow,gone,Outcome.quiet]
+          split <;> rfl
     · rcases cases' with ⟨same,_⟩ | ⟨none,_⟩
       · exact .inl (rb.trans same)
       · exact .inr (rb.trans none)
@@ -715,7 +717,7 @@ private theorem Staged.budget {s r t : State σ μ lim} {out : HostOutput μ ε}
     obtain ⟨none,live,x,rfl,drawn⟩ := shown pub
     have done (eq : Unscaled r t) : Staged t Option.none (Outcome.next (.drawn x) screen) := by
       refine ⟨by rw [eq.2,none]; exact no_context,
-        by rw [closed,live]; exact fun h => absurd h Bool.noConfusion,by rw [eq.2,none]; simp,?_⟩
+        by rw [closed,live]; exact fun h => absurd h Bool.noConfusion,fun _ _ => by rw [eq.2,none]; simp,?_⟩
       intro v look
       cases look
       exact drawn.trans (rs.symm.trans eq.1.symm)
@@ -726,17 +728,18 @@ private theorem Staged.budget {s r t : State σ μ lim} {out : HostOutput μ ε}
   | false =>
     obtain ⟨which,ends,lives,before⟩ := hidden pub
     have look : ∀ v, (c.next screen).last? = some v → screen.last? = some v := by
-      intro v h
-      rcases which with rfl | rfl
-      · exact h
-      · cases h
+      exact which screen
     have over : r.closed = true → (c.next screen).last? = none := by
       intro done
-      rcases ends done with was | rfl
-      · rcases which with rfl | rfl
-        · exact h.over was
-        · rfl
-      · rfl
+      rcases ends done with was | gone
+      · cases now : (c.next screen).last? with
+        | none => rfl
+        | some v => exact absurd ((look v now).symm.trans (h.over was)) nofun
+      · exact gone _
+    have still : (c.next screen).last?.isSome = true → screen.last?.isSome = true := by
+      intro shown
+      obtain ⟨v,now⟩ := Option.isSome_iff_exists.mp shown
+      rw [look v now]; rfl
     have own : ∀ c, r.beforeScale = some c → c.scale = r.cfg.context.scale := by
       intro c eq
       rcases before with same | none
@@ -749,25 +752,26 @@ private theorem Staged.budget {s r t : State σ μ lim} {out : HostOutput μ ε}
       intro v h; rw [over done] at h; cases h
     | plain eq =>
       refine ⟨by rw [eq.2,eq.1]; exact own,by rw [closed]; exact over,?_,?_⟩
-      · intro live
+      · intro live shown
         obtain ⟨was,same | ⟨none,_⟩⟩ := lives (closed.symm.trans live)
-        · rw [eq.2,same,h.change was]; simp
+        · rw [eq.2,same,h.change was (still shown)]; simp
         · rw [eq.2,none]; simp
       · intro v h'
         rw [eq.1,rs]
         exact h.seen v (look v h')
     | back _ _ scale none =>
-      refine ⟨by rw [none]; exact no_context,by rw [closed]; exact over,by rw [none]; simp,?_⟩
+      refine ⟨by rw [none]; exact no_context,by rw [closed]; exact over,fun _ _ => by rw [none]; simp,?_⟩
       intro v h'
       rw [scale]
       exact h.seen v (look v h')
     | waits live more eq =>
       have live : r.closed = false := by simpa [pub] using live
       refine ⟨by rw [eq.2,eq.1]; exact own,by rw [closed]; exact over,?_,?_⟩
-      · intro _
-        obtain ⟨was,same | ⟨_,stop⟩⟩ := lives live
-        · rw [eq.2,eq.1,rs,same]; exact h.change was
+      · intro _ shown
+        obtain ⟨was,same | ⟨_,stop | gone⟩⟩ := lives live
+        · rw [eq.2,eq.1,rs,same]; exact h.change was (still shown)
         · exact absurd stop more
+        · rw [gone] at shown; cases shown
       · intro v h'
         exact h.seen v (look v h')
 
@@ -978,7 +982,7 @@ theorem Run.rescaled (run : Run mode p cfg s saved entries) {pre post : List (En
       obtain ⟨_,_,_,_,rfl⟩ := made
       exact scale
   have was := staged.seen v rfl
-  have change := staged.change live
+  have change := staged.change live rfl
   rw [State.rescaling,Option.isSome_map,show (published mode p e).beforeScale = _ from held,change,drawn,was]
   cases mid with
   | none => simp

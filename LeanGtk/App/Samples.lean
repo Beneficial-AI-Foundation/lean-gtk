@@ -28,6 +28,8 @@ inductive Notice (μ : Type) (lim : Limits) where
   | moved (time : Instant) (at' : Option Point) (press : Option UInt8)
   /-- A published view, with the change of the scale that it brought. -/
   | drawn (picture : Picture μ lim) (time : Instant) (ratio : Option Rat)
+  /-- The view was withdrawn. -/
+  | withdrawn (time : Instant)
   /-- The end of the window. -/
   | ended (time : Instant)
   /-- The host skipped samples. -/
@@ -80,6 +82,7 @@ def Notice.next (accept : Retained μ → Bool) (a : Watch μ lim) : Notice μ l
       {a with
         screen := Outcome.next (.drawn x) a.screen
         seen := a.seen ++ if ratio.isSome then [.reset] else []}
+  | .withdrawn time => {a.sample accept time none with screen := Outcome.next .withdrawn a.screen}
   | .ended time => {a.sample accept time none with screen := Outcome.next .ended a.screen}
   | .restart => {a with seen := a.seen ++ [.reset]}
 
@@ -91,6 +94,7 @@ def Watch.next (accept : Retained μ → Bool) (ns : List (Notice μ lim)) (a : 
 def Outcome.notices (time : Instant) (ratio : Option Rat) : Outcome μ lim → List (Notice μ lim)
   | .kept => []
   | .drawn x => [.drawn x time ratio]
+  | .withdrawn => [.withdrawn time]
   | .ended => [.ended time]
 
 /-- The notices of one input: the events that the validator accepts, with its repairs, at the clock of
@@ -366,13 +370,13 @@ theorem tick_now (r : Activation.State) (t : Instant) (h : r.now = t) :
 
 /-- The publisher, from a state that the notices describe. -/
 theorem Watch.Holds.published {host : Host.Config μ lim} {a : Watch μ lim}
-    {s post : Runtime.State σ μ lim} (h : a.Holds host s) {pub ended : Bool}
-    (did : Runtime.Watched pub ended s post) (c : Outcome μ lim)
+    {s post : Runtime.State σ μ lim} (h : a.Holds host s) {pub ended withdrawn : Bool}
+    (did : Runtime.Watched pub (ended || withdrawn) s post) (c : Outcome μ lim)
     (shows : (c.next a.screen).Holds post.host.route)
     (time : post.host.route.activation.now = post.host.clock.now)
     (still : post.host.clock.now = s.host.clock.now)
     (drawn : pub = true → ∃ x, c = .drawn x)
-    (over : pub = false → c = if ended then .ended else .kept) :
+    (over : pub = false → c = .quiet ended withdrawn) :
     (a.next host.routing.accept (c.notices s.host.clock.now s.rescaling)).Holds host post := by
   obtain ⟨screen,watch,clock,cfg,guards⟩ := h
   obtain ⟨same,did⟩ := did
@@ -392,13 +396,10 @@ theorem Watch.Holds.published {host : Host.Config μ lim} {a : Watch μ lim}
       exact guards.drawn x _ _ now kept
     | false =>
       rw [over rfl]
-      cases ended with
-      | true =>
-        simp only [Bool.false_eq_true,↓reduceIte] at did
-        exact .gone did.2
-      | false =>
-        simp only [Bool.false_eq_true,↓reduceIte] at did
-        exact guards.same did.2 now
+      cases ended <;> cases withdrawn <;>
+        simp only [Bool.or_true,Bool.or_false,Bool.false_eq_true,↓reduceIte] at did
+      · exact guards.same did.2 now
+      all_goals exact .gone did.2
   subst cfg
   have gate : s.host.route.gate = SecureAction.replay a.seen := congrArg Prod.fst watch
   have pointer : s.host.route.pointer = a.pointer := congrArg Prod.snd watch
@@ -425,15 +426,13 @@ theorem Watch.Holds.published {host : Host.Config μ lim} {a : Watch μ lim}
       (by rw [lifetimes]; rfl)
   | false =>
     rw [over rfl]
-    cases ended with
-    | true =>
-      simp only [Bool.false_eq_true,↓reduceIte] at did ⊢
+    cases ended <;> cases withdrawn <;>
+      simp only [Bool.or_true,Bool.or_false,Bool.false_eq_true,↓reduceIte] at did
+    · rw [did.1,watch]
+      rfl
+    all_goals
       rw [did.1,clock,watch]
       exact seen_sample s.cfg.host [] a _ _ _ none (holds_context _ _ screen)
-    | false =>
-      simp only [Bool.false_eq_true,↓reduceIte] at did ⊢
-      rw [did.1,watch]
-      rfl
 
 /-- What a state holds before its events are routed, at the clock of the window. -/
 private theorem Watch.Guards.routed {a : Watch μ lim} {s : Runtime.State σ μ lim}
@@ -795,7 +794,7 @@ private theorem traced_sample {ε : Type} {Last : List ε → Screen μ lim → 
   rcases List.mem_append.mp mem with old | new
   · exact h x old
   · cases shown : a.screen with
-    | blank | ended _ => rw [shown] at new; simp [Screen.last?] at new
+    | blank | withdrawn _ | ended _ => rw [shown] at new; simp [Screen.last?] at new
     | shown v =>
       rw [shown] at new last
       simp only [Screen.last?,Option.map_some,Option.toList_some,List.mem_singleton] at new
@@ -833,7 +832,7 @@ private theorem traced_outcome {ε : Type} {Last : List ε → Screen μ lim →
     rcases List.mem_append.mp mem with old | new
     · exact h y old
     · split at new <;> simp at new
-  | ended => exact traced_sample h part last time none
+  | withdrawn | ended => exact traced_sample h part last time none
 
 /-- One more entry: first its input against the old view, then what the turn did. -/
 theorem Watch.Traced.snoc {ε : Type} {Last : List ε → Screen μ lim → Prop}
@@ -910,20 +909,11 @@ theorem step_watched (mode : Mode μ) (p : Program σ μ ε ρ) (host : Host.Con
   rw [Watch.next_append]
   have still := Watch.next_moved host.routing.accept _ a (inputNotices_moved (lim := lim) s i)
   have ledger := publish_activation mode p incoming w
-  refine fed.published (publish_watch mode p incoming w) c (by rw [still]; exact holds) ?_ ledger.1 ?_ ?_
+  refine fed.published (publish_watch mode p incoming w) c (by rw [still]; exact holds) ?_ ledger.1 did.cases.1 did.cases.2
   · rw [ledger.1,ledger.2]
     split
     · exact tick_now _ _ fed.2.2.1
     · exact fed.2.2.1
-  · intro pub
-    cases did with
-    | drawn => exact ⟨_,rfl⟩
-    | ended no | kept no => exact absurd (pub.symm.trans no) Bool.noConfusion
-  · intro no
-    cases did with
-    | drawn pub => exact absurd (pub.symm.trans no) Bool.noConfusion
-    | ended _ over => exact (ite_eq_left over).symm
-    | kept _ over => rw [show (incoming.retry.isEmpty && w.state.ending) = false from over]; rfl
 
 /-- A frame from the newest of the waiting samples. If samples were skipped, no target of the tree is
 protected, and the monitor starts again before the sample that is delivered. -/
@@ -1431,7 +1421,8 @@ theorem publication_monitored (profile : Option Restricted.Profile) (mode : Runt
         cases Option.some.inj (stored.symm.trans stored₁)
         obtain ⟨_,stored₂,gone⟩ := departure_watch _ _ _ hit
         cases Option.some.inj (stored.symm.trans stored₂)
-        refine prior.published gone c holds ?_ clock (fun h => Bool.noConfusion h) ?_
+        refine prior.published (pub := false) (ended := true) (withdrawn := false) gone c holds ?_ clock
+          (fun h => Bool.noConfusion h) ?_
         · rw [clock,activation]
           exact prior.2.2.1
         · intro _

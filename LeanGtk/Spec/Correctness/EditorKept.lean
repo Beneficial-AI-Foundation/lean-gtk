@@ -23,8 +23,8 @@ The statement assumes that the same view has the keyboard before and after. It d
 that is not in the second view loses its editor. An editor that is made between the two views starts from the text of the first,
 and nothing is said here about a declaration that is new.
 
-**Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
-(`Windows.Restricted.Scoped.Trail`). -/
+The default launch of a restricted application on X11, with a grant for each transfer
+(`Windows.Restricted.Scoped.Trail`), has its own statement, `scoped_editor_kept`. -/
 def editor_kept : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
     (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)

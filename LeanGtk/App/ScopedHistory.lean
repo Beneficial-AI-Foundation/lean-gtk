@@ -1,5 +1,6 @@
 import LeanGtk.App.HistoryIssue
-import LeanGtk.App.HistoryReplay
+import LeanGtk.App.HistoryLedger
+import LeanGtk.App.HistoryUnique
 
 /-! # The gesture behind a scoped clipboard write (Plan.md §4.11 C-1; review/PLAN.md §2, §3b)
 
@@ -22,8 +23,8 @@ variable {σ μ ε ρ : Type} {lim : Limits} {cfg : Profile} {p : Program σ μ 
   {o : Owner} {token : UserActivation} {time : Instant}
 
 /-- Every machine of a scoped application, with its budgets in order. Between two budgets the host
-may change what no gesture and no route depends on (`Keeps`), and it may empty the slot but not fill
-it. It may drop a grant of a read but not make one (`Narrows`). This is more than a transport does, so
+may change what no gesture and no route depends on, but not what the program said (`Keeps`), and it may empty
+the slot but not fill it. It may drop a grant of a read but not make one (`Narrows`). This is more than a transport does, so
 what is proved for these histories holds for each of them.
 It may also restart the monitor of protected actions in one window, which the history records. -/
 inductive Trail (cfg : Profile) (p : Program σ μ ε ρ) (rc : Runtime.Config μ lim) (config : Config μ)
@@ -41,6 +42,68 @@ inductive Trail (cfg : Profile) (p : Program σ μ ε ρ) (rc : Runtime.Config �
   | interrupt {m n : Machine σ μ ε ρ lim} {entries : List (Entry σ μ ε ρ lim)} {o : Owner} : Trail cfg p rc config mode m entries →
       Between m (.interrupt o) n →
       Trail cfg p rc config mode n (entries ++ [⟨some m,.host (.interrupt o),n⟩])
+
+/-- What one call of a scoped application contributes to the ledgers. The launch is that of the class-only
+application with the same commands. Later budgets begin with the first part of the scoped runtime
+(`stageMachine`). -/
+def contribution (cfg : Profile) (p : Program σ μ ε ρ) (rc : Runtime.Config μ lim) (mode : Runtime.Mode μ)
+    (entry : Entry σ μ ε ρ lim) : Contribution :=
+  match entry.prior,entry.stage with
+  | none,_ => entry.contribution (some (commands cfg)) mode p rc true
+  | some m,.step i _ =>
+    match accept m i with
+    | .error _ => silentContribution m
+    | .ok (t,_) => budgetFrom (some (commands cfg)) mode p t (stageMachine cfg p t mode)
+  | some m,.resume _ => budgetFrom (some (commands cfg)) mode p m (stageMachine cfg p m mode)
+  | some m,_ => silentContribution m
+
+private theorem Initial.keeps {c : Contribution} (h : Initial m c) (same : Keeps m n) : Initial n c :=
+  have ledgers := same.ledgers
+  ⟨h.born.transfer same.roster fun o miss => (ledgers o).trans miss,same.serial.trans h.serial,h.samples,
+    h.empty,fun o => (ledgers o).trans (h.ledger o)⟩
+
+/-- Every call of a scoped application explains the ledgers, and what the host does between two calls
+touches none. So everything that `HistoryFresh`, `HistoryLedger` and `HistoryUnique` prove for `Calls` holds
+for it: replay, serial numbers and mints. -/
+theorem Trail.calls (run : Trail cfg p rc config mode m entries) :
+    Calls (contribution cfg p rc mode) m entries := by
+  induction run with
+  | @start m out ok =>
+    obtain ⟨first,seeded,same,_,report⟩ := startMachine_budget ok
+    have plain : unpack? cfg first = none := by
+      simp only [seed,bind,Except.bind,pure,Except.pure] at seeded
+      repeat (split at seeded <;> try contradiction)
+      cases seeded
+      rfl
+    have begun : launch (some (commands cfg)) p rc mode true = .ok (resumeMachine cfg p first mode) := by
+      rw [launch_seed,seeded]
+      simp only [resumeMachine,plain]
+      rfl
+    generalize resumeMachine cfg p first mode = done at same report begun
+    have init := windows_initial_history begun
+    have one (o : Owner) := List.flatMap_singleton
+      (fun e : Entry σ μ ε ρ lim => (e.contribution (some (commands cfg)) mode p rc true).actions o)
+      ⟨none,.start out,m⟩
+    refine .start (e := ⟨none,.start out,m⟩) (Initial.keeps (m := done.1) ?_ same)
+    exact ⟨init.born,init.serial,fun o => one o ▸ init.samples o,
+      fun o => one o ▸ init.empty o,fun o => one o ▸ init.ledger o⟩
+  | @step m n entries i out _ ok ih =>
+    obtain ⟨idle,t,errors,accepted,rfl,events⟩ := stepMachine_budget ok
+    refine ih.call (e := ⟨some m,.step i out,_⟩) ?_
+    simp only [contribution,accepted]
+    have budget := resumeMachine_budget cfg p t mode
+    exact step_sound idle accepted (stageMachine_staged cfg p t mode) ih.fresh.born budget.1
+      (events.symm.trans budget.2.1)
+  | @resume m n entries out _ ok ih =>
+    have budget := resumeMachine_budget cfg p m mode
+    rw [ok] at budget
+    exact ih.call (e := ⟨some m,.resume out,n⟩)
+      (resume_sound (stageMachine_staged cfg p m mode) ih.fresh.born budget.1 budget.2.1)
+  | host _ same _ _ ih => exact ih.quiet same
+  | @interrupt m n entries o _ change ih =>
+    obtain ⟨serial,clock,roster,ledgers⟩ := change.keeps
+    exact ih.call (e := ⟨some m,.host (.interrupt o),n⟩)
+      (silent_sound ih.fresh.born serial clock roster ledgers)
 
 /-- The gesture that issued a token. One budget of the history had a native event for this window as
 its input, and the window was open. The report of the budget has exactly the events that the
@@ -393,10 +456,10 @@ theorem Trail.issued (run : Trail cfg p rc config mode m entries) {r : Commands.
     cases change
     exact (ih full).kept full full
 
-theorem Trail.trans (run : Trail cfg p rc config mode m entries) (same : n.state = m.state)
+theorem Trail.trans (run : Trail cfg p rc config mode m entries) (same : Keeps m n)
     (scope : n.scope = m.scope) (slot : n.clipboard = m.clipboard ∨ n.clipboard = none) :
     Trail cfg p rc config mode n entries :=
-  run.host (.of_state same) (.of_scope scope) slot
+  run.host same (.of_scope scope) slot
 
 /-! ## The read with a grant -/
 

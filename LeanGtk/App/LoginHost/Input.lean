@@ -165,5 +165,26 @@ theorem close_alike [Unicode.LineEndsAlone] (refl : ∀ m, r m m) {cfg : Config 
   have tasks : (Commands.cancelAll s.commands).2 = (Commands.cancelAll t.commands).2 := by rw [same.commands]
   exact {sent with cancelTasks := tasks}
 
+/-- **`Host.withdraw`**: the view is taken away. -/
+theorem withdraw_alike (refl : ∀ m, r m m) {cfg : Config μ lim} (quiet : cfg.Discreet [])
+    (same : s.Alike r t) (first : List μ) : (withdraw cfg s first).Alike r (withdraw cfg t first) := by
+  have out := Route.withdraw_alike refl quiet.unread quiet.blind.tells same.route
+  have dead : Commands.cancelDead (Route.withdraw (routing cfg []) s.route).state.session s.commands =
+      Commands.cancelDead (Route.withdraw (routing cfg []) t.route).state.session t.commands := by
+    rw [same.commands]
+    unfold Commands.cancelDead
+    rw [funext (live_same out.state.session)]
+  have whole : ({Route.withdraw (routing cfg []) s.route with
+      emissions := Route.plain first ++ (Route.withdraw (routing cfg []) s.route).emissions} : Route.Output μ lim SecureAction.State).Alike r
+      {Route.withdraw (routing cfg []) t.route with
+      emissions := Route.plain first ++ (Route.withdraw (routing cfg []) t.route).emissions} :=
+    {out with emissions := (Pairs.refl (fun x => ⟨refl x.1,rfl⟩) _).append out.emissions}
+  have sent := routed_alike (same.command (Commands.cancelDead (Route.withdraw (routing cfg []) t.route).state.session t.commands).1)
+    whole (·.filter (· == .secretRefused))
+  unfold withdraw
+  dsimp only
+  rw [dead]
+  exact {sent with cancelTasks := rfl}
+
 end Host
 end LeanGtk

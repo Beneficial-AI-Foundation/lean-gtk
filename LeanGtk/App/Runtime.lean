@@ -3,6 +3,7 @@ import LeanGtk.App.Appearance
 import LeanGtk.App.Frame
 import LeanGtk.App.Animation
 import LeanGtk.App.Host
+import LeanGtk.Tree.Secrets
 import LeanGtk.Widgets.WindowChrome
 
 /-!
@@ -44,6 +45,8 @@ structure HostOutput (μ ε : Type) where
   errors : List Error := []
   blockedSlots : List Nat := []
   published : Bool := false
+  /-- The window has no view any more, only the picture on the screen, until the next frame (`Runtime.State.outlived`). -/
+  withdrawn : Bool := false
   frame : Bool := false
   wakeAt : Option Instant := none
   exit : Option UInt32 := none
@@ -505,6 +508,8 @@ structure Publication (σ μ : Type) (lim : Limits) where
   blockedSlots : List Nat := []
   ops : Array PresentOp := #[]
   published : Bool := false
+  /-- The view was taken away, because the new one could not be made (`withdrawFrame`). -/
+  withdrawn : Bool := false
 
 /-- Give a view the keyboard if the program asked for it. The request is answered once. -/
 def applyFocus (s : State σ μ lim) : State σ μ lim × List Error :=
@@ -740,6 +745,43 @@ def failedFrame (s : State σ μ lim) (e : Error) : Publication σ μ lim :=
       animation.tracks := [], animation.pending := none, animation.clock.lastFrame := none}
     errors := [e]}
 
+/-- Take the old view away because the new one cannot be drawn. Only its picture stays on the screen. The window is then as if
+it had been opened and its first view could not be drawn: events of the window still reach it, a new size or scale draws again,
+and nothing else has a target. The departing views send their messages once. Without a view there is nothing to take away, so
+a next failure sends none. -/
+def withdrawFrame (s : State σ μ lim) (e : Error) : Publication σ μ lim :=
+  let h := Host.withdraw s.cfg.host s.host s.restoredNews
+  {state := {s.rollbackScale with
+      host := h.state,stagedDrag := none,tree := none,front := s.front.map ({· with capture := none})
+      animation := {s.animation with
+        targets := none,scroll := {},controls := {},tracks := [],pending := none,clock.lastFrame := none}
+      transitions := {},scrollFix := [],focus := none,dirty := false,cfg.target.force := false}
+   retry := h.retry,cancelTasks := h.cancelTasks,errors := e :: h.errors,withdrawn := true}
+
+/-- Whether the view on the screen has outlived a secret: the program has said something new, and a secret field of this view is
+not in it any more. Then the text of that field and what was typed there must not stay.
+
+If the new tree cannot be made, for example because a component fails, nobody knows which fields are gone. Then the answer is no
+and the old view stays, with all its texts. -/
+def State.outlived (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) : Bool :=
+  s.renewal != .done && match s.tree,mode.prepare lim s.tree (p.scene s.model).content with
+    | some old,.ok new => old.loses new
+    | _,_ => false
+
+/-- What is left if the new view cannot be drawn: the old view, or its picture alone. -/
+def fallback (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (e : Error) : Publication σ μ lim :=
+  if s.outlived mode p then withdrawFrame s e else failedFrame s e
+
+/-- No new view is shown. -/
+@[simp] theorem fallback_published (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (e : Error) :
+    (fallback mode p s e).published = false := by unfold fallback; split <;> rfl
+
+/-- The report says whether the view was taken away. -/
+@[simp] theorem fallback_withdrawn (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (e : Error) :
+    (fallback mode p s e).withdrawn = s.outlived mode p := by
+  unfold fallback
+  split <;> simp_all [withdrawFrame,failedFrame,State.keepView]
+
 /-- Never publish an intermediate model. Failure preserves the previous front
 and does not spin on a permanent layout error. Exposure or update can retry. -/
 def publish (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
@@ -750,7 +792,7 @@ def publish (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output �
   else if s.dirty || s.cfg.target.force then
     match ok : render mode p s with
     | .error e =>
-      failedFrame s e
+      fallback mode p s e
     | .ok f => installFrame p s f (by
         obtain ⟨_,_,_,_,h,_⟩ := render_ok mode p s f ok
         exact (Presentation.present_ok _ _ _ _ h).2.2.2.2.1)
@@ -852,7 +894,7 @@ def publishWindow (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
       (s.dirty || s.cfg.target.force) then
     match fullScreen mode p s with
     | .ok out => out
-    | .error e => failedFrame s e
+    | .error e => fallback mode p s e
   else publish mode p {state := s.host} ⟨s,[],issued,[],[],{}⟩
 
 /-- Schedule actual remaining work. Pending commands wait on capacity changes. -/
@@ -880,7 +922,7 @@ def finish (incoming : Host.Output μ lim) (w : Work σ μ ε lim)
   let paste := openPaste post.state incoming
   let (now,later) := if issued.retry.isEmpty then (paste.toList,none) else ([],paste)
   ({post.state with pointed := shape, paste := later},{
-    present := post.ops, published := post.published
+    present := post.ops, published := post.published, withdrawn := post.withdrawn
     effects := issued.effects.toArray, tasks := issued.tasks.toArray
     cancelTasks := incoming.cancelTasks ++ post.cancelTasks
     records := issued.records ++ now.map .paste, retryCommands := issued.retry, retry := post.retry
@@ -954,7 +996,7 @@ theorem publish_model (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Hos
   · rfl
   split
   · split
-    · rfl
+    · unfold fallback; split <;> rfl
     · simp only [installFrame,focus_model]
   · exact focus_model _
 
@@ -982,7 +1024,7 @@ private theorem publish_paste (mode : Mode μ) (p : Program σ μ ε ρ) (s : St
   · rfl
   split
   · split
-    · rfl
+    · unfold fallback; split <;> rfl
     · simp only [installFrame,focus_paste]
   · exact focus_paste _
 
@@ -1429,7 +1471,7 @@ theorem publish_snapshot (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : 
     · intro h; contradiction
     split
     · split
-      · intro h; contradiction
+      · intro h; rw [fallback_published] at h; contradiction
       next out ok =>
         intro _
         have valid : (incoming.retry.isEmpty && w.state.host.queue.items.isEmpty) = true := by
@@ -1554,7 +1596,7 @@ theorem publishWindow_frame (mode : Mode μ) (s : State Unit μ lim) (w : Window
     split at h
     · rename_i post ok
       exact fullScreen_frame mode s w subs post full.1.1.1.1 ok
-    · contradiction
+    · rw [fallback_published] at h; contradiction
   · rename_i plain
     rw [ite_eq_right plain]
     obtain ⟨_,f,a,built,prepared,_,_,root,_,_,title,_,b,front,_,surface,ops⟩ := publish_snapshot _ _ _ _ h
@@ -1657,7 +1699,7 @@ theorem publish_subs (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host
   · exact .inr rfl
   split
   · split
-    · exact .inl rfl
+    · unfold fallback; split <;> exact .inl rfl
     · simp only [installFrame,focus_subs,↓reduceIte]
   · exact .inl (focus_subs _)
 
@@ -1676,7 +1718,7 @@ theorem publishWindow_subs (mode : Mode μ) (s : State Unit μ lim) (w : WindowS
       all_goals try contradiction
       cases ok
       simp only [installFrame,focus_subs,↓reduceIte]
-    · exact .inl rfl
+    · unfold fallback; split <;> exact .inl rfl
   · exact publish_subs ..
 
 /-- The other messages of a publication, behind the scale: first those of a gesture that a change of
@@ -1731,7 +1773,7 @@ theorem publish_told (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host
   · exact nofun
   split
   · split
-    · exact nofun
+    · rw [fallback_published]; exact nofun
     · exact fun _ => installFrame_told ..
   · exact nofun
 
@@ -1753,7 +1795,7 @@ theorem publishWindow_told (mode : Mode μ) (s : State Unit μ lim) (w : WindowS
       exact installFrame_told (windowProgram w subs) s _ _
     · rename_i bad
       rw [bad] at h
-      contradiction
+      simp only [fallback_published] at h; contradiction
   · rename_i plain
     rw [ite_eq_right plain] at h
     exact publish_told _ _ _ _ h
@@ -1776,19 +1818,23 @@ ended and nothing is left of either. -/
 theorem publish_untold (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
     (w : Work σ μ ε lim) (h : (publish mode p incoming w).published = false) :
     let next := (publish mode p incoming w).state
-    (next.reported = w.state.reported ∧ next.front = w.state.front) ∨
+    (next.reported = w.state.reported ∧ next.front.map Cache.toFront = w.state.front.map Cache.toFront ∧
+        ((publish mode p incoming w).withdrawn = false → next.front = w.state.front)) ∨
       (next.reported = none ∧ next.front = none) := by
   revert h
   simp only [publish]
   split
-  · exact fun _ => .inl ⟨rfl,rfl⟩
+  · exact fun _ => .inl ⟨rfl,rfl,fun _ => rfl⟩
   split
   · exact fun _ => .inr ⟨rfl,rfl⟩
   split
   · split
-    · exact fun _ => .inl ⟨rfl,rfl⟩
+    · unfold fallback
+      split
+      · exact fun _ => .inl ⟨rfl,by simp only [withdrawFrame,Option.map_map]; rfl,nofun⟩
+      · exact fun _ => .inl ⟨rfl,rfl,fun _ => rfl⟩
     · exact nofun
-  · exact fun _ => .inl ⟨(focus_told _).2.2.1,(focus_told _).2.1⟩
+  · exact fun _ => .inl ⟨(focus_told _).2.2.1,congrArg _ (focus_told _).2.1,fun _ => (focus_told _).2.1⟩
 
 /-- Input, messages and commands leave the told scale and the view on the screen as they are. -/
 theorem update_told (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim)
@@ -1819,18 +1865,34 @@ theorem heed_same (s : State σ μ lim) {value : Scale} (same : value = s.cfg.co
   subst same
   simp [State.heed,scaleContext,Id.run,pure]
 
-/-- A step that has to draw and cannot do it keeps the view: apart from what concerns scrolling and
-animation, its state is that of `State.keepView`. -/
+/-- What is left by a window that has to draw and cannot do it. Apart from what concerns scrolling and animation, its state is
+that of `State.keepView`. If the view was taken away, its picture stays, and the messages of the departing views wait behind
+those of `State.keepView`. -/
+structure Failed (s : State σ μ lim) (post : Publication σ μ lim) : Prop where
+  cfg : post.state.cfg = s.keepView.state.cfg
+  scale : post.state.beforeScale = s.keepView.state.beforeScale
+  picture : post.state.front.map Cache.toFront = s.front.map Cache.toFront
+  waits : s.keepView.state.host.queue.items.toList ++ s.keepView.retry <+: post.state.host.queue.items.toList ++ post.retry
+  kept : post.withdrawn = false → post.state.front = s.front ∧ post.state.host.queue = s.keepView.state.host.queue ∧
+    post.retry = s.keepView.retry
+
+private theorem fallback_failed (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (e : Error) :
+    Failed s (fallback mode p s e) := by
+  unfold fallback
+  split
+  · refine ⟨rfl,rfl,by simp only [withdrawFrame,Option.map_map]; rfl,?_,nofun⟩
+    simp only [withdrawFrame,Host.withdraw_order,State.keepView,Host.enqueue]
+    rw [Host.offer_order]
+    exact List.prefix_append _ _
+  · exact ⟨rfl,rfl,rfl,List.prefix_refl _,fun _ => ⟨rfl,rfl,rfl⟩⟩
+
+/-- A step that has to draw and cannot do it. -/
 theorem publish_failed (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
     (w : Work σ μ ε lim) (retry : incoming.retry = []) (queue : w.state.host.queue.items = #[])
     (closed : w.state.closed = false) (closing : w.state.closing = false)
     (due : (w.state.dirty || w.state.cfg.target.force) = true)
     (failed : (publish mode p incoming w).published = false) :
-    let post := publish mode p incoming w
-    let kept := w.state.keepView
-    post.state.cfg = kept.state.cfg ∧ post.state.beforeScale = kept.state.beforeScale ∧
-    post.state.front = kept.state.front ∧ post.state.host.queue = kept.state.host.queue ∧
-    post.retry = kept.retry := by
+    Failed w.state (publish mode p incoming w) := by
   revert failed
   simp only [publish,retry,queue,closed,closing,due]
   split
@@ -1839,7 +1901,7 @@ theorem publish_failed (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Ho
   · contradiction
   split
   · split
-    · exact fun _ => ⟨rfl,rfl,rfl,rfl,rfl⟩
+    · exact fun _ => fallback_failed ..
     · exact nofun
   · contradiction
 
@@ -1848,11 +1910,7 @@ theorem publishWindow_failed (mode : Mode μ) (s : State Unit μ lim) (w : Windo
     (subs : List (Sub μ)) (queue : s.host.queue.items = #[]) (closed : s.closed = false)
     (closing : s.closing = false) (due : (s.dirty || s.cfg.target.force) = true)
     (failed : (publishWindow mode s w subs).published = false) :
-    let post := publishWindow mode s w subs
-    let kept := s.keepView
-    post.state.cfg = kept.state.cfg ∧ post.state.beforeScale = kept.state.beforeScale ∧
-    post.state.front = kept.state.front ∧ post.state.host.queue = kept.state.host.queue ∧
-    post.retry = kept.retry := by
+    Failed s (publishWindow mode s w subs) := by
   unfold publishWindow at failed ⊢
   dsimp only at failed ⊢
   split
@@ -1866,7 +1924,7 @@ theorem publishWindow_failed (mode : Mode μ) (s : State Unit μ lim) (w : Windo
       all_goals try contradiction
       cases ok
       contradiction
-    · exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+    · exact fallback_failed ..
   · rename_i plain
     rw [ite_eq_right plain] at failed
     exact publish_failed _ _ _ _ rfl queue closed closing due failed
@@ -1945,7 +2003,7 @@ theorem publish_pointed (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : H
   · rfl
   split
   · split
-    · rfl
+    · unfold fallback; split <;> rfl
     · simp only [installFrame,(focus_pointer _).1]
   · exact (focus_pointer _).1
 
@@ -1983,7 +2041,9 @@ theorem publish_anchored (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : 
   · exact fun _ => Route.close_anchored _ _
   split
   · split
-    · exact fun h => h.resolve_left nofun
+    · unfold fallback; split
+      · exact fun _ _ held => by cases held
+      · exact fun h => h.resolve_left nofun
     · exact fun _ => installFrame_anchored _ _ _ _
   · exact fun h => (focus_pointer _).2 (h.resolve_left nofun)
 
@@ -2003,7 +2063,9 @@ theorem publishWindow_anchored (mode : Mode μ) (s : State Unit μ lim) (w : Win
       all_goals try contradiction
       cases ok
       exact fun _ => installFrame_anchored _ _ _ _
-    · exact fun h => h.resolve_left nofun
+    · unfold fallback; split
+      · exact fun _ _ held => by cases held
+      · exact fun h => h.resolve_left nofun
   · exact publish_anchored _ _ _ _
 
 /-- Resuming a partial batch with positive capacities strictly decreases the
@@ -2080,7 +2142,7 @@ theorem publish_activation (mode : Mode μ) (p : Program σ μ ε ρ) (incoming 
   · exact shutdown_activation _
   split
   · split
-    · exact ⟨rfl,rfl⟩
+    · unfold fallback; split <;> exact ⟨rfl,rfl⟩
     · exact installFrame_activation _ _ _ _
   · exact focus_activation _
 
@@ -2101,7 +2163,7 @@ theorem publishWindow_activation (mode : Mode μ) (s : State Unit μ lim) (w : W
       all_goals try contradiction
       cases ok
       exact installFrame_activation _ _ _ _
-    · exact ⟨rfl,rfl⟩
+    · unfold fallback; split <;> exact ⟨rfl,rfl⟩
   · exact publish_activation _ _ _ _
 
 /-- Validation occurs before application update or any changes of geometry. -/
@@ -2152,7 +2214,7 @@ theorem publish_stream (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Ho
   · rfl
   split
   · split
-    · rfl
+    · unfold fallback; split <;> rfl
     · exact install_stream _ _ _ _
   · exact focus_stream _
 
@@ -2215,10 +2277,10 @@ theorem update_route (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ
 def State.ending (s : State σ μ lim) : Bool :=
   s.host.queue.items.isEmpty && (s.closed || s.closing)
 
-/-- What a call of the publisher without a published view did to the presented tree: it ended the
-window, or it kept the tree, its lifetimes and the monitor of protected actions. -/
-def Unpublished (ended : Bool) (s post : State σ μ lim) : Prop :=
-  if ended then
+/-- What a call of the publisher without a published view did to the presented tree. It took the tree away, because it ended the
+window or withdrew the view (`gone`), or it kept the tree, its lifetimes and the monitor of protected actions. -/
+def Unpublished (gone : Bool) (s post : State σ μ lim) : Prop :=
+  if gone then
     post.host.route.root = none ∧
       post.host.route.session = (Lifecycle.step s.host.route.session none).1
   else Route.Shows post.host.route s.host.route ∧ post.host.route.gate = s.host.route.gate
@@ -2237,14 +2299,21 @@ private theorem focus_shows (s : State σ μ lim) : Unpublished false s (applyFo
   · exact ⟨.refl _,rfl⟩
   · exact Route.requestFocus_shows ..
 
-private theorem failed_shows (s : State σ μ lim) (e : Error) :
-    Unpublished false s (failedFrame s e).state := ⟨⟨rfl,rfl⟩,rfl⟩
+private theorem failed_shows (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (e : Error) :
+    Unpublished (fallback mode p s e).withdrawn s (fallback mode p s e).state := by
+  unfold fallback
+  split
+  · exact ⟨rfl,rfl⟩
+  · exact ⟨⟨rfl,rfl⟩,rfl⟩
+
+private theorem shutdown_withdrawn (s : State σ μ lim) : (shutdown s).withdrawn = false := rfl
 
 /-- Without a published view the tree stays or the window has ended. This covers waiting messages, a
 view that could not be made, a change of the focus alone and the end of the window. -/
 theorem publish_kept (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
     (w : Work σ μ ε lim) (h : (publish mode p incoming w).published = false) :
-    Unpublished (incoming.retry.isEmpty && w.state.ending) w.state (publish mode p incoming w).state := by
+    Unpublished (incoming.retry.isEmpty && w.state.ending || (publish mode p incoming w).withdrawn) w.state
+      (publish mode p incoming w).state := by
   revert h
   simp only [publish]
   split
@@ -2273,7 +2342,7 @@ theorem publish_kept (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host
   rw [stays]
   split
   · split
-    · exact fun _ => failed_shows _ _
+    · exact fun _ => by rw [Bool.false_or]; exact failed_shows ..
     · exact nofun
   · exact fun _ => focus_shows _
 
@@ -2335,7 +2404,7 @@ theorem publishWindow_installed (mode : Mode μ) (s : State Unit μ lim) (w : Wi
       exact ⟨rfl,rfl⟩
     · rename_i bad
       rw [bad] at h
-      contradiction
+      simp only [fallback_published] at h; contradiction
   · rename_i plain
     rw [ite_eq_right plain] at h
     obtain ⟨settled,f,a,built,prepared,_,_,root,_,session,_⟩ := publish_snapshot _ _ _ _ h
@@ -2369,7 +2438,7 @@ theorem publishWindow_installed (mode : Mode μ) (s : State Unit μ lim) (w : Wi
 /-- `publish_kept` for a slot of a window set, in full screen too. -/
 theorem publishWindow_kept (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
     (subs : List (Sub μ)) (h : (publishWindow mode s w subs).published = false) :
-    Unpublished s.ending s (publishWindow mode s w subs).state := by
+    Unpublished (s.ending || (publishWindow mode s w subs).withdrawn) s (publishWindow mode s w subs).state := by
   unfold publishWindow at h ⊢
   dsimp only at h ⊢
   split
@@ -2385,18 +2454,130 @@ theorem publishWindow_kept (mode : Mode μ) (s : State Unit μ lim) (w : WindowS
       all_goals try contradiction
       cases ok
       contradiction
-    · exact failed_shows _ _
+    · rw [Bool.false_or]; exact failed_shows ..
   · rename_i plain
     rw [ite_eq_right plain] at h
     have kept := publish_kept _ _ _ _ h
     simpa only [List.isEmpty_nil,Bool.true_and] using kept
+
+/-- When a view is withdrawn: something had to be drawn, it could not be, and the old view has outlived a secret field. -/
+theorem publish_withdrawn (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim) (w : Work σ μ ε lim) :
+    (publish mode p incoming w).withdrawn = (incoming.retry.isEmpty && w.state.host.queue.items.isEmpty &&
+      !(w.state.closed || w.state.closing) && (w.state.dirty || w.state.cfg.target.force) &&
+      !(publish mode p incoming w).published && w.state.outlived mode p) := by
+  simp only [publish]
+  split
+  · rename_i h; simp only [Bool.not_eq_true'] at h; rw [h]; rfl
+  rename_i h
+  simp only [Bool.not_eq_true',Bool.not_eq_false] at h
+  rw [h]
+  split
+  · rename_i h; rw [h]; rfl
+  rename_i h
+  simp only [Bool.not_eq_true] at h
+  rw [h]
+  split
+  · rename_i h
+    rw [h]
+    split
+    · simp
+    · rfl
+  · rename_i h; simp only [Bool.not_eq_true] at h; rw [h]; rfl
+
+/-- The same for a slot of a window set. -/
+theorem publishWindow_withdrawn (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ) (subs : List (Sub μ)) :
+    (publishWindow mode s w subs).withdrawn = (s.host.queue.items.isEmpty && !(s.closed || s.closing) &&
+      (s.dirty || s.cfg.target.force) && !(publishWindow mode s w subs).published &&
+      s.outlived mode (windowProgram w subs)) := by
+  unfold publishWindow
+  dsimp only
+  split
+  · rename_i now
+    simp only [Bool.and_eq_true,Bool.not_eq_true'] at now
+    obtain ⟨⟨⟨⟨_,empty⟩,closed⟩,closing⟩,due⟩ := now
+    rw [empty,closed,closing,due]
+    split
+    · rename_i post ok
+      simp only [fullScreen,bind,Except.bind,pure,Except.pure] at ok
+      repeat' split at ok
+      all_goals try contradiction
+      cases ok
+      rfl
+    · simp only [fallback_withdrawn,fallback_published]; rfl
+  · have := publish_withdrawn mode (windowProgram w subs) {state := s.host} ⟨s,[],
+      (Commands.run s.host.route.activation s.host.route.session s.host.commands [] : Commands.Output μ Empty lim),[],[],{}⟩
+    simp only [List.isEmpty_nil,Bool.true_and] at this
+    exact this
+
+/-- What is left of a window whose view was withdrawn. -/
+structure State.Withdrawn (s post : State σ μ lim) : Prop where
+  /-- No view is left: not for input, and not for the next frame. -/
+  views : post.host.route.root = none ∧ post.tree = none ∧ post.stagedDrag = none
+  /-- No text field has a text, and nothing is held. -/
+  fields : post.host.route.editor = none ∧ post.host.route.grab = none ∧ post.focus = none
+  /-- The picture on the screen stays, and nothing of the view behind it. -/
+  picture : post.front.map Cache.toFront = s.front.map Cache.toFront ∧ post.front.bind Cache.capture = none ∧
+    post.animation.targets = none
+  /-- The window stays open, with the same model and subscriptions. -/
+  window : post.closed = s.closed ∧ post.closing = s.closing ∧ post.model = s.model ∧ post.subscriptions = s.subscriptions
+  /-- It waits for a new view as before, and does not try the same one again by itself. -/
+  waits : post.renewal = s.renewal ∧ post.host.route.behind = true ∧ post.dirty = false
+
+private theorem fallback_left (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (e : Error)
+    (yes : (fallback mode p s e).withdrawn = true) : s.Withdrawn (fallback mode p s e).state := by
+  rw [fallback_withdrawn] at yes
+  unfold fallback
+  rw [ite_eq_left yes]
+  refine ⟨⟨rfl,rfl,rfl⟩,⟨rfl,rfl,rfl⟩,⟨?_,?_,rfl⟩,⟨rfl,rfl,rfl,rfl⟩,⟨rfl,rfl,rfl⟩⟩
+  · simp only [withdrawFrame,Option.map_map]; rfl
+  · simp only [withdrawFrame]; cases s.front <;> rfl
+
+/-- What a withdrawal leaves. -/
+theorem publish_left (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim) (w : Work σ μ ε lim)
+    (yes : (publish mode p incoming w).withdrawn = true) : w.state.Withdrawn (publish mode p incoming w).state := by
+  revert yes
+  simp only [publish]
+  split
+  · exact nofun
+  split
+  · exact nofun
+  split
+  · split
+    · exact fun yes => fallback_left _ _ _ _ yes
+    · exact nofun
+  · exact nofun
+
+/-- The same for a slot of a window set. -/
+theorem publishWindow_left (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ) (subs : List (Sub μ))
+    (yes : (publishWindow mode s w subs).withdrawn = true) : s.Withdrawn (publishWindow mode s w subs).state := by
+  revert yes
+  unfold publishWindow
+  dsimp only
+  split
+  · split
+    · rename_i post ok
+      simp only [fullScreen,bind,Except.bind,pure,Except.pure] at ok
+      repeat' split at ok
+      all_goals try contradiction
+      cases ok
+      exact nofun
+    · exact fun yes => fallback_left _ _ _ _ yes
+  · exact publish_left mode (windowProgram w subs) {state := s.host} ⟨s,[],
+      (Commands.run s.host.route.activation s.host.route.session s.host.commands [] : Commands.Output μ Empty lim),[],[],{}⟩
+
+/-- A view has outlived a secret field if a new one is due, its tree can be made, and the field is not in it. -/
+theorem State.outlived_iff (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) : s.outlived mode p = true ↔
+    s.renewal ≠ .done ∧ ∃ old new, s.tree = some old ∧ mode.prepare lim s.tree (p.scene s.model).content = .ok new ∧
+      ∃ i ∈ old.secrets, i ∉ new.secrets := by
+  unfold State.outlived
+  generalize mode.prepare lim s.tree (p.scene s.model).content = next
+  cases s.tree <;> cases next <;> simp [Retained.loses_iff,bne_iff_ne]
 
 /-- A window without a new view waits for one as before. -/
 theorem publishWindow_waits (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
     (subs : List (Sub μ)) (h : (publishWindow mode s w subs).published = false) :
     (publishWindow mode s w subs).state.renewal = s.renewal := by
   have back (t : State Unit μ lim) : t.rollbackScale.renewal = t.renewal := rfl
-  have failed (e : Error) : (failedFrame s e).state.renewal = s.renewal := back s
   revert h
   unfold publishWindow
   dsimp only
@@ -2408,7 +2589,7 @@ theorem publishWindow_waits (mode : Mode μ) (s : State Unit μ lim) (w : Window
       all_goals try contradiction
       cases ok
       exact nofun
-    · exact fun _ => failed _
+    · unfold fallback; split <;> exact fun _ => back _
   · simp only [publish]
     split
     · exact fun _ => rfl
@@ -2416,7 +2597,7 @@ theorem publishWindow_waits (mode : Mode μ) (s : State Unit μ lim) (w : Window
     · exact fun _ => back _
     split
     · split
-      · exact fun _ => back _
+      · unfold fallback; split <;> exact fun _ => back _
       · exact nofun
     · intro _
       unfold applyFocus
@@ -2428,8 +2609,11 @@ theorem publishWindow_tags (mode : Mode μ) (s : State Unit μ lim) (w : WindowS
     (subs : List (Sub μ)) (h : (publishWindow mode s w subs).published = false) :
     let q := (publishWindow mode s w subs).state.host.route
     q.Tags s.host.route ∧ (s.host.queue.items = #[] → s.dirty = true → q.root = none ∨ s.renewal = .done ∨ q.behind = true) := by
-  have failed (e : Error) : let q := (failedFrame s e).state.host.route
+  have failed (p : Program Unit μ Empty Unit) (e : Error) : let q := (fallback mode p s e).state.host.route
       q.Tags s.host.route ∧ (s.host.queue.items = #[] → s.dirty = true → q.root = none ∨ s.renewal = .done ∨ q.behind = true) := by
+    unfold fallback
+    split
+    · exact ⟨Host.withdraw_tags ..,fun _ _ => .inl rfl⟩
     refine ⟨⟨fun old => ?_,fun ed here => .inl ⟨ed,here,rfl,rfl⟩⟩,fun _ _ => .inr ?_⟩
     · change (s.host.route.behind || _) = true
       rw [old]; rfl
@@ -2446,7 +2630,7 @@ theorem publishWindow_tags (mode : Mode μ) (s : State Unit μ lim) (w : WindowS
       all_goals try contradiction
       cases ok
       exact nofun
-    · exact fun _ => failed _
+    · exact fun _ => failed _ _
   · simp only [publish]
     split
     · rename_i more
@@ -2459,7 +2643,7 @@ theorem publishWindow_tags (mode : Mode μ) (s : State Unit μ lim) (w : WindowS
       exact Host.close_tags ..
     split
     · split
-      · exact fun _ => failed _
+      · exact fun _ => failed _ _
       · exact nofun
     · rename_i calm
       intro _
@@ -2536,14 +2720,18 @@ private theorem installFrame_watch (p : Program σ μ ε ρ) (s : State σ μ li
 theorem shutdown_watch (s : State σ μ lim) : Watched false true s (shutdown s).state :=
   ⟨rfl,Host.close_watch ..,Host.close_grab ..⟩
 
-private theorem failed_watch (s : State σ μ lim) (e : Error) :
-    Watched false false s (failedFrame s e).state := ⟨rfl,rfl,rfl⟩
+private theorem failed_watch (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (e : Error) :
+    Watched (fallback mode p s e).published (fallback mode p s e).withdrawn s (fallback mode p s e).state := by
+  unfold fallback
+  split
+  · exact ⟨rfl,Host.withdraw_watch ..,(Host.withdraw_grab ..).1⟩
+  · exact ⟨rfl,rfl,rfl⟩
 
 /-- Every branch of the publisher of a single window. -/
 theorem publish_watch (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
     (w : Work σ μ ε lim) :
     let post := publish mode p incoming w
-    Watched post.published (incoming.retry.isEmpty && w.state.ending) w.state post.state := by
+    Watched post.published (incoming.retry.isEmpty && w.state.ending || post.withdrawn) w.state post.state := by
   simp only [publish]
   split
   · rename_i waits
@@ -2569,7 +2757,7 @@ theorem publish_watch (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Hos
   rw [stays]
   split
   · split
-    · exact failed_watch _ _
+    · rw [Bool.false_or]; exact failed_watch ..
     · exact installFrame_watch _ _ _ _ _
   · exact ⟨congrArg Config.host (focus_watch _).2,(focus_watch _).1⟩
 
@@ -2578,7 +2766,7 @@ the slot hands over. -/
 theorem publishWindow_watch (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
     (subs : List (Sub μ)) :
     let post := publishWindow mode s w subs
-    Watched post.published s.ending s post.state := by
+    Watched post.published (s.ending || post.withdrawn) s post.state := by
   simp only [publishWindow]
   split
   · rename_i full
@@ -2591,7 +2779,7 @@ theorem publishWindow_watch (mode : Mode μ) (s : State Unit μ lim) (w : Window
       all_goals try contradiction
       cases ok
       exact installFrame_watch _ _ _ _ _
-    · exact failed_watch _ _
+    · rw [Bool.false_or]; exact failed_watch ..
   · have h := publish_watch mode (windowProgram w subs) {state := s.host}
       ⟨s,[],Commands.run s.host.route.activation s.host.route.session s.host.commands [],[],[],{}⟩
     simp only [List.isEmpty_nil,Bool.true_and] at h
@@ -2639,7 +2827,8 @@ theorem publish_staged (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Ho
       (post.state.beforeScale = w.state.beforeScale ∧ post.state.closed = w.state.closed) ∨
       post.state.beforeScale = none ∧
         ((incoming.retry.isEmpty && w.state.ending) = true ∧ post.state.closed = true ∨
-          post.retry = [] ∧ post.state.host.queue.items = #[] ∧ post.state.closed = w.state.closed) := by
+          (post.withdrawn = false → post.retry = [] ∧ post.state.host.queue.items = #[]) ∧
+            post.state.closed = w.state.closed) := by
   have back : w.state.rollbackScale.cfg.context.scale = w.state.cfg.context.scale := by
     unfold State.rollbackScale
     cases h : w.state.beforeScale with
@@ -2671,9 +2860,12 @@ theorem publish_staged (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Ho
     · simp [h] at stays
   split
   · split
-    · refine ⟨back,.inr ⟨rfl,.inr ?_⟩⟩
-      simp only [failedFrame,State.keepView,still,Host.enqueue_nil]
-      exact ⟨trivial,by simpa using settled.2,rfl⟩
+    · unfold fallback
+      split
+      · exact ⟨back,.inr ⟨rfl,.inr ⟨nofun,rfl⟩⟩⟩
+      · refine ⟨back,.inr ⟨rfl,.inr ?_⟩⟩
+        simp only [failedFrame,State.keepView,still,Host.enqueue_nil]
+        exact ⟨fun _ => ⟨trivial,by simpa using settled.2⟩,rfl⟩
     · have shown (s : State σ μ lim) : (applyFocus s).1.cfg = s.cfg ∧
           (applyFocus s).1.beforeScale = s.beforeScale ∧ (applyFocus s).1.closed = s.closed := by
         unfold applyFocus
@@ -2818,15 +3010,20 @@ theorem shutdown_settles (s : State σ μ lim) (h : s.host.route.Anchored) :
     Settles false true s (shutdown s).state :=
   (Route.ended_sent (Host.routing s.cfg.host []) s.host.route 1 h).1
 
-private theorem failed_settles (s : State σ μ lim) (e : Error) :
-    Settles false false s (failedFrame s e).state := rfl
+private theorem failed_settles (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ lim) (e : Error)
+    (h : s.host.route.Anchored) :
+    Settles (fallback mode p s e).published (fallback mode p s e).withdrawn s (fallback mode p s e).state := by
+  unfold fallback
+  split
+  · exact (Route.ended_sent (Host.routing s.cfg.host []) s.host.route 1 h).1
+  · exact rfl
 
 /-- Every branch of the publisher of a single window. A view that could not be made, a waiting retry and
 a change of the focus alone keep the grab. -/
 theorem publish_settles (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
     (w : Work σ μ ε lim) (h : w.state.host.route.Anchored) :
     let post := publish mode p incoming w
-    Settles post.published (incoming.retry.isEmpty && w.state.ending) w.state post.state := by
+    Settles post.published (incoming.retry.isEmpty && w.state.ending || post.withdrawn) w.state post.state := by
   simp only [publish]
   split
   · rename_i waits
@@ -2852,7 +3049,7 @@ theorem publish_settles (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : H
   rw [stays]
   split
   · split
-    · exact failed_settles _ _
+    · rw [Bool.false_or]; exact failed_settles _ _ _ _ h
     · exact installFrame_settles _ _ _ _ _ h
   · exact focus_grab _
 
@@ -2891,7 +3088,9 @@ theorem publish_pressed (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : H
   · exact fun _ held => by cases held
   split
   · split
-    · exact pressed
+    · unfold fallback; split
+      · exact fun _ held => by cases held
+      · exact pressed
     · exact installFrame_pressed _ _ _ _ h pressed
   · intro g held
     rw [focus_stream]
@@ -2902,7 +3101,7 @@ theorem publish_pressed (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : H
 theorem publishWindow_settles (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ)
     (subs : List (Sub μ)) (h : s.host.route.Anchored) :
     let post := publishWindow mode s w subs
-    Settles post.published s.ending s post.state := by
+    Settles post.published (s.ending || post.withdrawn) s post.state := by
   simp only [publishWindow]
   split
   · rename_i full
@@ -2915,7 +3114,7 @@ theorem publishWindow_settles (mode : Mode μ) (s : State Unit μ lim) (w : Wind
       all_goals try contradiction
       cases ok
       exact installFrame_settles _ _ _ _ _ h
-    · exact failed_settles _ _
+    · rw [Bool.false_or]; exact failed_settles _ _ _ _ h
   · have h := publish_settles mode (windowProgram w subs) {state := s.host}
       ⟨s,[],Commands.run s.host.route.activation s.host.route.session s.host.commands [],[],[],{}⟩ h
     simp only [List.isEmpty_nil,Bool.true_and] at h
@@ -3286,7 +3485,9 @@ theorem publish_fits (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host
   · exact fun _ none => (nomatch none)
   split
   · split
-    · exact fits
+    · unfold fallback; split
+      · exact fun _ none => (nomatch none)
+      · exact fits
     · rename_i f ok
       intro r eq
       simp only [installFrame,focus_tree] at eq
@@ -3519,9 +3720,21 @@ theorem shutdown_stored (s : State σ μ lim) : (shutdown s).state.Stored :=
 theorem keepView_stored {s : State σ μ lim} (h : s.Stored) : s.keepView.state.Stored :=
   ⟨h.tree,h.front,h.capture,h.transitions,h.animation,h.corrections,h.layers⟩
 
-private theorem failed_stored {s : State σ μ lim} (h : s.Stored) (e : Error) : (failedFrame s e).state.Stored :=
-  ⟨h.tree,h.front,h.capture,.empty lim,⟨h.animation.targets,Nat.zero_le _,Nat.zero_le _,Nat.zero_le _,Nat.zero_le _⟩,
-    Nat.zero_le _,h.layers⟩
+private theorem failed_stored (mode : Mode μ) (p : Program σ μ ε ρ) {s : State σ μ lim} (h : s.Stored) (e : Error) :
+    (fallback mode p s e).state.Stored := by
+  unfold fallback
+  split
+  · refine State.Stored.mk (fun _ no => nomatch no) (fun c eq => ?_) (fun c eq => ?_) (.empty lim)
+      ⟨fun _ no => (nomatch no),Nat.zero_le _,Nat.zero_le _,Nat.zero_le _,Nat.zero_le _⟩ (Nat.zero_le _) (fun c eq => ?_)
+    · obtain ⟨x,at_,rfl⟩ := Option.map_eq_some_iff.mp eq
+      exact h.front x at_
+    · obtain ⟨x,at_,no⟩ := Option.bind_eq_some_iff.mp eq
+      obtain ⟨_,_,rfl⟩ := Option.map_eq_some_iff.mp at_
+      cases no
+    · obtain ⟨x,at_,rfl⟩ := Option.map_eq_some_iff.mp eq
+      exact h.layers x at_
+  · exact ⟨h.tree,h.front,h.capture,.empty lim,⟨h.animation.targets,Nat.zero_le _,Nat.zero_le _,Nat.zero_le _,Nat.zero_le _⟩,
+      Nat.zero_le _,h.layers⟩
 
 /-- A publication keeps it within the limits: a new view was accepted, a refused one changes nothing. -/
 theorem publish_stored (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
@@ -3534,7 +3747,7 @@ theorem publish_stored (mode : Mode μ) (p : Program σ μ ε ρ) (incoming : Ho
   · exact shutdown_stored _
   split
   · split
-    · exact failed_stored h _
+    · exact failed_stored _ _ h _
     · rename_i f ok
       obtain ⟨target,a,built,made,shown,animation,transitions,capture,fixes,_⟩ := render_ok mode p w.state f ok
       obtain ⟨tree,valid,captured,layers,moving,writes⟩ := State.prepare_stored h.transitions built made
@@ -3576,7 +3789,7 @@ theorem publishWindow_stored (mode : Mode μ) (s : State Unit μ lim) (w : Windo
       obtain ⟨tree,_,captured,layers,moving,writes⟩ := stored
       exact install_stored _ s _ _ (info.1 ▸ tree) (info.2.2.1 ▸ DisplayList.WellFormed.depth_le valid)
         captured layers moving writes ⟨Nat.zero_le _,Nat.zero_le _⟩
-    · exact failed_stored h _
+    · exact failed_stored _ _ h _
   · exact publish_stored _ _ _ _ h
 
 /-- Every step of a window. -/
@@ -3794,6 +4007,7 @@ structure State.Ready (g : String → String) (s t : State σ μ lim) : Prop ext
   closed : s.closed = t.closed
   closing : s.closing = t.closing
   dirty : s.dirty = t.dirty
+  renewal : s.renewal = t.renewal
 
 /-- What two publications show and keep for the next picture. The rectangles with their pixels, the title and
 whether there is a picture are equal. The views may differ in the private texts that `g` hides. -/
@@ -3833,6 +4047,12 @@ private theorem failedFrame_alike {g : String → String} {s t : State σ μ lim
   refine ⟨rfl,rfl,h.title,h.front,h.tree,?_,rfl,rfl⟩
   dsimp only [failedFrame,State.keepView,State.rollbackScale]
   rw [h.animation]
+
+private theorem withdrawFrame_alike {g : String → String} {s t : State σ μ lim} (h : s.Ready g t) (e : Error) :
+    (withdrawFrame s e).Alike g (withdrawFrame t e) := by
+  refine ⟨rfl,rfl,h.title,?_,rfl,?_,rfl,rfl⟩
+  · simp only [withdrawFrame,h.front]
+  · simp only [withdrawFrame,h.animation]
 
 /-- The picture of a window in full screen: the body under the trusted bars. -/
 private def underBars (chrome : WindowChrome) (scale : Scale) (view : IRect) (bars : PaintedTree)
@@ -3918,6 +4138,25 @@ private theorem fullScreen_drew {g : String → String} {R S : Nature μ → Pro
       simp only [Prepared.animation,same.base.state,same.scroll,same.controls,same.layers],same.layers,
       same.capture (body _),by rw [same.scroll],by rw [same.base.errors,same.controls,same.scroll]⟩
 
+/-- Whether a view has outlived a secret follows from the identities of the secret fields, which are no secret. -/
+private theorem outlived_alike {g : String → String} {s t : State σ μ lim} (h : s.Ready g t) (p q : Program σ μ ε ρ)
+    (views : (p.scene s.model).content.nodes.map (Node.cover g) = (q.scene t.model).content.nodes.map (Node.cover g)) :
+    s.outlived .ordinary p = t.outlived .ordinary q := by
+  have trees := Snapshot.keyed_alike (lim := lim) g s.tree t.tree (p.scene s.model).content (q.scene t.model).content views h.tree
+  have before := h.tree
+  have keyed : (Mode.ordinary : Mode μ).prepare = Snapshot.keyed := rfl
+  unfold State.outlived
+  rw [h.renewal,keyed]
+  congr 1
+  revert trees before
+  generalize Snapshot.keyed lim s.tree (p.scene s.model).content = x
+  generalize Snapshot.keyed lim t.tree (q.scene t.model).content = y
+  intro trees before
+  cases a : s.tree <;> cases b : t.tree <;> rw [a,b] at before <;> try cases before
+  · cases trees with
+    | error => rfl
+    | ok new => exact Retained.loses_alike (Option.some.inj before) new
+
 /-- **What two windows with alike views publish**: two new pictures that look the same, or the same error, or nothing
 yet, or both end, or only the focus moves. -/
 inductive Ended2 (g : String → String) (R S : Nature μ → Prop) (s t : State Unit μ lim) (p q : Program Unit μ Empty Unit) :
@@ -3925,10 +4164,21 @@ inductive Ended2 (g : String → String) (R S : Nature μ → Prop) (s t : State
   | drew {x y : Publication Unit μ lim} {f f' : Rendered Unit μ Empty lim} (h : Drew g R S p q s t x y f f') :
       Ended2 g R S s t p q x y
   | failed (e : Error) : Ended2 g R S s t p q (failedFrame s e) (failedFrame t e)
+  | withdrawn (e : Error) : Ended2 g R S s t p q (withdrawFrame s e) (withdrawFrame t e)
   | waits : Ended2 g R S s t p q {state := s} {state := t}
   | ends : Ended2 g R S s t p q (shutdown s) (shutdown t)
   | focus (clean : s.dirty = false) : Ended2 g R S s t p q
       {state := (applyFocus s).1,errors := (applyFocus s).2} {state := (applyFocus t).1,errors := (applyFocus t).2}
+
+private theorem fallback_ended {g : String → String} {R S : Nature μ → Prop} {s t : State Unit μ lim} (h : s.Ready g t)
+    (p q p' q' : Program Unit μ Empty Unit)
+    (views : (p.scene ()).content.nodes.map (Node.cover g) = (q.scene ()).content.nodes.map (Node.cover g)) (e : Error) :
+    Ended2 g R S s t p' q' (fallback .ordinary p s e) (fallback .ordinary q t e) := by
+  unfold fallback
+  rw [outlived_alike h p q views]
+  split
+  · exact .withdrawn e
+  · exact .failed e
 
 /-- **Two windows publish in the same way**, in the ordinary place and in full screen. -/
 theorem publishWindow_ended {g : String → String} {R S : Nature μ → Prop} (blank : R {kind := .group})
@@ -3950,7 +4200,7 @@ theorem publishWindow_ended {g : String → String} {R S : Nature μ → Prop} (
     intro full
     cases full with
     | ok same => obtain ⟨_,_,same⟩ := same; exact .drew same
-    | error e => exact .failed e
+    | error e => exact fallback_ended h _ _ _ _ views e
   · unfold publish
     dsimp only
     rw [h.queue,h.closed,h.closing,h.dirty,h.cfg]
@@ -3969,7 +4219,7 @@ theorem publishWindow_ended {g : String → String} {R S : Nature μ → Prop} (
         exact State.prepare_each made (Snapshot.buildWith_each blank _ p _ _ target nodes built).2
       unfold windowProgram at drawn
       split <;> split <;> rename_i a _ b <;> rw [a,b] at drawn <;> cases drawn
-      · exact .failed _
+      · exact fallback_ended h _ _ _ _ views _
       · rename_i same
         exact .drew ⟨⟨_,rfl⟩,⟨_,rfl⟩,same,each blank _ s one _ a,each blank' _ t two _ b⟩
     · rename_i still
@@ -3994,6 +4244,7 @@ theorem publishWindow_alike {g : String → String} {s t : State Unit μ lim} (h
     obtain ⟨⟨_,rfl⟩,⟨_,rfl⟩,same,_,_⟩ := drew
     exact installFrame_alike _ _ _ _ same _ _
   | failed e => exact failedFrame_alike h e
+  | withdrawn e => exact withdrawFrame_alike h e
   | waits => exact ⟨rfl,rfl,h.title,h.front,h.tree,h.animation,h.transitions,h.scrollFix⟩
   | ends => exact ⟨rfl,rfl,h.title,rfl,rfl,rfl,rfl,rfl⟩
   | focus => constructor <;> simp only [focus_shown,h.title,h.front,h.tree,h.animation,h.transitions,h.scrollFix]
@@ -4135,19 +4386,31 @@ theorem shutdown_says [Unicode.LineEndsAlone] {s : State σ μ lim} (gives : ∀
   have out := Host.close_says h.2.2.2 gives h.1
   ⟨⟨out.1,fun _ no => (nomatch no),fun _ no => (nomatch no),h.2.2.2⟩,out.2⟩
 
+private theorem restored_gives {s : State σ μ lim} (h : s.Every P Q) : ∀ m ∈ s.restoredNews, Q m := by
+  unfold State.restoredNews
+  repeat' split
+  all_goals first
+    | exact sizeNews_gives h.2.2.1 _ _
+    | simp
+
 /-- A kept view. -/
 theorem keepView_says {s : State σ μ lim} (h : s.Every P Q) : s.keepView.Says P Q :=
-  have told := Host.enqueue_says h.1 (xs := s.restoredNews) (by
-    unfold State.restoredNews
-    repeat' split
-    all_goals first
-      | exact sizeNews_gives h.2.2.1 _ _
-      | simp)
+  have told := Host.enqueue_says h.1 (xs := s.restoredNews) (restored_gives h)
   ⟨⟨told.1,h.2⟩,told.2⟩
 
-private theorem failed_says {s : State σ μ lim} (h : s.Every P Q) (e : Error) : (failedFrame s e).Says P Q :=
-  have kept := keepView_says h
-  ⟨⟨⟨kept.1.1.1,kept.1.1.2⟩,h.2⟩,kept.2⟩
+/-- A view that is taken away. -/
+theorem withdrawFrame_says [Unicode.LineEndsAlone] (gives : ∀ h, P h → h.Gives Q) {s : State σ μ lim} (h : s.Every P Q) (e : Error) :
+    (withdrawFrame s e).Says P Q :=
+  have out := Host.withdraw_says h.2.2.2 gives h.1 (restored_gives h)
+  ⟨⟨out.1,fun _ no => (nomatch no),h.2.2⟩,out.2⟩
+
+private theorem failed_says [Unicode.LineEndsAlone] (mode : Mode μ) (p : Program σ μ ε ρ) (gives : ∀ h, P h → h.Gives Q)
+    {s : State σ μ lim} (h : s.Every P Q) (e : Error) : (fallback mode p s e).Says P Q := by
+  unfold fallback
+  split
+  · exact withdrawFrame_says gives h e
+  · have kept := keepView_says h
+    exact ⟨⟨⟨kept.1.1.1,kept.1.1.2⟩,h.2⟩,kept.2⟩
 
 /-- A publication. `scene` and `heard` are about the view and the subscriptions of the program for its model
 now. -/
@@ -4163,7 +4426,7 @@ theorem publish_says [Unicode.LineEndsAlone] {p : Program σ μ ε ρ} {incoming
   · exact shutdown_says gives h
   split
   · split
-    · exact failed_says h _
+    · exact failed_says _ _ gives h _
     · rename_i f ok
       obtain ⟨target,a,built,made,shown,_⟩ := render_ok .ordinary p w.state f ok
       have views := Snapshot.buildWith_every silent _ p _ _ target scene built
@@ -4201,7 +4464,7 @@ theorem publishWindow_says [Unicode.LineEndsAlone] {s : State Unit μ lim} (sile
         exact (State.prepare_fits made).1.symm ▸ views.1
       · dsimp only; rw [info]
         exact guardRoot_every _ (State.prepare_every made views.2)
-    · exact failed_says h _
+    · exact failed_says _ _ gives h _
   · exact publish_says silent gives h (by simp) scene heard
 
 /-- Weaker properties. The policies have to be asked again. -/
@@ -4275,7 +4538,7 @@ theorem publishWindow_routed (mode : Mode μ) (s : State Unit μ lim) (w : Windo
       exact installFrame_installed ..
     · rename_i bad
       rw [bad] at h
-      contradiction
+      simp only [fallback_published] at h; contradiction
   · rename_i plain
     rw [ite_eq_right plain] at h
     revert h
@@ -4286,7 +4549,7 @@ theorem publishWindow_routed (mode : Mode μ) (s : State Unit μ lim) (w : Windo
     · exact nofun
     split
     · split
-      · exact nofun
+      · rw [fallback_published]; exact nofun
       · exact fun _ => installFrame_installed ..
     · exact nofun
 

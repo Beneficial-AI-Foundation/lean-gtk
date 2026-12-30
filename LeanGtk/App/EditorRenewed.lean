@@ -9,7 +9,7 @@ refused. A field that gets the keyboard then begins with the text of the old vie
 and the undo history would show whether the old text, the typed text and the new one are the same (docs/login-observer.md, L7).
 
 Here is the proof for one view (`present_renews`), for one published window (`Runtime.Installed.renews`) and for every run
-(`Windows.History.Run.editor_renewed`). No running code uses this module. -/
+(`Windows.History.Flow.editor_renewed`, for any kind of application). No running code uses this module. -/
 
 namespace LeanGtk
 
@@ -260,16 +260,17 @@ theorem staged_back (m : Machine σ μ ε ρ lim) (o : Owner) (n : WindowState �
     cases new.symm.trans new'
     exact ⟨v,rfl,served,steady.1⟩
 
-private theorem staged_changed (m : Machine σ μ ε ρ lim) (old : m.changed = true) :
-    (staged profile mode p m).1.changed = true := by
-  cases profile with
-  | none => exact (stage_changed mode p m old).1
-  | some cfg => exact (stage_changed mode p m old).2 cfg
+/-- What the host may change between two budgets changes nothing here. -/
+private theorem Aware.quiet {a : Prop} {m n : Machine σ μ ε ρ lim} {o : Owner} (h : Aware a m o)
+    (same : Restricted.Scoped.Keeps m n) : Aware a n o := by
+  have flag (x : Option (WindowState μ lim)) : x.any (·.dirty) = (x.map (·.dirty)).any id := by cases x <;> rfl
+  exact h.keep (same.at _ (fun _ => rfl) o) (same.at _ (fun _ => rfl) o) same.roster fun _ =>
+    ⟨same.changed,by rw [flag,flag,same.at (·.dirty) (fun _ => rfl) o]; exact id⟩
 
-private theorem Aware.stage {m : Machine σ μ ε ρ lim} {o : Owner} (h : Aware True m o) :
-    Aware True (staged profile mode p m).1 o := by
-  have roster := (stage_actions profile mode p m).1
-  refine ⟨fun w new bad => ?_,fun w new => ?_,fun w new => ?_⟩ <;> obtain ⟨v,old,served,root⟩ := staged_back m o w new
+private theorem Aware.stage {m : Machine σ μ ε ρ lim} {part : Machine σ μ ε ρ lim × Output μ ε} {o : Owner}
+    (h : Aware True m o) (input : Intake mode m part) : Aware True part.1 o := by
+  have roster := input.roster
+  refine ⟨fun w new bad => ?_,fun w new => ?_,fun w new => ?_⟩ <;> obtain ⟨v,old,served,root⟩ := input.back o w new
   · rcases served.renewal with same | ⟨due,_⟩
     · exact served.marks.1.trans (h.failed v old (same.symm.trans bad))
     · exact nomatch due.symm.trans bad
@@ -279,26 +280,21 @@ private theorem Aware.stage {m : Machine σ μ ε ρ lim} {o : Owner} (h : Aware
       · exact .inl (.inl (root.trans none_))
       · exact .inl (.inr (.inl (same.trans done)))
       · exact .inl (.inr (.inr (served.marks.1.trans behind)))
-      · exact .inr ⟨trivial,.inl (staged_changed m changed)⟩
+      · exact .inr ⟨trivial,.inl (input.changed changed)⟩
       · exact .inr ⟨trivial,.inr (served.dirty dirty)⟩
     · exact .inr ⟨trivial,.inr dirty⟩
 
 /-- The machine that the commands of a finished input leave. -/
-private abbrev flushed (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
-    (m : Machine σ μ ε ρ lim) : Machine σ μ ε ρ lim :=
-  (flushCommands profile (staged profile mode p m).1 (staged profile mode p m).2).1
+private abbrev flushed (profile : Option Restricted.Profile) (part : Machine σ μ ε ρ lim × Output μ ε) :
+    Machine σ μ ε ρ lim := (flushCommands profile part.1 part.2).1
 
-private theorem Aware.flush {m : Machine σ μ ε ρ lim} {o : Owner} (h : Aware True m o) (kept : m.Kept)
-    (rest : (staged profile mode p m).1.busy = false) :
-    Aware True (flushed profile mode p m) o ∧ ∀ (o : Owner) (w : WindowState μ lim), (flushed profile mode p m).state.windows[o]? = some w →
+private theorem Aware.flush {part : Machine σ μ ε ρ lim × Output μ ε} {o : Owner} (h : Aware True part.1 o)
+    (kept : part.1.Kept) (rest : part.1.busy = false) :
+    Aware True (flushed profile part) o ∧ ∀ (o : Owner) (w : WindowState μ lim), (flushed profile part).state.windows[o]? = some w →
       w.host.queue.items = #[] := by
-  have issued := issue_history profile (staged profile mode p m).1 (staged profile mode p m).2
-  have input : (staged profile mode p m).1.Kept := by
-    cases profile with
-    | none => exact (stage_kept mode p m kept).1
-    | some cfg => exact (stage_kept mode p m kept).2 cfg
-  exact ⟨h.stage.keep (shown_of (issued.routes o)) (issued.renewals (input.idle rest) o) issued.roster
-    fun _ => ⟨issued.changed,issued.wants o⟩,issued.idle (input.idle rest)⟩
+  have issued := issue_history profile part.1 part.2
+  exact ⟨h.keep (shown_of (issued.routes o)) (issued.renewals (kept.idle rest) o) issued.roster
+    fun _ => ⟨issued.changed,issued.wants o⟩,issued.idle (kept.idle rest)⟩
 
 /-- **One slot of the publisher.** Whether it draws or not, afterwards the view on the screen is up to date or the router knows
 that it is not. -/
@@ -355,28 +351,29 @@ private theorem post_aware {t : Machine σ μ ε ρ lim} {o : Owner} {x : Slot �
     · exact blank none_
 
 /-- **One budget.** Afterwards the claim holds, and a machine without unfinished input knows each view. -/
-private theorem proceed_aware {m : Machine σ μ ε ρ lim} {o : Owner} (h : Aware True m o) (kept : m.Kept) :
-    Aware ((proceed profile p m mode).1.busy = true) (proceed profile p m mode).1 o := by
-  have rest := proceed_state profile p m mode
+private theorem after_aware {part : Machine σ μ ε ρ lim × Output μ ε} {o : Owner} (h : Aware True part.1 o)
+    (kept : part.1.Kept) :
+    Aware ((afterStage profile mode p part).1.busy = true) (afterStage profile mode p part).1 o := by
+  have rest := output_history profile mode p part
   -- The last step changes neither the windows nor what waits.
-  have last {a : Prop} (before : Aware a (beforeOutput profile mode p (staged profile mode p m)).1 o)
-      (more : a → (beforeOutput profile mode p (staged profile mode p m)).1.busy = true) :
-      Aware ((proceed profile p m mode).1.busy = true) (proceed profile p m mode).1 o := by
+  have last {a : Prop} (before : Aware a (beforeOutput profile mode p part).1 o)
+      (more : a → (beforeOutput profile mode p part).1.busy = true) :
+      Aware ((afterStage profile mode p part).1.busy = true) (afterStage profile mode p part).1 o := by
     refine (before.keep (by rw [rest.state]) (by rw [rest.state]) (by rw [rest.state])
       fun _ => ⟨rest.changed,by rw [rest.state]; exact id⟩).weaken fun x => ?_
     have := more x
     unfold Machine.busy at *
     rwa [rest.todo]
   unfold beforeOutput at last
-  cases busy : (staged profile mode p m).1.busy with
-  | true => rw [ite_eq_left busy] at last; exact last h.stage fun _ => busy
+  cases busy : part.1.busy with
+  | true => rw [ite_eq_left busy] at last; exact last h fun _ => busy
   | false =>
     rw [ite_eq_right (by rw [busy]; exact Bool.false_ne_true)] at last
-    obtain ⟨flush,idle⟩ := h.flush (profile := profile) (mode := mode) (p := p) kept busy
+    obtain ⟨flush,idle⟩ := h.flush (profile := profile) kept busy
     refine last (a := False) ?_ False.elim
-    have result := (publication_map profile mode p (flushed profile mode p m)
-      (flushCommands profile (staged profile mode p m).1 (staged profile mode p m).2).2).2
-    cases quiet : publicationIdle (flushed profile mode p m) with
+    have result := (publication_map profile mode p (flushed profile part)
+      (flushCommands profile part.1 part.2).2).2
+    cases quiet : publicationIdle (flushed profile part) with
     | true =>
       rw [ite_eq_left quiet] at result
       rw [result]
@@ -393,9 +390,9 @@ private theorem proceed_aware {m : Machine σ μ ε ρ lim} {o : Owner} (h : Awa
       obtain ⟨roster,out,windows⟩ := result
       have lookup := congrArg (fun ws : Std.HashMap Owner (WindowState μ lim) => ws[o]?) windows
       rw [posted_lookup] at lookup
-      change _ = match slot? p (flushed profile mode p m) o with
-        | some x => some (post mode p (flushed profile mode p m) x).state | none => _ at lookup
-      cases slot : slot? p (flushed profile mode p m) o with
+      change _ = match slot? p (flushed profile part) o with
+        | some x => some (post mode p (flushed profile part) x).state | none => _ at lookup
+      cases slot : slot? p (flushed profile part) o with
       | some x =>
         rw [slot] at lookup
         have all := post_aware (mode := mode) flush (idle o) slot
@@ -407,9 +404,9 @@ private theorem proceed_aware {m : Machine σ μ ε ρ lim} {o : Owner} (h : Awa
       | none =>
         rw [slot] at lookup
         dsimp only at lookup
-        have gone (w) (new : (publication profile mode p (flushed profile mode p m)
-            (flushCommands profile (staged profile mode p m).1 (staged profile mode p m).2).2).1.state.windows[o]? = some w) :
-            departure? (flushed profile mode p m).state.windows o = some w := by
+        have gone (w) (new : (publication profile mode p (flushed profile part)
+            (flushCommands profile part.1 part.2).2).1.state.windows[o]? = some w) :
+            departure? (flushed profile part).state.windows o = some w := by
           have hit := lookup.symm.trans new
           split at hit
           · exact hit
@@ -434,7 +431,7 @@ private theorem Aware.between {n : Machine σ μ ε ρ lim} {change : Change μ 
   cases b with
   | clipboard ok => exact rest (completeClipboard_ok ok).1 (completeClipboard_ok ok).2.1
   | paste ok => exact rest (completePaste_ok ok).1 (completePaste_ok ok).2.1
-  | drop ok => exact rest (fileDrop_idle ok) (Machine.fileDrop_queued _ _ _ _ ok).1
+  | drop ok => exact rest (Machine.fileDrop_quiet ok).1 (Machine.fileDrop_queued _ _ _ _ ok).1
   | drive | discard => exact h.keep rfl rfl rfl fun _ => ⟨rfl,id⟩
   | interrupt q =>
     have same : ((m.state.windows.modify q Runtime.Latency.interrupt)[o]?).map (fun w => ((w.host.route.root,w.host.route.behind),w.renewal)) =
@@ -453,55 +450,51 @@ private theorem Aware.between {n : Machine σ μ ε ρ lim} {change : Change μ 
     · simpa [Option.map_map,Function.comp_def] using congrArg (Option.map (·.1)) same.1
     · simpa [Option.map_map,Function.comp_def] using congrArg (Option.map (·.2)) same.1
 
-private theorem Run.aware (run : Run profile p cfg mode serialize m entries) (o : Owner) :
-    Aware (m.busy = true) m o := by
-  induction run with
-  | @start _ out ok =>
-    rw [launch_seed] at ok
-    cases found : seed p cfg serialize with
-    | error err => rw [found] at ok; contradiction
-    | ok first =>
-      rw [found] at ok
-      have turn : proceed profile p first mode = _ := Except.ok.inj ok
-      have new := seed_new found o
-      have := proceed_aware (profile := profile) (mode := mode) (p := p) (m := first) (o := o)
-        { failed := fun w stored bad => nomatch (new w stored).2.symm.trans bad
-          live := fun w stored => .inr (new w stored).1
-          known := fun w stored => .inl (.inl (new w stored).1) } (seed_kept found)
-      rwa [turn] at this
-  | step before ok ih =>
-    obtain ⟨rest,t,_,_,accepted,turn,_⟩ := advance_accepted ok
-    have admitted := accept_admitted accepted
-    have route := congrArg (Option.map (·.route)) (admitted.host o)
-    simp only [Option.map_map,Function.comp_def] at route
-    have := proceed_aware (profile := profile) (mode := mode) (p := p) (o := o)
-      (((ih.weaken (b := False) (by rw [rest]; exact nofun)).keep (shown_of route) (admitted.renewals o) admitted.roster
-        False.elim).weaken False.elim) (admitted.kept rest before.kept)
-    rwa [turn] at this
-  | resume before ok ih =>
-    have := proceed_aware (profile := profile) (mode := mode) (p := p) (ih.weaken fun _ => trivial) before.kept
-    rwa [ok] at this
-  | host _ between ih => exact ih.between between
+variable {stage : Machine σ μ ε ρ lim → Machine σ μ ε ρ lim × Output μ ε}
+
+private theorem Flow.aware (input : ∀ s, Intake mode s (stage s)) (flow : Flow profile mode p cfg serialize stage m entries)
+    (o : Owner) : Aware (m.busy = true) m o := by
+  -- One budget and what comes after it.
+  have go {s n : Machine σ μ ε ρ lim} (before : Aware True s o) (kept : s.Kept)
+      (same : Restricted.Scoped.Keeps (afterStage profile mode p (stage s)).1 n) : Aware (n.busy = true) n o :=
+    ((after_aware (before.stage (input s)) ((input s).kept kept)).quiet same).weaken same.busy
+  induction flow with
+  | @start first m e found source tells same =>
+    have new := seed_new found o
+    exact go { failed := fun w stored bad => nomatch (new w stored).2.symm.trans bad
+               live := fun w stored => .inr (new w stored).1
+               known := fun w stored => .inl (.inl (new w stored).1) } (seed_kept found) same
+  | @turn prior s n entries e before admits source tells same ih =>
+    rcases admits with rfl | ⟨rest,_,_,accepted⟩
+    · exact go (ih.weaken fun _ => trivial) (before.kept input) same
+    · have admitted := accept_admitted accepted
+      have route := congrArg (Option.map (·.route)) (admitted.host o)
+      simp only [Option.map_map,Function.comp_def] at route
+      exact go (((ih.weaken (b := False) (by rw [rest]; exact nofun)).keep (shown_of route) (admitted.renewals o)
+        admitted.roster False.elim).weaken False.elim) (admitted.kept rest (before.kept input)) same
+  | change _ _ between ih => exact ih.between between
   | rejected _ _ ih => exact ih
+  | quiet _ same ih => exact (ih.quiet same).weaken same.busy
 
 /-- **In every run the router knows whether the view on the screen is out of date**, whenever the machine takes an input. -/
-theorem Run.known (run : Run profile p cfg mode serialize m entries) (rest : m.busy = false) (o : Owner)
-    (w : WindowState μ lim) (stored : m.state.windows[o]? = some w) : Known w :=
-  ((run.aware o).known w stored).elim id fun x => by rw [rest] at x; exact nomatch x.1
+theorem Flow.known (input : ∀ s, Intake mode s (stage s)) (flow : Flow profile mode p cfg serialize stage m entries)
+    (rest : m.busy = false) (o : Owner) (w : WindowState μ lim) (stored : m.state.windows[o]? = some w) : Known w :=
+  ((flow.aware input o).known w stored).elim id fun x => by rw [rest] at x; exact nomatch x.1
 
 /-- One budget without a view of this window. -/
-private theorem proceed_tags {s : Machine σ μ ε ρ lim} {o : Owner} {v w : WindowState μ lim}
-    (did : Offered mode p o (offered? profile mode p s) .kept) (old : s.state.windows[o]? = some v)
-    (new : (proceed profile p s mode).1.state.windows[o]? = some w) : w.host.route.Tags v.host.route := by
-  obtain ⟨n,input,served⟩ := staged_served (profile := profile) (mode := mode) (p := p) s o v old
-  have issued := (issue_history profile (staged profile mode p s).1 (staged profile mode p s).2).routes o
-  have state := (proceed_state profile p s mode).state
+private theorem after_tags {s : Machine σ μ ε ρ lim} {part : Machine σ μ ε ρ lim × Output μ ε}
+    (intake : Intake mode s part) {o : Owner} {v w : WindowState μ lim}
+    (did : Offered mode p o (offering profile part) .kept) (old : s.state.windows[o]? = some v)
+    (new : (afterStage profile mode p part).1.state.windows[o]? = some w) : w.host.route.Tags v.host.route := by
+  obtain ⟨n,input,served⟩ := intake.served o v old
+  have issued := (issue_history profile part.1 part.2).routes o
+  have state := (output_history profile mode p part).state
   rw [input] at issued
   have same (route : w.host.route = n.host.route) : w.host.route.Tags v.host.route := by rw [route]; exact served.marks.tags
-  generalize eq : offered? profile mode p s = given at did
+  generalize eq : offering profile part = given at did
   cases did with
   | idle =>
-    unfold offered? at eq
+    unfold offering at eq
     dsimp only at eq
     unfold beforeOutput at state
     split at eq
@@ -514,8 +507,8 @@ private theorem proceed_tags {s : Machine σ μ ε ρ lim} {o : Owner} {v w : Wi
     rw [ite_eq_right done] at state
     split at eq
     · rename_i idle
-      have none_ := (publication_map profile mode p (flushed profile mode p s)
-        (flushCommands profile (staged profile mode p s).1 (staged profile mode p s).2).2).2
+      have none_ := (publication_map profile mode p (flushed profile part)
+        (flushCommands profile part.1 part.2).2).2
       rw [ite_eq_left idle] at none_
       rw [none_] at state
       rw [state] at new
@@ -523,7 +516,7 @@ private theorem proceed_tags {s : Machine σ μ ε ρ lim} {o : Owner} {v w : Wi
       exact same (Option.some.inj issued)
     · contradiction
   | @turned t _ turned =>
-    obtain ⟨work,_,made,out,state⟩ := proceed_offered eq
+    obtain ⟨work,_,made,out,state⟩ := after_offered (mode := mode) (p := p) eq
     generalize c : Outcome.kept = did at turned
     cases turned with
     | drawn => contradiction
@@ -551,19 +544,20 @@ private theorem proceed_tags {s : Machine σ μ ε ρ lim} {o : Owner} {v w : Wi
 
 /-- **A view of a window in any run.** If the view is new, the router takes the screen for up to date, and the editor of a
 secret that began with an old view is made again. -/
-private theorem proceed_renews {s t : Machine σ μ ε ρ lim} {o : Owner} {picture : Picture μ lim}
-    (given : offered? profile mode p s = some t) (turned : Turned mode p t o (.drawn picture)) :
-    ∃ x w, slot? p t o = some x ∧ (proceed profile p s mode).1.state.windows[o]? = some w ∧
+private theorem after_renews {s t : Machine σ μ ε ρ lim} {part : Machine σ μ ε ρ lim × Output μ ε}
+    (intake : Intake mode s part) {o : Owner} {picture : Picture μ lim}
+    (given : offering profile part = some t) (turned : Turned mode p t o (.drawn picture)) :
+    ∃ x w, slot? p t o = some x ∧ (afterStage profile mode p part).1.state.windows[o]? = some w ∧
       (∀ v, s.state.windows[o]? = some v → x.2.host.route.Tags v.host.route) ∧
       ((offeredWindow (remodelled p t) x.2).renewal = .due →
         w.host.route.behind = false ∧ (x.2.host.route.Outdated → w.host.route.Renewed)) := by
-  obtain ⟨work,_,made,out,state⟩ := proceed_offered given
+  obtain ⟨work,_,made,out,state⟩ := after_offered (mode := mode) (p := p) given
   obtain ⟨x,slot,pub,_⟩ := turned.picture
   have at_ := published_at profile mode p t out o work slot
   rw [← state] at at_
   refine ⟨x,_,slot,at_,fun v old => ?_,fun due => ?_⟩
-  · obtain ⟨n,input,served⟩ := staged_served (profile := profile) (mode := mode) (p := p) s o v old
-    have issued := (issue_history profile (staged profile mode p s).1 (staged profile mode p s).2).routes o
+  · obtain ⟨n,input,served⟩ := intake.served o v old
+    have issued := (issue_history profile part.1 part.2).routes o
     rw [input,← made] at issued
     obtain ⟨mem,rfl⟩ := paintedSlot_mem slot
     rcases selection_new p t x mem with stored | ⟨none_,_⟩
@@ -575,31 +569,75 @@ private theorem proceed_renews {s t : Machine σ μ ε ρ lim} {o : Owner} {pict
     rw [eq] at pub ⊢
     exact (Runtime.publishWindow_routed _ _ _ _ pub).renews due
 
+/-- **A view of a window that is withdrawn.** No editor is left, and the router waits for the next view. -/
+private theorem after_withdraws {t : Machine σ μ ε ρ lim} {part : Machine σ μ ε ρ lim × Output μ ε} {o : Owner}
+    (given : offering profile part = some t) (turned : Turned mode p t o .withdrawn) :
+    ∀ w, (afterStage profile mode p part).1.state.windows[o]? = some w →
+      w.host.route.root = none ∧ w.host.route.editor = none ∧ w.host.route.behind = true := by
+  obtain ⟨work,_,made,out,state⟩ := after_offered (mode := mode) (p := p) given
+  generalize same : Outcome.withdrawn = c at turned
+  cases turned with
+  | drawn | removed | absent => cases same
+  | @undrawn x slot no =>
+    have gone : (post mode p t x).withdrawn = true := by
+      revert same
+      unfold Outcome.quiet
+      cases (post mode p t x).withdrawn <;> split <;> simp
+    have at_ := published_at profile mode p t out o work slot
+    rw [← state] at at_
+    intro w stored
+    cases Option.some.inj (at_.symm.trans stored)
+    have left := paint_left _ _ _ _ x gone
+    exact ⟨left.views.1,left.fields.1,left.waits.2.1⟩
+
 /-- What the last entry of a run did to the marks of a window. -/
-theorem Run.editor_renewed {pre : List (Entry σ μ ε ρ lim)} {last : Entry σ μ ε ρ lim}
-    (run : Run profile p cfg mode serialize m (pre ++ [last])) {s : Machine σ μ ε ρ lim}
+theorem Flow.editor_renewed (input : ∀ s, Intake mode s (stage s)) {pre : List (Entry σ μ ε ρ lim)}
+    {last : Entry σ μ ε ρ lim} (flow : Flow profile mode p cfg serialize stage m (pre ++ [last])) {s : Machine σ μ ε ρ lim}
     (source : last.source? p cfg serialize = some s) (o : Owner) :
-    (Did profile mode p cfg serialize o last .kept → ∀ v w, s.state.windows[o]? = some v → m.state.windows[o]? = some w →
-      w.host.route.Tags v.host.route) ∧
-    ∀ picture, Did profile mode p cfg serialize o last (.drawn picture) →
-      ∃ t x w, offered? profile mode p s = some t ∧ slot? p t o = some x ∧ m.state.windows[o]? = some w ∧
+    (Flow.Did profile mode p cfg serialize stage o last .kept →
+      ∀ v w, s.state.windows[o]? = some v → m.state.windows[o]? = some w → w.host.route.Tags v.host.route) ∧
+    (Flow.Did profile mode p cfg serialize stage o last .withdrawn → ∀ w, m.state.windows[o]? = some w →
+      w.host.route.root = none ∧ w.host.route.editor = none ∧ w.host.route.behind = true) ∧
+    ∀ picture, Flow.Did profile mode p cfg serialize stage o last (.drawn picture) →
+      ∃ t x w, offering profile (stage s) = some t ∧ slot? p t o = some x ∧ m.state.windows[o]? = some w ∧
         (∀ v, s.state.windows[o]? = some v → x.2.host.route.Tags v.host.route) ∧
         ((offeredWindow (remodelled p t) x.2).renewal = .due →
           w.host.route.behind = false ∧ (x.2.host.route.Outdated → w.host.route.Renewed)) := by
-  have made : m = (proceed profile p s mode).1 := by
-    rcases run.budget rfl with ⟨s',source',_,made,_⟩ | ⟨none_,_⟩
+  have same : Restricted.Scoped.Keeps (afterStage profile mode p (stage s)).1 m := by
+    rcases flow.last input rfl with ⟨s',source',_,_,same,_⟩ | ⟨none_,_⟩
     · cases source.symm.trans source'
-      exact made
+      exact same
     · rw [none_] at source; contradiction
-  subst made
-  unfold Did
+  unfold Flow.Did
   rw [source]
-  refine ⟨fun did v w old new => proceed_tags did old new,fun picture did => ?_⟩
-  change Offered mode p o (offered? profile mode p s) _ at did
-  generalize eq : offered? profile mode p s = given at did
+  refine ⟨fun did v w old new => ?_,fun did w new => ?_,fun picture did => ?_⟩
+  · obtain ⟨w',there,eq⟩ := same.window new
+    have tags := after_tags (input s) did old there
+    change (Restricted.Scoped.unticketed w').host.route.Tags v.host.route at tags
+    rw [← eq] at tags
+    exact tags
+  · obtain ⟨w',there,eq⟩ := same.window new
+    change Offered mode p o (offering profile (stage s)) _ at did
+    generalize given : offering profile (stage s) = found at did
+    cases did with
+    | turned turned =>
+      have gone := after_withdraws given turned w' there
+      change (Restricted.Scoped.unticketed w').host.route.root = none ∧ (Restricted.Scoped.unticketed w').host.route.editor = none ∧
+        (Restricted.Scoped.unticketed w').host.route.behind = true at gone
+      rw [← eq] at gone
+      exact gone
+  change Offered mode p o (offering profile (stage s)) _ at did
+  generalize eq : offering profile (stage s) = given at did
   cases did with
   | @turned t _ turned =>
-    obtain ⟨x,w,slot,stored,all⟩ := proceed_renews eq turned
-    exact ⟨t,x,w,rfl,slot,stored,all⟩
+    obtain ⟨x,w,slot,stored,before,all⟩ := after_renews (input s) eq turned
+    have windows := same.windows o
+    rw [stored] at windows
+    obtain ⟨w',new,eq⟩ := Option.map_eq_some_iff.mp windows
+    refine ⟨t,x,w',rfl,slot,new,before,?_⟩
+    change _ → (Restricted.Scoped.unticketed w').host.route.behind = false ∧
+      (_ → (Restricted.Scoped.unticketed w').host.route.Renewed)
+    rw [eq]
+    exact all
 
 end LeanGtk.Windows.History

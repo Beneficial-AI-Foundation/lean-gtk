@@ -16,6 +16,7 @@ gotchas and decisions live in [progress.md](progress.md) (the ledger, maintained
 | Guard: proof hygiene, axioms, environment and capability scans | `scripts/check-hygiene.sh` (task 0.2, 0.3) |
 | Guard: the guard catches planted violations | `scripts/test-hygiene.sh` (task 0.2) |
 | Guard: `specs.csv` matches `LeanGtk/Spec`, every spec has one proof, and `SPEC/Challenge` restates PRIMARY specs (needs an up-to-date `lake build`; it never builds) | `scripts/check-specs.sh` (task 0.4) |
+| Guard: which launches each PRIMARY statement mentions is as in `docs/launches.tsv`; it shows what a statement mentions, not what it covers (needs an up-to-date `lake build`) | `scripts/check-launches.sh` (row 10.launches) |
 | Guard: probes still elaborate | `scripts/check-probes.sh` (task 0.7) |
 | Guard: a package that requires lean-gtk can have its own `Tests.*` modules (needs `lake build` and `lake build tests`) | `scripts/check-consumer.sh` (task 23.1) |
 | Guard: generated C has no known slow pattern | `scripts/check-codegen.sh` (task 15.3) |

@@ -133,11 +133,25 @@ theorem grab_quiet : Spec.grab_quiet := by
   · intro incoming w anchored post no stays
     have did := Runtime.publish_settles mode p incoming w anchored
     change Runtime.Settles post.published _ _ post.state at did
-    simpa only [Runtime.Settles,no,stays,Bool.false_eq_true,↓reduceIte] using did
+    simp only [Runtime.Settles,no,stays,Bool.false_eq_true,↓reduceIte,Bool.false_or] at did
+    split
+    · rename_i gone
+      exact ⟨(Runtime.publish_left mode p incoming w gone).fields.2.1,
+        fun h held => (grab_ends w.state h anchored held).1⟩
+    · rename_i here
+      rw [ite_eq_right here] at did
+      exact did
   · intro s w subs anchored post no stays
     have did := Runtime.publishWindow_settles mode s w subs anchored
     change Runtime.Settles post.published _ _ post.state at did
-    simpa only [Runtime.Settles,no,stays,Bool.false_eq_true,↓reduceIte] using did
+    simp only [Runtime.Settles,no,stays,Bool.false_eq_true,↓reduceIte,Bool.false_or] at did
+    split
+    · rename_i gone
+      exact ⟨(Runtime.publishWindow_left mode s w subs gone).fields.2.1,
+        fun h held => (grab_ends s h anchored held).1⟩
+    · rename_i here
+      rw [ite_eq_right here] at did
+      exact did
 
 /-- By the lemmas of the router about its dispatch. -/
 theorem grab_heard : Spec.grab_heard :=

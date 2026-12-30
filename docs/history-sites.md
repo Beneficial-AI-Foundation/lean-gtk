@@ -66,7 +66,8 @@ which callbacks occurred, and in what order.
   give `serial_unique_across_windows`. Every mint is below the global bound.
   Equal serials in two prefixes of **one run** identify the same lifetime,
   token, time, call and event position, even after removal and key reuse.
-  `window_mint_scope` characterizes acceptance by a stored ledger. A handoff
+  `window_mint_scope` characterizes acceptance by a stored ledger. The default restricted launch on X11 has
+  the same results in [ScopedLedger](../LeanGtk/Spec/Security/ScopedLedger.lean). A handoff
   still needs liveness and the applicable policy checks.
 * [Portal history](../LeanGtk/Backend/Portal/History.lean) translates the
   [app trace](../LeanGtk/App/ActivationReplay.lean) to dispatch replay via

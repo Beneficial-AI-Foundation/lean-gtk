@@ -1574,6 +1574,14 @@ def close (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
              emissions := out.emissions ++ plain (events.filterMap (·.message)) }
 
 
+/-- Take the view away and leave the window open. As at the end of a window, everything that is held is cancelled, every
+lifetime ends and the departing views send their messages. What the input side knows about the keys and buttons that are down
+stays, so a release that comes later is no error, and it acts on nothing. The number of the next paste stays too, so a late text
+finds no field. The next view starts like the first one of a window. -/
+def withdraw (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
+  let out := close cfg s
+  {out with state := {out.state with stream := s.stream,tickets := s.tickets,behind := true}}
+
 -- A direct, ordered specification for a single already validated event.
 private def appendEvent (cfg : Config μ lim α) (acc : Output μ lim α) (e : Event) :
     Output μ lim α :=

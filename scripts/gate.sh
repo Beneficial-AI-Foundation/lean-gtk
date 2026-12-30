@@ -50,6 +50,7 @@ step "API pages" python3 -I scripts/gen-api-docs.py --check
 guard scripts/check-hygiene.sh
 guard scripts/test-hygiene.sh
 guard scripts/check-specs.sh
+guard scripts/check-launches.sh
 step "property map" python3 -I scripts/check-property-map.py
 # Fails for a claim that is refused and for a page that is out of date. A review that nobody has made yet is "unknown"
 # and passes. Only the CI job on Linux runs this: the answers come from the sources, which are the same everywhere.
