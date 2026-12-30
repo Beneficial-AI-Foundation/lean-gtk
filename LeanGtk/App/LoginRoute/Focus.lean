@@ -71,14 +71,14 @@ private theorem fresh_alike {t u : HitTarget μ lim} (same : t.veil = u.veil) :
   · exact .inr ⟨rfl,veiled_inj secret⟩
 
 -- The caret goes to a point of the window, if there is one.
-private def aimed (t : HitTarget μ lim) (o : Lifecycle.Owner) (secret : Bool) (input : TextInput lim)
+def aimed (t : HitTarget μ lim) (o : Lifecycle.Owner) (secret : Bool) (input : TextInput lim)
     (compose : Compose.State) (stale : Bool) (p : Option Point) : Editor lim :=
   match p.bind (cursor t input) with
   | none => {owner := o,input,compose,stale}
   | some i => {owner := o,input := {history := {input.history with current := input.buffer.select i i},secret},stale}
 
 /-- What `syncEditor` does, in steps with names. -/
-private theorem syncEditor_eq (s : State μ lim α) (m : Bool) (p : Option Point) : syncEditor s m p =
+theorem syncEditor_eq (s : State μ lim α) (m : Bool) (p : Option Point) : syncEditor s m p =
     match focused s with
     | none => .ok none
     | some t => if t.node.source.kind != .textField then .ok none else
@@ -128,7 +128,7 @@ theorem cursor_alike {t u : HitTarget μ lim} (same : t.veil = u.veil) {i j : Te
     have := congrArg LaidOut.textOrigin node; simpa only [LaidOut.veil_eq] using this
   simp only [cursor,para,frame,origin,anchor,caret]
 
-private theorem aimed_alike {t u : HitTarget μ lim} (same : t.veil = u.veil) (o : Lifecycle.Owner) {c d : Editor lim}
+theorem aimed_alike {t u : HitTarget μ lim} (same : t.veil = u.veil) (o : Lifecycle.Owner) {c d : Editor lim}
     (editors : c.Alike d) (p : Option Point) :
     (aimed t o c.input.secret c.input c.compose c.stale p).Alike (aimed u o c.input.secret d.input d.compose d.stale p) := by
   cases hidden : c.input.secret with

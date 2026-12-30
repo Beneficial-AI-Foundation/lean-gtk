@@ -305,8 +305,9 @@ theorem empty_every : (empty : Session μ).Every P := by
   simp [empty,roster] at found
 
 /-- After a new view the living are those of the new tree. The messages of those that come and go are messages of
-their handlers. -/
-theorem step_every {Q : μ → Prop} (gives : ∀ h, P h → h.Gives Q) {s : Session μ} (old : s.Every P)
+their handlers. Nothing is asked of the other handlers. -/
+theorem step_says {Q : μ → Prop} (appear : ∀ h, P h → ∀ m, h.onAppear = some m → Q m)
+    (disappear : ∀ h, P h → ∀ m, h.onDisappear = some m → Q m) {s : Session μ} (old : s.Every P)
     {tree : Option (Retained μ)} (new : ∀ r, tree = some r → r.Every P) :
     (step s tree).1.Every P ∧ ∀ m ∈ (step s tree).2.filterMap (·.message), Q m := by
   refine ⟨roster_every new,fun m mem => ?_⟩
@@ -314,8 +315,14 @@ theorem step_every {Q : μ → Prop} (gives : ∀ h, P h → h.Gives Q) {s : Ses
   simp only [step,events,List.mem_append,List.mem_map] at mem
   rcases mem with ⟨i,_,rfl⟩ | ⟨i,_,rfl⟩ <;>
     (obtain ⟨h,found,said⟩ := Option.bind_eq_some_iff.mp said; dsimp only at said)
-  · exact (gives h (old i h found)).onDisappear m said
-  · exact (gives h (roster_every new i h found)).onAppear m said
+  · exact disappear h (old i h found) m said
+  · exact appear h (roster_every new i h found) m said
+
+/-- The same for views whose messages all have `Q`. -/
+theorem step_every {Q : μ → Prop} (gives : ∀ h, P h → h.Gives Q) {s : Session μ} (old : s.Every P)
+    {tree : Option (Retained μ)} (new : ∀ r, tree = some r → r.Every P) :
+    (step s tree).1.Every P ∧ ∀ m ∈ (step s tree).2.filterMap (·.message), Q m :=
+  step_says (fun h own => (gives h own).onAppear) (fun h own => (gives h own).onDisappear) old new
 
 end Lifecycle
 end LeanGtk

@@ -109,24 +109,7 @@ namespace Runtime
 
 variable {P : Handlers μ → Prop} {Q : μ → Prop}
 
--- What `publishWindow` can end in. Copies of private functions, equal by definition.
-private def focused (s : State Unit μ lim) : State Unit μ lim × List Error :=
-  match s.focus with
-  | none => (s,[])
-  | some id =>
-    let r := Route.requestFocus (Host.routing s.cfg.host s.subscriptions) s.host.route id
-    ({s with host := {s.host with route := r.state}, focus := none},r.errors)
-
-private def failed (s : State Unit μ lim) (e : Error) : Publication Unit μ lim :=
-  let kept := s.keepView
-  {kept with
-    state := {kept.state with
-      host.route.scrollTo := none
-      host.route.behind := s.host.route.behind || s.renewal != .done
-      transitions := {}, scrollFix := [], animation.scroll := {}, animation.controls := {},
-      animation.tracks := [], animation.pending := none, animation.clock.lastFrame := none}
-    errors := [e]}
-
+-- What a drawn window becomes. `installFrame` with any picture to keep, so that no proof about its size is needed.
 private def installed (p : Program Unit μ Empty Unit) (s : State Unit μ lim) (f : Rendered Unit μ Empty lim)
     (front : Option (Cache lim)) : Publication Unit μ lim :=
   let subs := Sub.resolve (· == .main) (p.subscriptions s.model)
@@ -134,7 +117,7 @@ private def installed (p : Program Unit μ Empty Unit) (s : State Unit μ lim) (
   let told := Host.enqueue s.dispatchHost (s.scaleNews subs)
   let moved := Host.rescale s.cfg.host s.subscriptions told.state ratio
   let h := Host.present s.cfg.host subs moved.state f.snapshot.layout.root (s.renewal == .due)
-  let (next,errors) := focused {s with
+  let (next,errors) := applyFocus {s with
     beforeScale := none, host := h.state, stagedDrag := none, animation := f.animation, scrollFix := f.scrollFix
     transitions := f.transitions, front, tree := some f.snapshot.tree, subscriptions := subs, reported := if Route.hearsScale subs then some s.cfg.context.scale else none
     title := f.snapshot.title, dirty := false, renewal := s.renewal.shown, cfg.target.force := false}
@@ -175,11 +158,12 @@ private theorem publishWindow_new (mode : Mode μ) (s : State Unit μ lim) (w : 
       · exact fun _ => ⟨_,_,rfl⟩
     · exact nofun
 
--- What a publication without one is.
-private theorem publishWindow_plain (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ) (subs : List (Sub μ))
+/-- What a publication without one is: nothing, the end of the window, the old view with an error, or a new focus. -/
+theorem publishWindow_plain (mode : Mode μ) (s : State Unit μ lim) (w : WindowSpec μ) (subs : List (Sub μ))
     (no : (publishWindow mode s w subs).published = false) :
     (publishWindow mode s w subs) = {state := s} ∨ (publishWindow mode s w subs) = shutdown s ∨
-    (∃ e, (publishWindow mode s w subs) = failed s e) ∨ (publishWindow mode s w subs) = {state := (focused s).1,errors := (focused s).2} := by
+    (∃ e, (publishWindow mode s w subs) = failedFrame s e) ∨ (publishWindow mode s w subs) =
+        {state := (applyFocus s).1,errors := (applyFocus s).2} := by
   revert no
   unfold publishWindow
   dsimp only
@@ -211,8 +195,8 @@ private theorem publishWindow_plain (mode : Mode μ) (s : State Unit μ lim) (w 
 theorem shutdown_free {s : State Unit μ lim} (h : s.host.Free) :
     ∀ x ∈ (shutdown s).state.host.queue.items.toList ++ (shutdown s).retry, x.owner = none := Host.close_free s.cfg.host h
 
-private theorem focused_queue (s : State Unit μ lim) : (focused s).1.host.queue = s.host.queue := by
-  unfold focused; split <;> rfl
+theorem applyFocus_queue (s : State Unit μ lim) : (applyFocus s).1.host.queue = s.host.queue := by
+  unfold applyFocus; split <;> rfl
 
 /-- **A publication leaves no message that belongs to a view**, if none waited. -/
 theorem publishWindow_free (mode : Mode μ) {s : State Unit μ lim} (h : s.host.Free) (w : WindowSpec μ) (subs : List (Sub μ)) :
@@ -223,7 +207,7 @@ theorem publishWindow_free (mode : Mode μ) {s : State Unit μ lim} (h : s.host.
     rw [eq]
     unfold installed
     dsimp only
-    rw [focused_queue]
+    rw [applyFocus_queue]
     dsimp only
     have told := Host.enqueue_free (s := s.dispatchHost) h (s.scaleNews (Sub.resolve (· == .main) ((windowProgram w subs).subscriptions s.model)))
     have moved := Host.rescale_free s.cfg.host s.subscriptions told.state
@@ -242,7 +226,7 @@ theorem publishWindow_free (mode : Mode μ) {s : State Unit μ lim} (h : s.host.
     · intro x mem; exact h x (by simpa using mem)
     · exact shutdown_free h
     · exact Host.enqueue_free (s := s.host) h s.restoredNews
-    · dsimp only; rw [focused_queue]; intro x mem; exact h x (by simpa using mem)
+    · dsimp only; rw [applyFocus_queue]; intro x mem; exact h x (by simpa using mem)
 
 /-- **A window without a new view keeps only what it had.** The declaration that it did not draw adds nothing. -/
 theorem publishWindow_undrawn [Unicode.LineEndsAlone] (mode : Mode μ) {s : State Unit μ lim} (gives : ∀ h, P h → h.Gives Q)
@@ -255,7 +239,7 @@ theorem publishWindow_undrawn [Unicode.LineEndsAlone] (mode : Mode μ) {s : Stat
     exact ⟨⟨⟨kept.1.1.1,kept.1.1.2⟩,h.2⟩,kept.2⟩
   · refine ⟨?_,by simp⟩
     dsimp only
-    unfold focused
+    unfold applyFocus
     split
     · exact h
     · exact ⟨⟨⟨(Route.requestFocus_says (Q := Q) h.1.1.1 _).1,Route.requestFocus_seated _ _ _⟩,h.1.2⟩,h.2⟩

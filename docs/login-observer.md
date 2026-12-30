@@ -234,7 +234,7 @@ the reader, not a boundary.
 | Two runs | `login_relation_start`, `login_relation_focus`, `login_relation_reflexive`, `login_relation_plain`, `login_answers` | – |
 | The editor in two runs | `secret_pair_edits`, `secret_pair_messages`: equal caret, count, success and number of messages, for every step of the undo history | – |
 | The host between two turns | `login_step_changes`, `login_changes_exact`: every `History.Change` | – |
-| One window before its picture | `login_step_window`, `login_step_level`, `login_step_end`, `login_step_telling` | `login_step_level` for Tab, the pointer, events of the window, the clock and the answer of a task; two of its conditions for every run |
+| One window in a turn | `login_step_window`, `login_step_level`, `login_step_end`, `login_step_telling`, `login_step_publish` | `login_step_level` for Tab, the pointer, events of the window, the clock and the answer of a task; two of its conditions, and one of `login_step_publish`, for every run |
 | What one run keeps | `login_origin`, `login_origin_needed`, `login_origin_settings`: in every machine of a run only the password field sends an edit of the password | that a waiting edit has the text of the editor; that the editor holds no line ends |
 | One turn of the runtime | – | `login_public_step` for `step` and `resume` |
 | A whole run | `Windows.History.Run` gives the runs | `login_public_trace` |
@@ -377,8 +377,8 @@ that driver, `Runtime.finish`, `Runtime.allow` and `Runtime.permit`, are not cov
 | 17 | The new declaration: which windows open, close and stay | `Windows.decide`, `arrange`, `register` | windows, errors of a declaration | **open** (4b.turn) |
 | 18 | A window ends. | `Runtime.shutdown`, `Host.close` | cancelled tasks, errors, the number of turns | `Runtime.shutdown_alike`, in `login_step_end`. The router's part is `login_route`. |
 | 19 | A declaration was refused, and the old view stays. | `Runtime.State.keepView` | nothing new is drawn | `Runtime.keepView_alike`, in `login_step_end` |
-| 20 | A window is drawn and its view goes to the router. | `Runtime.publishWindow` | picture, title, focus, accessibility, errors, cancelled tasks, messages of views that appear | Picture and title: `login_frame_next`. The rest: **open** (4b.host.publish) |
-| 21 | The editor of the password stays or is made anew (`Route.State.keepsText`, `Login.settled`). | `Host.present` | caret and selection in the next picture | **open** (4b.host.publish) |
+| 20 | A window is drawn and its view goes to the router. | `Runtime.publishWindow` | picture, title, focus, accessibility, errors, cancelled tasks, messages of views that appear | `login_step_publish`, with all of `Runtime.Publication` (`Runtime.publishWindow_related`). The picture alone: `login_frame_next`. That the turn draws the same windows in both runs is row 17. |
+| 21 | The editor of the password stays or is made anew (`Route.State.keepsText`, `Login.settled`). | `Host.present` | caret and selection in the next picture | `login_step_publish`: in both runs or in neither, before and after the publication. One of its conditions, `Login.Drawable`, is not proved for every run, and only its text on the screen is tested. |
 | 22 | The next wake-up | `Runtime.schedule`, `Host.plan`, `Windows.finish` | wake-up time, whether a picture is wanted, the end of the program | `Runtime.schedule_alike`, in `login_step_end`, for one window. The rest: **open** (4b.turn). The time of the router is in `login_route`. |
 | 23 | Shape of the pointer, requests for a paste | `Windows.point`, `Windows.ask` | both | **open** (4b.turn). The shape for alike windows is in `login_frame_now`. |
 | 24 | Limits for the whole turn | `Machine.allow`, `Machine.permit` | an error that contains a number: of commands, their bytes, user actions, or waiting messages | **open** (4b.turn). Each of these numbers needs a lemma that it is equal in both runs. |
@@ -426,13 +426,20 @@ def login_public_trace : Prop :=
 * **A waiting edit has the text of the editor.** `settled` compares the editor with the secret that the model will have
   when all waiting messages have arrived (`Login.latest`). It follows the step of the program, so an edit of an older field
   counts for nothing. `login_step_level` proves that a text, a key other than Tab and a paste keep this, with one portion of
-  messages after them. 4b.turn has to show it for all other inputs.
+  messages after them. `login_step_publish` proves that the publication of a window keeps it. 4b.turn has to show it for all other inputs.
 * **What a turn asks of one machine holds in every run** (`login_step_run`, 4b.host.run). No command waits and no window hears a
   subscription. Every waiting message reaches the program: it may belong to a view, as the one of a button that a screen reader
   presses, but that view is still there. The field with the keyboard is the one whose edits the program takes, or the secret is
   about to be empty. The host must bring no edit of the password by itself, as the message of a service, of a task or of the
   clipboard. A test shows that this is needed: with a view that failed, such an edit gives the program a secret for a field that
-  the screen does not have yet. **Open** is that a publication sends no edit. `login_step_level` asks it of the later inputs.
+  the screen does not have yet. `login_step_level` asks of the later inputs that they bring no edit. What a publication
+  leaves is none (`login_step_publish`).
+* **What the publisher knows of a window** (`Login.Drawable`). The declaration is that of the program, and a window that is up to
+  date shows the private text of now. It is **not proved for every run**. A test looks at the text on the screen after every call of real runs. The condition is
+  false in one known case: a limit refuses the declaration, and then the host closes a window and opens it again. The new
+  window gets the old declaration, with the old password in bullets, and does not know that it is old. In the sign-in program this
+  happens after an attempt, when the program has no secret any more. A test finds no difference between two passwords of one
+  length there. A proof for all runs has to treat this case by itself.
 * **The router** (4b.route, [App/LoginRoute.lean](../LeanGtk/App/LoginRoute.lean)): two alike routes stay alike. This is
   proved for the answer to a paste (`login_route_paste`), a text event (`login_route_text`), a key (`login_route_keys`), a
   refused cut (`login_route_refused_cut`), a request for the focus (`login_route_request_focus`), the clock and the time of
@@ -441,8 +448,8 @@ def login_public_trace : Prop :=
   router by its host, with several native events at once, and says that the routes are ready for the next call after it. The
   one about a new view asks that the editor of the password stays in both runs or in neither (`Route.State.keepsText`),
   but only for a view that the program has made after its last message. An older view compares nothing (L6), and a
-  marked editor of a secret counts as one that does not stay (L7). That the condition follows from `settled` belongs to
-  4b.host. The statements about text and keys ask that an editor of one line is there only while a text field has the
+  marked editor of a secret counts as one that does not stay (L7). `login_step_publish` shows that the condition
+  follows from `settled` when a window is drawn. The statements about text and keys ask that an editor of one line is there only while a text field has the
   keyboard. `single_line_seated` proves this for every run.
 * The statement about keys asks for two more things (`State.Fielded`). A view with an editor of one line has none of
   several lines, and a password field has no handler for taps. Otherwise Space would press the field and a letter would

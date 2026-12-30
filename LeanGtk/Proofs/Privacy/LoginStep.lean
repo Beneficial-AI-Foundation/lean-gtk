@@ -67,4 +67,13 @@ theorem login_step_run : Spec.login_step_run := by
   exact ⟨bare.windows o w here,routed.1,routed.2,fun i waits =>
     ⟨reached.arrives quiet here waits,reached.timely quiet here waits,reached.current quiet here waits⟩⟩
 
+theorem login_step_publish : Spec.login_step_publish := by
+  have := Unicode.lineEndsAlone
+  intro lim account a b o v w x y failed changed native same views quiet deaf nobody idle left right before
+  have all := Login.painted_related same quiet deaf idle views (failed := failed) left right nobody before
+  refine ⟨all.1,?_,all.2⟩
+  have alike := all.1.state
+  exact ⟨Login.hostAlike_iff.mpr alike.host,alike.tree,
+    congrArg (fun u : WindowState Login.Msg lim => {u with host := {},tree := none}) alike.rest⟩
+
 end LeanGtk.Proofs
