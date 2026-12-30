@@ -130,7 +130,7 @@ private def settle (s : State σ μ ε ρ lim) (rt : Runtime.State σ μ lim)
           (packet.map fun bytes => Service.Request.menu ⟨bytes,menu.revision,menu.groups⟩).toList)
     | none => pure (rt,s.menu,[])
   let (ax,accessibility) ← if !s.services.accessibility then pure (s.ax,none)
-    else if rt.closed || rt.closing then do
+    else if rt.closed || rt.closing || out.withdrawn then do
       if s.runtime.closed || s.runtime.closing then pure (s.ax,none) else
         let (ax,bytes) ← s.ax.clear
         pure (ax,some (Ax.Publication.mk ax.revision #[] bytes))

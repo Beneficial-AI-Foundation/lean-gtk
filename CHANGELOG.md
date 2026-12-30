@@ -39,6 +39,12 @@
   not be made, the next view that can be made always gives it the text of the program, with the caret at the end and no undo
   history. Until now this happened only if the two texts differed, which showed whether they did. This holds also in a window
   that was closed and opened again while the last view could not be made.
+* **Changed, password fields:** if the new view of the program has no longer a `SecureField` that the old one had, and the new view
+  cannot be drawn, for example because the window is too large for a picture, then the old view is withdrawn. Its picture stays on
+  the screen, but it takes no input, and the password with its undo history is gone at once, not only with the next picture. In
+  this rare case the window also loses its local state, scroll positions and focus, a button that is held is cancelled,
+  and `onDisappear` is sent. The window can still be resized and closed, and the next view that can be drawn starts afresh.
+  `HostOutput.withdrawn` and `Publication.withdrawn` are new. All other views that fail leave the old one, as before.
 * **Changed:** after the window or the connection is lost, the turns that are left have the same limits as all others. A program that
   still adds commands above a limit then ends with that error. In the embedding, `.native (.window .closed)` can be refused
   for this reason; then drop the session.

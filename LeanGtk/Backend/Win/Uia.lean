@@ -60,12 +60,14 @@ def State.clear (s : State lim) : Result (State lim) := do
   let (snapshot, bytes) ← s.snapshot.clear
   return { s with snapshot, shown := false, publication := some ⟨snapshot.revision, #[], bytes⟩ }
 
-/-- After a step of the program. A new picture has a new tree, and so has the first question. If the
+/-- After a step of the program. A new picture has a new tree, and so has the first question. Without a view,
+also after one was withdrawn, there is no tree. If the
 tree breaks a limit, there is none, and the reason is given. -/
 def State.follow (s : State lim) (rt : Runtime.State σ μ lim) (published : Bool) :
     Result (State lim × Option Error) := do
   if !s.wanted then return (s, none)
-  if rt.closed || rt.closing || rt.front.isNone then return (← s.clear, none)
+  if rt.closed || rt.closing || rt.front.isNone ||
+      !published && rt.host.route.root.isNone then return (← s.clear, none)
   if s.shown && !published then return (s, none)
   match s.snapshot.prepare rt with
   | .ok (snapshot, publication) =>

@@ -575,12 +575,35 @@ private theorem proceed_renews {s t : Machine σ μ ε ρ lim} {o : Owner} {pict
     rw [eq] at pub ⊢
     exact (Runtime.publishWindow_routed _ _ _ _ pub).renews due
 
+/-- **A view of a window that is withdrawn.** No editor is left, and the router waits for the next view. -/
+private theorem proceed_withdraws {s t : Machine σ μ ε ρ lim} {o : Owner}
+    (given : offered? profile mode p s = some t) (turned : Turned mode p t o .withdrawn) :
+    ∀ w, (proceed profile p s mode).1.state.windows[o]? = some w →
+      w.host.route.root = none ∧ w.host.route.editor = none ∧ w.host.route.behind = true := by
+  obtain ⟨work,_,made,out,state⟩ := proceed_offered given
+  generalize same : Outcome.withdrawn = c at turned
+  cases turned with
+  | drawn | removed | absent => cases same
+  | @undrawn x slot no =>
+    have gone : (post mode p t x).withdrawn = true := by
+      revert same
+      unfold Outcome.quiet
+      cases (post mode p t x).withdrawn <;> split <;> simp
+    have at_ := published_at profile mode p t out o work slot
+    rw [← state] at at_
+    intro w stored
+    cases Option.some.inj (at_.symm.trans stored)
+    have left := paint_left _ _ _ _ x gone
+    exact ⟨left.views.1,left.fields.1,left.waits.2.1⟩
+
 /-- What the last entry of a run did to the marks of a window. -/
 theorem Run.editor_renewed {pre : List (Entry σ μ ε ρ lim)} {last : Entry σ μ ε ρ lim}
     (run : Run profile p cfg mode serialize m (pre ++ [last])) {s : Machine σ μ ε ρ lim}
     (source : last.source? p cfg serialize = some s) (o : Owner) :
     (Did profile mode p cfg serialize o last .kept → ∀ v w, s.state.windows[o]? = some v → m.state.windows[o]? = some w →
       w.host.route.Tags v.host.route) ∧
+    (Did profile mode p cfg serialize o last .withdrawn → ∀ w, m.state.windows[o]? = some w →
+      w.host.route.root = none ∧ w.host.route.editor = none ∧ w.host.route.behind = true) ∧
     ∀ picture, Did profile mode p cfg serialize o last (.drawn picture) →
       ∃ t x w, offered? profile mode p s = some t ∧ slot? p t o = some x ∧ m.state.windows[o]? = some w ∧
         (∀ v, s.state.windows[o]? = some v → x.2.host.route.Tags v.host.route) ∧
@@ -594,7 +617,11 @@ theorem Run.editor_renewed {pre : List (Entry σ μ ε ρ lim)} {last : Entry σ
   subst made
   unfold Did
   rw [source]
-  refine ⟨fun did v w old new => proceed_tags did old new,fun picture did => ?_⟩
+  refine ⟨fun did v w old new => proceed_tags did old new,fun did => ?_,fun picture did => ?_⟩
+  · change Offered mode p o (offered? profile mode p s) _ at did
+    generalize eq : offered? profile mode p s = given at did
+    cases did with
+    | turned turned => exact proceed_withdraws eq turned
   change Offered mode p o (offered? profile mode p s) _ at did
   generalize eq : offered? profile mode p s = given at did
   cases did with

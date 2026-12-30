@@ -97,7 +97,8 @@ def scale_report_first : Prop :=
 V-10. No scale is told twice in a row. If a window has shown a view that somebody heard the scale
 of, then the next view with the same scale leaves only the other messages. So the answer of a program
 to `.scale`, which leads to a new view, does not lead to another `.scale`. Steps in between that show
-no view keep this knowledge, unless they close the window. -/
+no view keep this knowledge, unless they close the window. They keep the picture on the screen too, and what is kept for the next
+one, unless they withdraw the view (`presentation_withdrawn`). -/
 def scale_report_once : Prop :=
   (∀ (σ μ ε ρ : Type) (lim : Limits) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
     (s : Runtime.State σ μ lim) (e : HostInput μ ρ) (commands : List (Cmd μ ε)),
@@ -109,7 +110,8 @@ def scale_report_once : Prop :=
       (s.front.isSome → s.reported = some r.1.cfg.context.scale →
         ∃ root, r.1.host.route.root = some root ∧
           r.1.host.queue.items.toList ++ r.2.retry = drawn.lifecycleNews r.1.subscriptions root)
-    else (r.1.reported = s.reported ∧ r.1.front = s.front) ∨ (r.1.reported = none ∧ r.1.front = none)) ∧
+    else (r.1.reported = s.reported ∧ r.1.front.map Runtime.Cache.toFront = s.front.map Runtime.Cache.toFront ∧
+        (r.2.withdrawn = false → r.1.front = s.front)) ∨ (r.1.reported = none ∧ r.1.front = none)) ∧
   ∀ (μ : Type) (lim : Limits) (mode : Runtime.Mode μ) (s : Runtime.State Unit μ lim)
     (w : WindowSpec μ) (subs : List (Sub μ)),
     let post := Runtime.publishWindow mode s w subs

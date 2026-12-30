@@ -55,7 +55,8 @@ the supplied interpreter enforces the host's own policy.
 2. Consume the returned batch once. Present its damaged rectangles, handle
    diagnostics and blocked timer slots, and dispatch `batch.ops` in order.
    Apply `cancelTasks` even if a task was just scheduled. Treat `published`
-   as a new committed scene even if no pixels changed. Retain the latest
+   as a new committed scene even if no pixels changed. If `session.state.accessibility` is `none`, the window has no view, for
+   example after a password field had to go and the next view could not be drawn. Then clear your accessibility tree too. Retain the latest
    session alone. Never dispatch its `deferred` suffix yourself.
 3. If `batch.exit` is present, finish cleanup. Otherwise, while
    `session.more` is true, call `session.step .resume` and process its

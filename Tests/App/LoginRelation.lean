@@ -542,13 +542,16 @@ private def assisted (face : Face lim) : Result Bool := do
   return each.length == 2 && each.all (·.1) && each.any (·.2 == 1)
 
 /-- The user has typed a character and the window grows until it cannot be drawn. The program refuses an attempt, so it has a new
-field and the screen shows the old one. Then the host itself may bring an edit of the new field. Is the view still current? -/
-private def brings (face : Face lim) (edit : Bool) : Result (Option (Bool × Nat × Option Nat)) := do
+field, which cannot be drawn. Then the host itself may bring an edit of the new field. Is the view still current? The old view was
+withdrawn, so no editor is behind the program. Without that (`withdrawn := false`) the program after the edit would meet the
+window from before the attempt, with the old field and its editor. -/
+private def brings (face : Face lim) (edit : Bool) (withdrawn : Bool := true) : Result (Option (Bool × Nat × Option Nat)) := do
   let grown := Act.input (.native main (.window (.resized ⟨⟨lim.side*64⟩,⟨lim.side*64⟩⟩)))
-  let some m := (← run face (fun _ => .refused) ([.input (.scale main ⟨2,by decide⟩)] ++ key .tab ++
-    [.input (.native main (.text (.commit "a"))),grown,.input (.service main .submit)] ++
+  let first := [.input (.scale main ⟨2,by decide⟩)] ++ key .tab ++ [.input (.native main (.text (.commit "a"))),grown]
+  let some before := (← run face (fun _ => .refused) first).getLast? | throw (.notFound "machine")
+  let some m := (← run face (fun _ => .refused) (first ++ [.input (.service main .submit)] ++
     if edit then [.input (.service main (.typed 1 (.typed "x")))] else [])).getLast? | throw (.notFound "machine")
-  return m.state.windows[main]?.map fun w => (current m.state.model w.host (m.todo.flatMap (·.2.unread)),m.state.model.shown.field,
+  return (if withdrawn then m else before).state.windows[main]?.map fun w => (current m.state.model w.host (m.todo.flatMap (·.2.unread)),m.state.model.shown.field,
     if w.host.route.editor.isSome then Login.number w.host.route else none)
 
 /-- Every machine of the run has what `login_step_publish` asks, and some have a password on the screen. -/
@@ -646,10 +649,11 @@ def suite : Suite where
     let x25 ← expect "control: another length is noticed, and with a picture there is no mark"
       (regrown face "bb" == some (false,true,true) && regrown face "b" false == some (true,false,false))
     let x26 ← expect "a message of a screen reader belongs to its button and reaches the program" (good (assisted face))
-    let x27 ← expect "an edit that the host brings leaves the screen behind the program"
-      ((brings face true).toOption == some (some (false,1,some 0)))
-    let x28 ← expect "control: without that edit the program has no secret and the old field does not count"
-      ((brings face false).toOption == some (some (true,1,some 0)))
+    let x27 ← expect "after an attempt that cannot be drawn an edit of the host meets no old field"
+      ([true,false].all fun edit => (brings face edit).toOption == some (some (true,1,none)))
+    let x28 ← expect "control: if the old view had stayed, it would be behind the program after that edit"
+      ((brings face true false).toOption == some (some (false,1,some 0)) &&
+        (brings face false false).toOption == some (some (true,1,some 0)))
     let x29 ← expect "a window that is up to date shows the private text of the program"
       ([ada,bob].all fun u => (shows face u).toOption == some (true,true))
     let x30 ← expect "a window that was opened again with an old view knows that it is old, and shows no difference"

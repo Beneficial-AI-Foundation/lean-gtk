@@ -24,7 +24,7 @@ variable {σ μ : Type} {lim : Limits}
 def Outcome.sent (s : Runtime.State σ μ lim) : Outcome μ lim → List (Grab.Delivery μ lim)
   | .kept => []
   | .drawn x => Runtime.drawnSent s x.root
-  | .ended => Runtime.endedSent s
+  | .withdrawn | .ended => Runtime.endedSent s
 
 /-- A turn gives a cancellation or nothing. Presses and releases come from input. -/
 theorem Outcome.sent_cancel (s : Runtime.State σ μ lim) (c : Outcome μ lim) :
@@ -38,7 +38,7 @@ theorem Outcome.sent_cancel (s : Runtime.State σ μ lim) (c : Outcome μ lim) :
     split at mem
     · exact both.1 d mem
     · exact both.2 d mem
-  | ended =>
+  | withdrawn | ended =>
     cases root : s.host.route.root with
     | none => simp [Outcome.sent,Runtime.endedSent,Route.settled,Route.context,root] at mem
     | some x => exact (Route.ended_cancels (Host.routing s.cfg.host []) s.host.route x).1 d mem
@@ -50,10 +50,10 @@ def Holding (ds : List (Grab.Delivery μ lim)) (s : Runtime.State σ μ lim) : P
 
 /-- The publisher, from a state with a known trace. -/
 theorem Holding.published {ds : List (Grab.Delivery μ lim)} {s post : Runtime.State σ μ lim}
-    (h : Holding ds s) {pub ended : Bool} (did : Runtime.Settles pub ended s post)
+    (h : Holding ds s) {pub ended withdrawn : Bool} (did : Runtime.Settles pub (ended || withdrawn) s post)
     (anchored : post.host.route.Anchored) (c : Outcome μ lim) {a : Screen μ lim}
     (shows : (c.next a).Holds post.host.route) (drawn : pub = true → ∃ x, c = .drawn x)
-    (over : pub = false → c = if ended then .ended else .kept) : Holding (ds ++ c.sent s) post := by
+    (over : pub = false → c = .quiet ended withdrawn) : Holding (ds ++ c.sent s) post := by
   refine ⟨anchored,h.2.append ?_⟩
   unfold Runtime.Settles at did
   cases pub with
@@ -67,14 +67,11 @@ theorem Holding.published {ds : List (Grab.Delivery μ lim)} {s post : Runtime.S
     exact did
   | false =>
     rw [over rfl]
-    cases ended with
-    | true =>
-      simp only [Bool.false_eq_true,↓reduceIte] at did
-      exact did
-    | false =>
-      simp only [Bool.false_eq_true,↓reduceIte] at did ⊢
-      rw [did]
+    cases ended <;> cases withdrawn <;>
+      simp only [Bool.or_true,Bool.or_false,Bool.false_eq_true,↓reduceIte] at did
+    · rw [did]
       exact .nil _
+    all_goals exact did
 
 /-- One element of a joined list comes from one entry. What is before it is the joined list of the entries
 before, and then the beginning of the list of this entry. -/
@@ -143,17 +140,8 @@ theorem step_dealt (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ μ l
   obtain ⟨c,did,holds⟩ := step_presented mode p s i cs screen
   refine ⟨_,⟨c,did,rfl⟩,?_⟩
   rw [← List.append_assoc]
-  refine fed.published (publish_settles mode p incoming w fed.1)
-    (publish_anchored mode p incoming w (.inr fed.1)) c holds ?_ ?_
-  · intro pub
-    cases did with
-    | drawn => exact ⟨_,rfl⟩
-    | ended no | kept no => exact absurd (pub.symm.trans no) Bool.noConfusion
-  · intro no
-    cases did with
-    | drawn pub => exact absurd (pub.symm.trans no) Bool.noConfusion
-    | ended _ over => exact (ite_eq_left over).symm
-    | kept _ over => rw [show (incoming.retry.isEmpty && w.state.ending) = false from over]; rfl
+  exact fed.published (publish_settles mode p incoming w fed.1)
+    (publish_anchored mode p incoming w (.inr fed.1)) c holds did.cases.1 did.cases.2
 
 /-- In every reachable state the trace of the run ends with what the router holds. -/
 theorem Run.traced {mode : Mode μ} {p : Program σ μ ε ρ} {cfg : Config μ lim} {model : σ}

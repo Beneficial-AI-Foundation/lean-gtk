@@ -346,7 +346,8 @@ private def fresh (cfg : Runtime.Config μ lim) (now : Instant) (a : Appearance)
    animation.clock.now := now,animation.forceReduce := a.reduceMotion}
 
 /-- The declaration is from before a message that the program could not answer with a new one. Each window that was open
-then remembers it (`Runtime.Renewal.failed`), so all open windows do, or none. -/
+then remembers it (`Runtime.Renewal.failed`), so all open windows do, or none. Without an open window it would be `true` too, but
+the program stops when its last window closes. -/
 def State.outdated (s : State σ μ lim) : Bool :=
   s.roster.owners.all fun o => s.windows[o]?.all (·.renewal == .failed)
 
@@ -6025,12 +6026,29 @@ theorem paint_published (mode : Runtime.Mode μ) (failed changed : Bool)
     rw [ite_eq_left draw]
   · contradiction
 
-/-- A slot without a published view keeps its tree or ends its window. This covers a declaration that
+/-- What a withdrawal leaves of a window. The router waits for its next view, and no text field has a text. -/
+theorem paint_left (mode : Runtime.Mode μ) (failed changed : Bool)
+    (native : WindowKey → List (Sub μ)) (x : Slot μ × WindowState μ lim)
+    (gone : (paint mode failed changed native x).withdrawn = true) :
+    (offeredWindow changed x.2).Withdrawn (paint mode failed changed native x).state := by
+  unfold paint repaint at *
+  split at gone
+  · cases gone
+  rename_i good
+  rw [ite_eq_right good]
+  split at gone
+  · rename_i draw
+    rw [ite_eq_left draw]
+    exact Runtime.publishWindow_left _ _ _ _ gone
+  · cases gone
+
+/-- A slot without a published view keeps its tree, or it ends its window or withdraws the view. This covers a declaration that
 failed, a view that could not be made, a window with nothing to draw and a change of the focus. -/
 theorem paint_kept (mode : Runtime.Mode μ) (failed changed : Bool)
     (native : WindowKey → List (Sub μ)) (x : Slot μ × WindowState μ lim)
     (quiet : (paint mode failed changed native x).published = false) :
-    Runtime.Unpublished (endsWindow failed changed x.2) x.2 (paint mode failed changed native x).state := by
+    Runtime.Unpublished (endsWindow failed changed x.2 || (paint mode failed changed native x).withdrawn) x.2
+      (paint mode failed changed native x).state := by
   unfold paint repaint endsWindow asks at *
   split
   · rename_i bad
@@ -6802,7 +6820,7 @@ theorem paint_settles (mode : Runtime.Mode μ) (failed changed : Bool)
     (native : WindowKey → List (Sub μ)) (x : Slot μ × WindowState μ lim)
     (h : x.2.host.route.Anchored) :
     let post := paint mode failed changed native x
-    Runtime.Settles post.published (endsWindow failed changed x.2) x.2 post.state ∧
+    Runtime.Settles post.published (endsWindow failed changed x.2 || post.withdrawn) x.2 post.state ∧
       post.state.host.route.Anchored := by
   unfold paint repaint endsWindow asks
   split
@@ -6827,7 +6845,7 @@ slot that draws nothing tells it nothing. -/
 theorem paint_watch (mode : Runtime.Mode μ) (failed changed : Bool)
     (native : WindowKey → List (Sub μ)) (x : Slot μ × WindowState μ lim) :
     let post := paint mode failed changed native x
-    Runtime.Watched post.published (endsWindow failed changed x.2) x.2 post.state := by
+    Runtime.Watched post.published (endsWindow failed changed x.2 || post.withdrawn) x.2 post.state := by
   unfold paint repaint endsWindow asks
   split
   · rename_i bad

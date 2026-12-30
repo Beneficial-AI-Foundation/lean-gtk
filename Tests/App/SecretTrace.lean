@@ -319,7 +319,7 @@ private def compare (l : Launch) (face : Face lim) (a b : Words) : Result Verdic
   let x ← run l (program a) face a.acts
   let y ← run l (program b) face b.acts
   let c := {b with first := b.first ++ "1"}
-  let some start ← pure (some ((key .tab : List (Act Login.Msg)).length + (type b.first : List (Act Login.Msg)).length)) | throw (.notFound "start")
+  let start := (key .tab : List (Act Login.Msg)).length + (type b.first : List (Act Login.Msg)).length
   let more ← run l (program c) face (c.acts.take (start+3))
   let d := {b with pasted := b.pasted ++ "1"}
   let paste ← run l (program d) face ((edits d).take (start+9))
@@ -459,9 +459,9 @@ private def gone (l : Launch) (face : Face lim) (acts : List (Act Login.Msg)) : 
   let (_,m) ← after l face acts
   return held m == [] && decide (m.state.model.shown.phase = Login.Phase.signedOut) && m.state.model.shown.field > 0).toOption.getD false
 
-/-- **A finding, not a promise.** The window is so large that no picture can be made. Then the logout empties the model and the
-declaration, and the old view stays with its editor. The next view that can be drawn takes them away. If a repair makes the
-first list empty, change this test. -/
+/-- The window is so large that no picture can be made. The logout empties the model and the declaration. The old view had the
+password with the editor, and nobody can draw the new one. So the old view is withdrawn (`Spec.presentation_withdrawn`), and the
+password is gone before the next picture. Without `Runtime.fallback` the first list is `["editor","undo","view","machine"]`. -/
 private def undrawn (l : Launch) (face : Face lim) : Option (List String × List String) := do
   let grown : List (Act Login.Msg) := [.input (.scale owner ⟨2,by decide⟩),sized lim.side lim.side]
   let leave : List (Act Login.Msg) := [.input (.service owner (.act .signOut))]
@@ -503,8 +503,8 @@ def suite : Suite where
       failures := failures + (← check "the password is in the machine before the logout" (before l face))
       for (name,acts) in exits do
         failures := failures + (← check s!"no password is left after: {name}" (gone l face acts))
-      failures := failures + (← check "FINDING 4c: without a picture the old view keeps the password until the next one"
-        (undrawn l face == some (["editor","undo","view","machine"],[]))) +
+      failures := failures + (← check "no password is left after a logout whose view cannot be drawn"
+        (undrawn l face == some ([],[]))) +
         (← check "known: a refused view after the sign-in keeps the password until the next declaration"
           (refusedView l face held == some (["declaration","view","machine"],[])))
     IO.println s!"  {calls} calls and {pictures} pictures compared"
