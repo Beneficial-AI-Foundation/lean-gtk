@@ -136,6 +136,14 @@ private def refused (cfg : Config Msg lim) : Bool :=
   one (fun act => [.clipboardWrite act (String.ofList (List.replicate 65 'a'))]) {} [] &&
   one (fun _ => [.clipboardRead .got]) { held := some (raw (List.replicate 300 0x61)) } [most]
 
+/-- The program is told how long a text was that it could not read. The field of `ends` is not. -/
+private def told (cfg : Config Msg lim) : Bool :=
+  let one (unit bytes : Nat) := match run cfg (program (fun _ => [.clipboardRead .got]) 9)
+      { held := some (raw (List.replicate 65 unit)) } with
+    | some (stats, _, _) => stats.refusal == some (.limitExceeded .clipboard bytes 64)
+    | none => false
+  one 0x61 65 && one 0xE9 130
+
 /-- A clipboard without text gives no message. -/
 private def nothing (cfg : Config Msg lim) : Bool :=
   match run cfg (program (fun _ => [.clipboardRead .got]) 9) {} with
@@ -276,12 +284,13 @@ private def ends (fonts : LayoutFonts lim) : Option Unit := do
       -- No text, no format for text and a clipboard that another program holds are one answer of the shim.
       (none, "", 0), (some .empty, "", 0), (some (raw [0xD800]), "", 0), (some (raw [0x61, 0xDC00, 0x62]), "ab", 0),
       (some (raw (long.take 64)), String.ofList (List.replicate 64 'a'), 0),
-      (some (raw (long.take 65)), "", 1), (some (raw long), "", 1),
+      (some (raw (long.take 65)), "", 1), (some (raw (List.replicate 65 0xE9)), "", 1), (some (raw long), "", 1),
       -- 22 characters of three bytes: few units, but too many bytes.
       (some (raw (List.replicate 22 0x20AC)), "", 1)] : List (Option ByteArray × String × Nat)) do
     let d ← { start with board }.take PASTE
     guard (d.reads == 1 && d.shows 2 line "" refused)
-    guard (d.state.stats.refusal.isSome == (refused != 0))
+    -- The same reason for every text, so it does not tell the size.
+    guard (d.state.stats.refusal == if refused == 0 then none else some LeanGtk.Clipboard.noText)
     let d ← { d with board := text "!" }.take PASTE
     guard (d.reads == 2 && d.shows 3 (line ++ "!") "" refused)
 
@@ -357,7 +366,7 @@ def suite : Suite where
       { backend := { fonts := .single face, controlMotion := false }, size := ⟨32, 32⟩ }
     let a ← expect "line ends, halves of characters, bounds" texts
     let b ← expect "copy and paste in the order of the commands" (roundTrip cfg)
-    let c ← expect "refusals are counted and harmless" (refused cfg)
+    let c ← expect "refusals are counted and harmless" (refused cfg && told cfg)
     let d ← expect "no text, no message" (nothing cfg)
     let e ← expect "a copy long after the key" (late cfg)
     let some wide := (Face.parse lim (← IO.FS.readBinFile "assets/fonts/Inter-Regular.ttf")).toOption

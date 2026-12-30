@@ -2754,10 +2754,12 @@ theorem paste_same {s : State σ μ ε ρ τ δ lim} {a b : Result ByteArray}
 
 /-- A read that failed is one refusal, with the reads behind it that the backend refuses now. The reason
 decides nothing else: the turn fails for all reasons or for none. -/
-theorem paste_refused {s : State σ μ ε ρ τ δ lim} (reading : s.program.reader.isSome) (why other : Error) :
+theorem paste_refused {s : State σ μ ε ρ τ δ lim} {reader} (reading : s.program.reader = some reader)
+    (why other : Error) :
     (∀ e, s.paste (.error why) = .error e → s.paste (.error other) = .error e) ∧
     ∀ t, s.paste (.error why) = .ok t →
-      (∃ rest, t.program.refused = why :: rest ∧ t.stats = s.stats.refuse (why :: rest)) ∧
+      (∃ rest, t.program.refused = reader.told why :: rest ∧
+        t.stats = s.stats.refuse (reader.told why :: rest)) ∧
       ∃ u, s.paste (.error other) = .ok u := by
   obtain ⟨fails,works⟩ := Backend.pasted_refused (s := s.backend) reading why other
   simp only [State.paste,bind,Except.bind]

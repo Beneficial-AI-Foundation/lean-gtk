@@ -146,7 +146,7 @@ Not on Wayland, a known limit; the issue does not need it.
 |---|---|
 | The editor does it itself, through the activation check of `Cmd.clipboardWrite` | `field_copy_gate`, `field_copy_once`, `field_cut_once`, `field_paste_private` |
 | One paste is one undo step | `field_paste_once`; suite `app.fieldClipboard` |
-| A paste over a limit changes nothing | `field_paste_refused` |
+| A paste over a limit changes nothing, and the refusal does not tell the size of the text | `field_paste_refused`, `x11_paste_silent`, `wayland_paste_checked`, `win_field_paste_read` |
 | An empty selection leaves the clipboard alone | `field_copy_empty` |
 | A `SecureField` never puts its text on the clipboard | `field_copy_secret`; on real clipboards: `scripts/x11-fields.sh`, `scripts/test-macos-driver.sh` (job `macos`) and `scripts/test-win.sh` (job `windows`) |
 | Fields of one line and of several | Suite `app.fieldClipboard` runs both; `scripts/x11-fields.sh` too |

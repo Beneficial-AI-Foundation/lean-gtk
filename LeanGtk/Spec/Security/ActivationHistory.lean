@@ -1095,7 +1095,9 @@ C-1. Completed, active and waiting Wayland readers come from actual
 receipt occurrences, in order. A completed read goes only to its
 originating field ticket or program callback. A pipe failure, oversized
 payload or malformed UTF-8 retires that reader and reports the reason
-without invoking the runtime. A late reply with no reader is inert.
+without invoking the runtime. For a field the reported reason is always
+the same (`Transfer.Reader.told`), because the real one can have the size
+of the text. A late reply with no reader is inert.
 A rejected call ends the trace without a successor. -/
 def wayland_paste_history : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Wayland.Backend.Config μ lim)
@@ -1123,7 +1125,7 @@ def wayland_paste_history : Prop :=
             ∀ payload, reply (ρ := ρ) reader payload = .retry [{message := k payload.text}]) ∧
         ((∃ why, BadReply lim result why ∧
           let c := service (released s) rt s.session.clear []
-          t.reader = c.reader ∧ t.waiting = c.waiting ∧ t.refused = why :: c.refused ∧
+          t.reader = c.reader ∧ t.waiting = c.waiting ∧ t.refused = reader.told why :: c.refused ∧
           next.outputs = #[] ∧ t.runtime = s.runtime) ∨
         ∃ bytes payload u, result = .ok bytes ∧ Clipboard.decode lim bytes = .ok payload ∧
           bytes.size ≤ lim.clipboard ∧ Utf8.validate bytes = true ∧ Utf8.encode payload.text = bytes ∧
@@ -1212,7 +1214,8 @@ def wayland_loop_read : Prop :=
 C-1, B-7. The exact ended read at the front of the loop has an active
 reader with an earlier writer handoff. A valid reply reaches this
 reader through the ordinary runtime. Rejection retains the runtime
-and reports the reason. Failure during installation preserves the
+and reports the reason, for a field always the same one (`Transfer.Reader.told`),
+because the real one can have the size of the text. Failure during installation preserves the
 backend result without supplying a new loop state. -/
 def wayland_loop_paste : Prop :=
   ∀ {σ μ ε ρ τ δ : Type} {lim : Limits} (p : Program σ μ ε ρ) (cfg : Loop.Config μ lim)
@@ -1234,7 +1237,7 @@ def wayland_loop_paste : Prop :=
           ((∃ why, Wayland.Backend.History.BadReply lim result why ∧
             let c := Wayland.Backend.History.service (Wayland.Backend.History.released s.program) rt s.program.session.clear []
             t.program.reader = c.reader ∧ t.program.waiting = c.waiting ∧
-            t.program.refused = why :: c.refused ∧ t.current.2.outputs = #[] ∧
+            t.program.refused = reader.told why :: c.refused ∧ t.current.2.outputs = #[] ∧
             t.program.runtime = s.program.runtime) ∨
           ∃ bytes payload u, result = .ok bytes ∧ Clipboard.decode lim bytes = .ok payload ∧
             bytes.size ≤ lim.clipboard ∧ Utf8.validate bytes = true ∧ Utf8.encode payload.text = bytes ∧

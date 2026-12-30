@@ -215,7 +215,7 @@ the window runtime.
 | X-3 | Accessible bounds are the shown frame | PROVED | `accessibility_geometry` | Nothing. |
 | X-4 | Accessible state is the painted state | PROVED | `accessibility_state`, `accessibility_actions` | Nothing. |
 | X-5 | Built-in themes have enough contrast | PROVED | `wcag_channels`, `wcag_luminance`, `theme_contrast` | Decided for the declared colour pairs (kind D). An app's own colours are outside. |
-| X-6 | A password field shows only a length | PROVED | `secret_fields`, `secret_values`, `secret_copy`, `field_copy_secret`, `single_line_password`, `scoped_line_password` | Nothing. |
+| X-6 | A password field shows only a length | PROVED | `secret_fields`, `secret_values`, `secret_copy`, `field_copy_secret`, `single_line_password`, `scoped_line_password`, `x11_paste_silent` | Nothing. |
 | X-7 | Reduced motion makes every animation instant | PROVED | `reduce_descriptor`, `reduce_schedules`, `reduce_inflight`, `track_updates`, `win_appearance_exact` | Nothing. |
 | X-8 | Pointer, keyboard and assistive tools do the same | PROVED | `control_activation`, `control_steps`, `control_samples`, `control_edit`, `win_uia_actions` | `control_samples` is about the role slider, which the scroll bar also has. |
 

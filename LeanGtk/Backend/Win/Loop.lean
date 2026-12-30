@@ -421,7 +421,8 @@ private def State.issue (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ 
     | .fieldPaste ticket => .paste (Clipboard.most lim) fun
       | none => .ok s
       | some bytes => match Clipboard.paste lim bytes with
-        | .error e => .ok (s.refuse e)
+        -- Not the error itself: it has the size of the text.
+        | .error _ => .ok (s.refuse LeanGtk.Clipboard.noText)
         | .ok value => .ok { s with pasted := s.pasted ++ [(ticket, value)] }
     | .privileged act (.openDialog d) =>
       if s.notify.isNone then .advance (.ok (s.refuse (.unsupported "Win32 file dialogs")))
@@ -1711,7 +1712,7 @@ private theorem issue_read (s : State σ μ ε ρ τ lim) (b) (r) (most) (resume
       n.replies = s.replies ∧ n.work = s.work ∧
       match bytes.map (Clipboard.paste lim) with
       | some (.ok text) => n.texts = s.texts ++ [(ticket, text)] ∧ n.stats = s.stats
-      | some (.error e) => n.texts = s.texts ∧ n.stats = s.stats.refuse [e]
+      | some (.error _) => n.texts = s.texts ∧ n.stats = s.stats.refuse [LeanGtk.Clipboard.noText]
       | none => n.texts = s.texts ∧ n.stats = s.stats := by
   simp only [State.issue] at h
   repeat' split at h
@@ -1742,7 +1743,7 @@ theorem State.plan_read (s : State σ μ ε ρ τ lim) (t : Instant) (most : Nat
       n.answers = s.answers ∧ s.tickets = ticket :: n.tickets ∧
       match bytes.map (Clipboard.paste lim) with
       | some (.ok text) => n.texts = s.texts ++ [(ticket, text)] ∧ n.stats = s.stats
-      | some (.error e) => n.texts = s.texts ∧ n.stats = s.stats.refuse [e]
+      | some (.error _) => n.texts = s.texts ∧ n.stats = s.stats.refuse [LeanGtk.Clipboard.noText]
       | none => n.texts = s.texts ∧ n.stats = s.stats := by
   replace h := s.plan_only t h rfl
   unfold State.planned at h

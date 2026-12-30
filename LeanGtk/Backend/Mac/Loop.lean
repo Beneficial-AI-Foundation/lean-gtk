@@ -421,8 +421,8 @@ private def State.refuse (s : State σ μ ε ρ τ lim) (reason : Error) :
     Result (Turn σ μ ε ρ τ lim) :=
   .ok (.advance (.ok {s with stats := s.stats.refuse [reason]}))
 
-/-- Why nothing was pasted into a text field, although the user asked for it. -/
-def noText : Error := .unsupported "a paste without text on the clipboard, or with too much of it"
+/-- Why nothing was pasted into a text field, although the user asked for it. It is the same on all systems. -/
+abbrev noText : Error := Clipboard.noText
 
 private def State.issue (s : State σ μ ε ρ τ lim) (b : Backend.State σ μ ε ρ lim)
     (r : Commands.Receipt μ ε) : Result (Turn σ μ ε ρ τ lim) := do

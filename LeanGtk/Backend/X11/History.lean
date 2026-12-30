@@ -3055,7 +3055,8 @@ theorem Finished.write_cleanup {answer : Result (SelectionWire.Value lim)}
   have idle : m.todo = [] := by simpa [Windows.Machine.busy] using done.slot.idle
   cases done.resolution with
   | rejected why =>
-    exact ⟨by simp [emptyEdit,ask,Commands.Request.ticket?],rfl,idle,.inr ⟨_,rfl,why⟩⟩
+    exact ⟨by simp [emptyEdit,ask,Commands.Request.ticket?],rfl,idle,
+      .inr ⟨_,congrArg some (Clipboard.told_program (by rw [ask]; rfl) _),why⟩⟩
   | owned live _ => exact ⟨rfl,rfl,idle,.inl ⟨rfl,live,rfl⟩⟩
   | read _ eq | field _ eq => rw [ask] at eq; contradiction
 

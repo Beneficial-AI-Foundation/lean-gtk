@@ -792,7 +792,7 @@ theorem History.paste_completion {result : Result ByteArray} (run : History p cf
           ((∃ why, Backend.History.BadReply lim result why ∧
             let c := Backend.History.service (Backend.History.released s.program) rt s.program.session.clear []
             t.program.reader = c.reader ∧ t.program.waiting = c.waiting ∧
-            t.program.refused = why :: c.refused ∧ t.current.2.outputs = #[] ∧
+            t.program.refused = reader.told why :: c.refused ∧ t.current.2.outputs = #[] ∧
             t.program.runtime = s.program.runtime) ∨
           ∃ bytes payload u, result = .ok bytes ∧ Clipboard.decode lim bytes = .ok payload ∧
             bytes.size ≤ lim.clipboard ∧ Utf8.validate bytes = true ∧ Utf8.encode payload.text = bytes ∧
@@ -1493,7 +1493,7 @@ theorem History.paste_path {result : Result ByteArray} (run : History p cfg mode
           ((∃ why, Backend.History.BadReply lim result why ∧
             let c := Backend.History.service (Backend.History.released s.program) rt s.program.session.clear []
             t.program.reader = c.reader ∧ t.program.waiting = c.waiting ∧
-            t.program.refused = why :: c.refused ∧ t.current.2.outputs = #[] ∧
+            t.program.refused = reader.told why :: c.refused ∧ t.current.2.outputs = #[] ∧
             t.program.runtime = s.program.runtime) ∨
           ∃ bytes payload u, result = .ok bytes ∧ Clipboard.decode lim bytes = .ok payload ∧
             bytes.size ≤ lim.clipboard ∧ Utf8.validate bytes = true ∧ Utf8.encode payload.text = bytes ∧

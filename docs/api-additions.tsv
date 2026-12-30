@@ -20093,3 +20093,15 @@ LeanGtk.Backend.Wayland.Backend	LeanGtk.Wayland.Backend.State.echo
 LeanGtk.Backend.Wayland.Backend	LeanGtk.Wayland.Backend.repeated_passes
 LeanGtk.Backend.Wayland.History	LeanGtk.Wayland.Backend.History.Repeated.typed
 LeanGtk.Backend.Wayland.HoldHistory	LeanGtk.Wayland.Backend.History.repeated_silent
+LeanGtk.App.Clipboard	LeanGtk.Clipboard.noText
+LeanGtk.App.Clipboard	LeanGtk.Clipboard.told
+LeanGtk.App.Clipboard	LeanGtk.Clipboard.told_field
+LeanGtk.App.Clipboard	LeanGtk.Clipboard.told_program
+LeanGtk.Backend.Wayland.Transfer	LeanGtk.Wayland.Transfer.Reader.told
+LeanGtk.Backend.Wayland.Transfer	LeanGtk.Wayland.Transfer.Reader.told_field
+LeanGtk.Backend.Wayland.Transfer	LeanGtk.Wayland.Transfer.Reader.told_program
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.State.failing
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.grant_no_text
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.paste_silent
+LeanGtk.Proofs.Correctness.X11FieldPaste	LeanGtk.Proofs.x11_paste_silent
+LeanGtk.Spec.Correctness.X11FieldPaste	LeanGtk.Spec.x11_paste_silent

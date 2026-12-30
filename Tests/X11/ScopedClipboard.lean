@@ -1,7 +1,9 @@
 import LeanGtk.App.Hello
+import LeanGtk.Backend.X11.Host
 import LeanGtk.Backend.X11.Multi
 import LeanGtk.View.Primitives
 import LeanGtk.View.Builder
+import LeanGtk.Widgets.SecureField
 import Tests.Kit.Suite
 
 /-! # Acceptance of the scoped clipboard over X11 (Plan.md §4.10 B-7, §4.11 C-1, C-5, review/PLAN.md §2)
@@ -37,8 +39,8 @@ private inductive Msg where
 private abbrev S := X11.Multi.State Model Msg Empty Unit lim
 
 /-- Two windows, each with a text field. Without `first` the main one has only a label. With `asks` the
-program reads the clipboard by itself at every key. -/
-private def program (first asks : Bool) : Program Model Msg Empty Unit where
+program reads the clipboard by itself at every key. With `secret` the second field is for a password. -/
+private def program (first asks : Bool) (secret := false) : Program Model Msg Empty Unit where
   init := ({},[])
   update msg m := match msg with
     | .a s => ({m with a := s},[])
@@ -49,7 +51,7 @@ private def program (first asks : Bool) : Program Model Msg Empty Unit where
   subscriptions _ := if asks then [.rawKeys fun _ => .key] else []
   scene m :=
     let left : View Msg := if first then TextField "A" ⟨m.a,.a⟩ else Text "A"
-    (Window "A" left).addWindow b.key "B" (TextField "B" ⟨m.b,.b⟩)
+    (Window "A" left).addWindow b.key "B" (if secret then SecureField "B" ⟨m.b,.b⟩ else TextField "B" ⟨m.b,.b⟩)
 
 /-! ## The server -/
 
@@ -104,6 +106,9 @@ private structure Peer where
   at the deadline and one nanosecond later. -/
   permits : List (List Bool) := []
   late : ByteArray := {}
+  /-- All that the backend gave to the host, and what the loop counted. -/
+  seen : List String := []
+  stats : Driver.Stats := {}
 
 private def packets (bytes : ByteArray) : Option (List ByteArray) := do
   let mut pos := 0
@@ -164,6 +169,15 @@ private def Peer.answer (p : Peer) (n : Nat) (bytes : ByteArray) : Peer × ByteA
     return ({p with left := rest},p.part n part ++ more)
   | _ => return (p,{})
 
+/-- An output as a text, with everything that has one. The frames are in the bytes for the server. -/
+private def shown (o : X11.Multi.Output Msg Empty) : String :=
+  let one (x : Windows.Output Msg Empty) := repr (x.processed.length,x.events.length,x.plan,
+    x.exit,x.frames.size,x.errors,x.refused,x.removed.length,x.added.length,
+    x.records.toList.map fun (w,r) => (w == a,w == b,r.request.ticket?.isSome,Commands.denials [r]))
+  let sent := repr (o.display.data,o.uploadedOwners.size,o.more,o.wakeAt,o.readLimit,o.exit,o.attach.length,
+    o.fills.size,o.released,o.refused,o.withdrawn,o.claim.isSome)
+  s!"{sent} {o.outputs.toList.map one}"
+
 /-- One input, then the server until it has nothing more to say. -/
 private def Peer.step (p : Peer) (input : X11.Multi.Input Msg Unit) : Option Peer := do
   let mut p := p
@@ -172,7 +186,9 @@ private def Peer.step (p : Peer) (input : X11.Multi.Input Msg Unit) : Option Pee
   for _ in [:600] do
     let (state,out) ← (LeanGtk.X11.Multi.step p.state event).toOption
     guard out.exit.isNone
-    p := {p with state,denials := p.denials ++ out.outputs.toList.flatMap fun x =>
+    p := {p with state,seen := shown out :: p.seen
+                 stats := p.stats.refuse (Driver.XHost.unserved (fun _ => true) out.outputs.toList ++ out.refused)
+                 denials := p.denials ++ out.outputs.toList.flatMap fun x =>
       x.records.toList.filterMap fun (o,x) => match x.request with
         | .denied e => some (o,e)
         | _ => none}
@@ -248,10 +264,14 @@ private def Peer.later (p : Peer) (time : Nat) : Option Peer := p.step (.clock (
 
 private def Peer.model (p : Peer) : Model := (p.state.runtime.map (·.state.model)).getD {a := "none"}
 
+/-- No request is left, in the loop or in the application. -/
+private def Peer.rests (p : Peer) : Bool :=
+  !p.state.awaiting && p.state.transfer?.isNone && p.state.runtime.any fun m => m.clipboard.isNone &&
+    m.waiting.isEmpty && m.pastes.isEmpty
+
 /-- No transfer and no authority is left. -/
 private def Peer.idle (p : Peer) : Bool :=
-  !p.state.awaiting && p.state.transfer?.isNone && p.state.runtime.any fun m => m.clipboard.isNone &&
-    m.waiting.isEmpty && m.pastes.isEmpty && (m.state.windows.toList.all fun (_,w) => w.host.route.pasting.isNone)
+  p.rests && p.state.runtime.any fun m => (m.state.windows.toList.all fun (_,w) => w.host.route.pasting.isNone)
 
 private def Peer.denied (p : Peer) : List Owner := p.denials.map (·.1)
 
@@ -394,6 +414,40 @@ private def malformed (fonts : LayoutFonts lim) : Bool := verdict do
     ok := ok && (← bad parts)
   return ok && (← bad [.text "abc"] true)
 
+/-- The three ways to start with fields that paste, each with a password field in the second window. -/
+private def launches (fonts : LayoutFonts lim) : Option (List Peer) := do
+  let cfg : X11.Backend.Config Msg lim := {startup := {title := "Test",size := ⟨88,48⟩},fonts,quantum := 3}
+  let p := program true false (secret := true)
+  let grants ← profile all
+  let begun : List (Result (S × X11.Multi.Output Msg Empty)) := [X11.Multi.start p cfg (now := 1000),
+    X11.Multi.startProfile grants .classOnly p cfg (now := 1000),
+    X11.Multi.startProfile grants (.scoped fields) p cfg (now := 1000)]
+  begun.mapM fun s => do ({state := (← s.toOption).1} : Peer).step (.display setup) >>= (·.enter 1)
+
+/-- A refused paste does not tell how long the text was. Two texts with as many characters and another
+number of bytes give the same outputs, and every failure of the wire gives the same reason. After it the next
+paste works. Without scopes the field keeps its old ticket until then (`Commands.Request.fieldPaste`). -/
+private def silent (fonts : LayoutFonts lim) : Bool := verdict do
+  let long (c : Char) (n := 50) := String.ofList (List.replicate n c)
+  let mut ok := true
+  for p in ← launches fonts do
+    let p := {p with seen := [],stats := {}}
+    let run (parts : List Part) (refuse := false) := {p with parts,refuse}.paste 1
+    let same (q r : Peer) := q.seen == r.seen && reprStr q.stats == reprStr r.stats
+    let good ← run [.text (long 'é' 20)]
+    ok := ok && good.idle && good.model == {b := long 'é' 20} && good.stats.refused == 0
+    let x ← run [.text (long 'x')]
+    let parts (c : Char) (n : Nat) := [Part.incr n.toUInt32,.text (long c),.text ""]
+    let part ← run (parts 'x' 50)
+    ok := ok && same x (← run [.text (long 'é')]) && same part (← run (parts 'é' 100))
+    for q in [x,part,← run [.foreign "abc"],← run [.wide "abcd"],← run [.bytes ⟨#[97,98,99,0xc3]⟩],
+        ← run [.incr 6,.text "abc",.text ""],← run [.incr 40,.text (long 'x' 20),.text (long 'x' 21)],
+        ← run [.text "abc"] true,← {p with hold := true}.paste 1 >>= (·.later (window+1))] do
+      let next ← {q with hold := false,refuse := false,parts := [.text "ok"]}.paste 1
+      ok := ok && q.rests && q.model == {} && q.denied == [b] && q.stats.refused == 1 &&
+        reprStr q.stats == reprStr x.stats && next.idle && next.model == {b := "ok"} && next.stats.refused == 1
+  return ok
+
 /-- The same answer two or three times, in one packet and again after the end. The field changes once, and
 a later paste is not touched by it. -/
 private def duplicated (fonts : LayoutFonts lim) (copies : Nat) : Bool := verdict do
@@ -494,10 +548,11 @@ def suite : Suite where
     let c7 ← expect "the keyboard leaves before the answer, and comes back" (blurred fonts)
     let c8 ← expect "the keyboard leaves before the request goes out" (blurredWait fonts true && blurredWait fonts false)
     let c9 ← expect "malformed, oversized and refused answers" (malformed fonts)
+    let d0 ← expect "a refused paste does not tell the length of the text" (silent fonts)
     let d1 ← expect "an answer two and three times" (duplicated fonts 1 && duplicated fonts 2 && duplicated fonts 3)
     let d2 ← expect "two windows ask at the same time" (competing fonts)
     let d3 ← expect "the window that asked was replaced" (replaced fonts)
     let d4 ← expect "another text or window in the slot" (payloads fonts)
-    return c1+c2+c3+c4+c5+c6+c7+c8+c9+d1+d2+d3+d4
+    return c1+c2+c3+c4+c5+c6+c7+c8+c9+d0+d1+d2+d3+d4
 
 end Tests.X11.ScopedClipboard
