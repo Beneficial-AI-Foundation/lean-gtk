@@ -89,6 +89,10 @@ SAID = {"PROVED": "proved", "PARTLY PROVED": "only partly proved", "TESTED ONLY"
         "DEFERRED": "not shown", "NOT APPLICABLE": "without a meaning now"}
 
 
+# Folders that belong to one machine. The report and every message are for others too.
+OWN = re.compile(r"(?<![\w.])/(?:home|Users|root|tmp|var|run)/[^\s'\":,;)]*|\b[A-Z]:\\[^\s'\":,;)]*")
+
+
 class Refused(Exception):
     """No report can be made at all."""
 
@@ -97,6 +101,20 @@ def sha(value):
     if not isinstance(value, (bytes, str)):
         value = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(value.encode() if isinstance(value, str) else value).hexdigest()
+
+
+def folders():
+    """This checkout and the home folder. A home that is `/`, as in a container, is no name of anything."""
+    home = os.path.expanduser("~")
+    return [f for f in (str(ROOT), home) if len(Path(f).parts) > 1 and Path(f).is_absolute()]
+
+
+def public(e):
+    """A message without the folders of this machine, since CI shows it to everybody."""
+    text = f"{Path(e.filename).name}: {e.strerror}" if isinstance(e, OSError) and e.filename else str(e)
+    for f in folders():
+        text = text.replace(f + os.sep, "").replace(f, ".")
+    return OWN.sub("(a path of this machine)", text)
 
 
 def words(text):
@@ -118,7 +136,8 @@ def git(*args):
 
 
 def source():
-    return {"revision": git("rev-parse", "HEAD"), "clean": not git("status", "--porcelain")}
+    # A setting of the user can hide new files from `git status`.
+    return {"revision": git("rev-parse", "HEAD"), "clean": not git("status", "--porcelain", "--untracked-files=all")}
 
 
 def host():
@@ -165,15 +184,26 @@ def read_map(text):
     return rows
 
 
-def read_suites():
-    """Each suite of the test program, with the literal names of the tests in its file."""
+def read_suites(wanted):
+    """The wanted suites, with the literal names of the tests in the file of each. A comment is no test, and neither is
+    `expect "name" true`. `runs` says whether the test program has the suite in its list. What a test does is not
+    read: that it tests what its name says is a part of the review."""
+    code = runpy.run_path(str(ROOT / "scripts/hygiene.py"))["strip_code"]  # Keeps every place in the text.
+    listed = set(re.findall(r"(?:\bTests\.)?\b([\w.]+\.suite)\b", code((ROOT / "Tests/Registry.lean").read_text(encoding="utf-8"))
+                            .partition("def registry")[2]))
     suites = {}
     for path in sorted((ROOT / "Tests").rglob("*.lean")):
         text = path.read_text(encoding="utf-8")
-        for name in re.findall(r'def suite\b[^"]*"([^"]+)"', text):
-            suites.setdefault(name, []).append({
-                "file": path.relative_to(ROOT).as_posix(),
-                "tests": re.findall(r'\b(?:expect|check)\s+"((?:[^"\\]|\\.)*)"', text)})
+        found = [m for m in re.finditer(r'def suite\b[^"]*"([^"]+)"', text) if m[1] in wanted]
+        bare = code(text) if found else ""
+        for m in found:
+            if bare.startswith("def suite", m.start()):
+                own = {".".join(path.relative_to(ROOT / "Tests").with_suffix("").parts),
+                       *re.findall(r"^namespace Tests\.(\S+)", bare[:m.start()], re.M)[-1:]}
+                tests = re.finditer(r'\b(?:expect|check)\s+"((?:[^"\\]|\\.)*)"(?!\s*\(?\s*true\s*\)?\s*$)', text, re.M)
+                suites.setdefault(m[1], []).append({
+                    "file": path.relative_to(ROOT).as_posix(), "runs": any(f"{n}.suite" in listed for n in own),
+                    "tests": [t[1] for t in tests if not bare[t.start()].isspace()]})
     return suites
 
 
@@ -218,15 +248,18 @@ def verify_installation(folder, evidence, program=None):
 
 
 def read_results(paths):
+    unique = runpy.run_path(str(ROOT / "scripts/check-claims.py"))["unique_object"]
     entries = []
     for path in paths:
         try:
-            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            data = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=unique)
             if data["schema"] != 1:
                 raise ValueError
             for e in data["results"]:
                 if e.keys() - {"suites", "denied"} != {"check", "status", "revision", "platform", "toolchain"} \
-                        or not all(isinstance(v, str) for k, v in e.items() if k not in ("suites", "denied")):
+                        or not all(isinstance(v, str) for k, v in e.items() if k not in ("suites", "denied")) \
+                        or not all(isinstance(e.get(k, []), list) for k in ("suites", "denied")) \
+                        or e["status"] not in ("passed", "skipped", "failed"):
                     raise ValueError
                 entries.append(e)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -270,7 +303,8 @@ def collect(args):
     return {
         "registry": registry, "graph": graph, "source": before, "platform": args.platform, "toolchain": toolchain,
         "primary": primary, "map": read_map((ROOT / "docs/property-map.md").read_text(encoding="utf-8")),
-        "suites": read_suites(), "results": read_results(args.results),
+        "suites": read_suites({s for c in claims.values() for s in c["evidence"]["tests"]["suites"]}),
+        "results": read_results(args.results),
         "live": [{**c, **here} for c in checks], "installation": installation, "policies": policies,
         "revisions": {r: known_revision(r) for r in sorted({c["revision"] for c in claims.values()} | {
             c["text_review"]["revision"] for c in claims.values() if c["text_review"] != "pending"})},
@@ -400,6 +434,8 @@ class Judge:
         for r in revisions:
             if x["revisions"].get(r) is False:
                 self.refuse(f"revision: {r} is not in the history of this source")
+            elif x["revisions"].get(r) is None:  # Not in `source`: the pages are the same in a shallow clone.
+                self.unknown(f"revision: this shallow clone cannot say whether {r} is in its history", self.build)
 
     def properties(self):
         c, x, out = self.claim, self.x, []
@@ -498,6 +534,8 @@ class Judge:
                         self.refuse(f"tests: {name} did not say that \"{test}\" was denied", self.build)
                 passed = result is not None
             else:
+                if not files[0]["runs"]:
+                    self.refuse(f"tests: {name} is not in the list of Tests/Registry.lean")
                 for test in wanted:
                     if files[0]["tests"].count(test) != 1:
                         self.refuse(f"tests: {files[0]['file']} has {files[0]['tests'].count(test)} tests \"{test}\"")
@@ -569,6 +607,8 @@ class Judge:
         parts = {"lean": self.lean(), "static": self.static(), "tests": self.tests(), "manual": self.manual(),
                  "deployment": self.deployment()}
         reviewed = self.review(now)
+        if all(group["status"] == "unknown" for group in self.evidence.values()):
+            self.unknown("evidence: the claim names nothing that a check could confirm")
         return {
             "question": c["question"], "sentence": c["answer"], "sentence_review": reviewed,
             "scope": {k: c[k] for k in ("application", "profile", "platform", "backend", "operation")},
@@ -594,6 +634,9 @@ def build(x):
         judge = Judge(key, claims[key], x)
         out[key] = judge.report()
         findings[key] = (judge.source, judge.build)
+    # A gap in what a claim depends on is a gap of the claim, so `gaps` follows the dependencies too.
+    gaps = {key: [f"{p['id']} is {SAID[p['verdict']]}" for p in r["properties"] if p["verdict"] != "PROVED"]
+            for key, r in out.items()}
     done = set()
     while len(done) < len(claims):  # The registry has no cycle, so each round finishes one.
         for key in sorted(set(claims) - done):
@@ -603,14 +646,15 @@ def build(x):
                         state = status_of(findings[d][part])
                         if state != "supported":
                             findings[key][part].append((False, f"dependency: {d} is {state}"))
+                    if gaps[d]:
+                        gaps[key].append(f"{d} is a part of promises that are not all proved")
                 done.add(key)
     for key, r in out.items():
         both = findings[key][0] + findings[key][1]
         status = status_of(both)
-        gaps = [f"{p['id']} is {SAID[p['verdict']]}" for p in r["properties"] if p["verdict"] != "PROVED"]
-        if status == "supported" and gaps:
+        if status == "supported" and gaps[key]:
             status = "supported in part"
-        r["status"], r["limits"] = status, gaps
+        r["status"], r["limits"] = status, gaps[key]
         r["answer"] = r["sentence"] if status.startswith("supported") else "unknown"
         for name, found in zip(("source", "build"), findings[key]):
             r[name] = {"status": status_of(found), "refused": sorted({t for bad, t in found if bad}),
@@ -657,11 +701,16 @@ def stable(report):
 def private(report):
     """Why the report cannot leave this machine, or None."""
     text = json.dumps(report, ensure_ascii=False)
-    if str(Path.home()) in text or str(ROOT) in text or re.search(r"(?<![\w.])/(?:home|Users|root|tmp|var|run)/|\b[A-Z]:\\", text):
+    if any(f in text for f in folders()) or OWN.search(text):
         return "a path of this machine"
-    names = {getpass.getuser(), socket.gethostname()} - {"root", "localhost", ""}
+    try:
+        user = getpass.getuser()
+    except (OSError, KeyError):  # A container can run as a number without a name.
+        user = ""
+    names = {user, socket.gethostname()} - {"root", "localhost", ""}
     # Only this part comes from the machine. The rest is public source, where a word such as "lean" is no name.
-    local = json.dumps([report["build"]["platform"], report["build"]["installation"]])
+    installation = report["build"]["installation"]
+    local = json.dumps([report["build"]["platform"], installation if isinstance(installation, dict) else None])
     if any(re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", local) for n in names):
         return "a name of this machine or its user"
     return None
@@ -741,6 +790,14 @@ program see [a pinned installation](restricted-linux.md#a-pinned-installation), 
 """
 
 
+def plain(v):
+    """Words of the registry and of the sources, so that they stay words on the page. Otherwise a sentence that ends in
+    `<!--` hides its own exceptions."""
+    if isinstance(v, dict):
+        return {k: plain(w) for k, w in v.items()}
+    return [plain(w) for w in v] if isinstance(v, list) else re.sub(r"([\\`*\[\]|<>&~$])", r"\\\1", v) if isinstance(v, str) else v
+
+
 def link(path, text):
     return f"[{text}]({path[5:] if path.startswith('docs/') else '../' + path})"
 
@@ -761,7 +818,8 @@ def answer(c):
 def evidence_rows(c):
     e = c["evidence"]
     yield "lean", [link(t["proof"]["file"], f"`{t['proof']['name'].rsplit('.', 1)[-1]}`") + ", which says "
-                   + link(t["statement"]["file"], "this") for t in e["lean"]["found"]]
+                   + link(t["statement"]["file"], "this")
+                   + (" (a secondary statement, which only supports others)" if t["kind"] != "PRIMARY" else "") for t in e["lean"]["found"]]
     yield "static", [named(s["check"]) for s in e["static"]["found"]]
     yield "tests", [(named(s["suite"]) if s["suite"] in WHAT else link(s["file"], f"`{s['suite']}`"))
                     + ("; refusals tested: " + ", ".join(f"“{d}”" for d in s["denials"]) if s["denials"] else "") for s in e["tests"]["found"]]
@@ -771,6 +829,7 @@ def evidence_rows(c):
 
 def page(data, order):
     """docs/security.md from the stable part."""
+    data = plain(data)
     out = [HEAD, "## The questions\n\n| Question | Short answer | Exceptions |\n|---|---|---|\n"]
     for key in order:
         c = data["claims"][key]
@@ -787,6 +846,9 @@ def page(data, order):
             out.append(f"* **May still differ:** {' '.join(c['permitted_differences'])}\n")
         parts = [f"{p['id']}, “{p['promise']}”, {SAID[p['verdict']]}" for p in c["properties"]]
         out.append(f"* **Part of these promises** of the {link('docs/property-map.md', 'property map')}: {'; '.join(parts)}.\n")
+        if c["dependencies"]:
+            others = ", ".join(f"[{d}](#{d.replace('.', '')})" for d in c["dependencies"])
+            out.append(f"* **Holds only together with:** {others}.\n")
         for reason in c["refused"]:
             out.append(f"* **Refused:** {reason}.\n")
         out.append("\n| Evidence | What there is |\n|---|---|\n")
@@ -803,13 +865,15 @@ def page(data, order):
 
 
 def broken_links(text, folder):
-    """Links of a page that lead nowhere in this repository."""
+    """Links of a page that lead nowhere in this repository, also those to a file that only this checkout has."""
+    known = set(git("ls-files", "-z").split("\0"))
     def headings(t):
         return {re.sub(r"[^\w\- ]", "", h.lower()).replace(" ", "-") for h in re.findall(r"^#+ (.*)$", t, re.M)}
-    for target in re.findall(r"\]\(([^)]*)\)", text):
+    for target in re.findall(r"(?<!\\)\]\(([^)]*)\)", text):
         path, _, anchor = target.partition("#")
         file = folder / path
-        if path and (not file.resolve().is_relative_to(ROOT) or not file.is_file()):
+        if path and (not file.resolve().is_relative_to(ROOT) or not file.is_file()
+                     or Path(os.path.normpath(file)).relative_to(ROOT).as_posix() not in known):
             yield target
         elif anchor and anchor not in headings(file.read_text(encoding="utf-8") if path else text):
             yield target
@@ -870,7 +934,7 @@ def record(path, names):
             raise Refused("the checkout changed during the check")
         if entry["status"] == "failed":
             failed = True
-            sys.stderr.write(text)
+            sys.stderr.write(public(text))
         old = [e for e in old if (e["check"], e["platform"]) != (name, here["platform"])] + [{**entry, **here}]
         old.sort(key=lambda e: (e["check"], e["platform"], e["revision"]))
         path.write_text(json.dumps({"schema": 1, "results": old}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
@@ -942,15 +1006,19 @@ def main():
             raise Refused(f"the report would contain {problem}")
         wanted = pages(report, list(x["registry"]["claims"]))
     except (Refused, ValueError, OSError) as e:
-        print(f"security-report: {e}", file=sys.stderr)
+        print(f"security-report: {public(e)}", file=sys.stderr)
         return 2
-    if args.json:
-        args.json.write_text(json.dumps(report, indent=1, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8",
-                             newline="\n")
-    if args.write:
-        for name in stale(wanted):
-            (ROOT / name).write_bytes(wanted[name].encode())
-            print(f"security-report: wrote {name}")
+    try:
+        if args.json:
+            args.json.write_text(json.dumps(report, indent=1, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8",
+                                 newline="\n")
+        if args.write:
+            for name in stale(wanted):
+                (ROOT / name).write_bytes(wanted[name].encode())
+                print(f"security-report: wrote {name}")
+    except OSError as e:
+        print(f"security-report: {public(e)}", file=sys.stderr)
+        return 2
     old = stale(wanted) if args.check else []
     for name in old:
         print(f"error: {name} is out of date; run python3 -I scripts/security-report.py --write", file=sys.stderr)
