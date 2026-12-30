@@ -27,6 +27,11 @@
   refused with `Error.unsupported`, and the field does not list the action. A right guess for the whole password left the caret in
   its place and a wrong one did not. The screen reader bridges never offered it. A test that filled a password this way now has to
   type: focus the field and send `.text (.commit "…")`, as `App.type` of `UITest` does.
+* **Changed, all text fields:** only a view that the program has made after its last message can replace the text of a field. If
+  `scene` fails, for example because a title is too long, the old windows stay, and a field keeps what the user typed,
+  with its caret and its undo history, until the next view that can be made. Until now the next redraw put the old text back.
+  In a `SecureField` this showed whether a character was typed again. A refused edit goes back to the text of
+  the program as before. A text field made by hand without `onChange` sends no message, so it now keeps what was typed.
 * **Changed:** after the window or the connection is lost, the turns that are left have the same limits as all others. A program that
   still adds commands above a limit then ends with that error. In the embedding, `.native (.window .closed)` can be refused
   for this reason; then drop the session.

@@ -144,8 +144,8 @@ theorem magnify_owner : Spec.magnify_owner := by
     rw [show (Route.batch cfg s now [raw]).state.stream = _ from stream,
       step_reset lim s.stream raw lost] at open'
     exact Option.not_isSome_iff_eq_none.mp fun some => by cases open' some
-  · intro root out
-    obtain ⟨pinch,stream,follows⟩ := Route.present_follows cfg s now root
+  · intro root fresh out
+    obtain ⟨pinch,stream,follows⟩ := Route.present_follows (fresh := fresh) cfg s now root
     refine ⟨follows,?_,?_⟩
     · intro followed some
       rw [stream]

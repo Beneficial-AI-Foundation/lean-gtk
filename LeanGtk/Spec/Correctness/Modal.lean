@@ -25,10 +25,10 @@ def modal_focus : Prop :=
 Presenting an open sheet with its focus policy immediately clears owners
 outside the front panel, before any further input is dispatched (H-5). -/
 def modal_present : Prop :=
-  ∀ (μ α : Type) (lim : Limits) (root : LaidOut μ lim) (cfg : Route.Config μ lim α) s time,
+  ∀ (μ α : Type) (lim : Limits) (root : LaidOut μ lim) (cfg : Route.Config μ lim α) s time fresh,
     let policy := {cfg with focusable := Sheet.focusable root cfg.focusable}
     (ModalScope.panel (Sheet.front root) cfg.focusable).Valid
-      (Route.present policy s time root).state.focus
+      (Route.present policy s time root fresh).state.focus
 
 /-- PRIMARY SPEC
 A press on an alert default allowed by host routing requires an uninterrupted

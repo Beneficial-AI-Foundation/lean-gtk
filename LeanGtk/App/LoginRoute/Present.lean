@@ -7,7 +7,7 @@ A new view of the program reaches the router. The views are looked up again: the
 follows a pinch, the one whose gesture is open, the one under the pointer and the one with the keyboard. Views that are gone
 are told, and those that are new. The private text of a view decides about none of this, with one exception. The editor
 stays only if its text is that of the view. Else a new one is made, and the caret goes to the end of the text. So
-`State.keepsText` has to be equal in both runs.
+`State.keepsText` has to be equal in both runs. A view that is not fresh compares nothing.
 
 The general part is in `App/LoginRoute/Dispatch.lean`. No running code uses this module. -/
 
@@ -189,44 +189,86 @@ theorem refreshContest_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg
 
 /-! ## What stays until the keyboard is given -/
 
-/-- The same tree, views and editor. -/
-private def Stands (a b : State μ lim α) : Prop := a.root = b.root ∧ a.session = b.session ∧ a.editor = b.editor
+namespace Editors
 
-private theorem Stands.trans {a b c : State μ lim α} (x : Stands a b) (y : Stands b c) : Stands a c :=
-  ⟨x.1.trans y.1,x.2.1.trans y.2.1,x.2.2.trans y.2.2⟩
+/-- Changing or forgetting each editor changes or forgets the one that is found. -/
+theorem lookup_filterMap (m : Editors lim) (f : Lifecycle.Owner → EditorInput.State lim → Option (EditorInput.State lim))
+    (o : Lifecycle.Owner) : (m.filterMap f).lookup o = (m.lookup o).bind (f o) := by
+  have one := m.distinct
+  unfold lookup filterMap
+  dsimp only
+  generalize m.entries = xs at one
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    obtain ⟨q,e⟩ := x
+    simp only [List.map_cons,List.nodup_cons] at one
+    have ih := ih one.2
+    by_cases same : o = q
+    · subst same
+      have gone : List.lookup o xs = none := by
+        rw [List.lookup_eq_none_iff]
+        intro p mem
+        exact bne_iff_ne.mpr fun eq => one.1 (List.mem_map.mpr ⟨p,mem,eq.symm⟩)
+      rw [gone] at ih
+      cases got : f o e with
+      | none => simpa [List.filterMap_cons,List.lookup_cons,got] using ih
+      | some => simp [got]
+    · have other : (o == q) = false := beq_eq_false_iff_ne.mpr same
+      cases got : f q e <;> simpa [List.filterMap_cons,List.lookup_cons,got,other] using ih
 
-private theorem Stands.refl (a : State μ lim α) : Stands a a := ⟨rfl,rfl,rfl⟩
+end Editors
 
-private theorem cancel_stands (cfg : Config μ lim α) (s : State μ lim α) : Stands (cancelContest cfg s).state s := by
+/-- The text, the caret, the selection and all steps of the history of an editor of several lines. -/
+def State.written (s : State μ lim α) (o : Lifecycle.Owner) : Option (EditCommands.History lim) :=
+  (s.multiline.lookup o).map (·.edits.history)
+
+/-- The same tree and views, the same editor of one line, and the same texts, carets and histories of the others,
+and the same choice of the keyboard. -/
+def Stands (a b : State μ lim α) : Prop :=
+  a.root = b.root ∧ a.session = b.session ∧ a.editor = b.editor ∧ (∀ o, a.written o = b.written o) ∧ a.focus = b.focus
+
+theorem Stands.trans {a b c : State μ lim α} (x : Stands a b) (y : Stands b c) : Stands a c :=
+  ⟨x.1.trans y.1,x.2.1.trans y.2.1,x.2.2.1.trans y.2.2.1,fun o => (x.2.2.2.1 o).trans (y.2.2.2.1 o),x.2.2.2.2.trans y.2.2.2.2⟩
+
+theorem Stands.refl (a : State μ lim α) : Stands a a := ⟨rfl,rfl,rfl,fun _ => rfl,rfl⟩
+
+/-- The end of a gesture. -/
+theorem cancel_stands (cfg : Config μ lim α) (s : State μ lim α) : Stands (cancelContest cfg s).state s := by
   unfold cancelContest advance
   cases s.contest <;> exact .refl _
 
-private theorem multiline_stands (cfg : Config μ lim α) (s : State μ lim α) (e : Event) (o : Option Lifecycle.Owner) :
-    Stands (multilineInput cfg s e o).2.state s := by
-  simp only [multilineInput,Id.run,pure]
-  repeat' split
-  all_goals exact ⟨rfl,rfl,rfl⟩
-
-private theorem notify_stands (cfg : Config μ lim α) (s : State μ lim α) (d : Grab.Delivery μ lim) :
-    Stands (notify cfg s d).state s := by
+private theorem notify_stands (cfg : Config μ lim α) (s : State μ lim α) {d : Grab.Delivery μ lim} {b : UInt8}
+    (cancel : d.signal = .cancel b) : Stands (notify cfg s d).state s := by
   unfold notify
+  rw [cancel]
   dsimp only
-  repeat' split
+  split
+  · exact .refl _
+  split
+  · refine ⟨rfl,rfl,rfl,fun o => ?_,rfl⟩
+    simp only [State.written,Editors.lookup_filterMap]
+    cases s.multiline.lookup o with
+    | none => rfl
+    | some ed =>
+      simp only [Option.bind_some,Option.map_some]
+      split <;> rfl
   all_goals first
-    | exact ⟨rfl,rfl,rfl⟩
-    | exact multiline_stands ..
+    | contradiction
+    | exact .refl _
 
 private theorem delivery_stands (cfg : Config μ lim α) (c : Grab.Context μ lim) (s : State μ lim α)
     {d : Grab.Delivery μ lim} {b : UInt8} (cancel : d.signal = .cancel b) : Stands (delivery cfg c s d).state s := by
   unfold delivery
   rw [cancel]
-  exact (notify_stands ..).trans ((cancel_stands ..).trans ⟨rfl,rfl,rfl⟩)
+  exact (notify_stands _ _ cancel).trans ((cancel_stands ..).trans ⟨rfl,rfl,rfl,fun _ => rfl,rfl⟩)
 
-private theorem dispatch_stands (cfg : Config μ lim α) (c : Grab.Context μ lim) (s : State μ lim α) {k : Option Grab.Token}
+/-- Deliveries that only tell of a cancelled press. -/
+theorem dispatch_stands (cfg : Config μ lim α) (c : Grab.Context μ lim) (s : State μ lim α) {k : Option Grab.Token}
     (b : Grab.Batch μ lim k) (cancels : ∀ x ∈ b.deliveries, ∃ n, x.signal = .cancel n) :
     Stands (dispatch cfg c s b).state s := by
   unfold dispatch
-  have start : Stands ({state := {s with grab := b.state}} : Output μ lim α).state s := ⟨rfl,rfl,rfl⟩
+  have start : Stands ({state := {s with grab := b.state}} : Output μ lim α).state s := ⟨rfl,rfl,rfl,fun _ => rfl,rfl⟩
   revert start cancels
   generalize ({state := {s with grab := b.state}} : Output μ lim α) = o
   generalize b.deliveries = ds
@@ -237,27 +279,29 @@ private theorem dispatch_stands (cfg : Config μ lim α) (c : Grab.Context μ li
     obtain ⟨n,cancel⟩ := cancels d (.head _)
     exact ih _ (fun x mem => cancels x (.tail _ mem)) ((delivery_stands cfg c o.state cancel).trans start)
 
-private theorem refresh_stands (cfg : Config μ lim α) (c : Grab.Context μ lim) (s : State μ lim α) :
+/-- A gesture that is looked up again. -/
+theorem refresh_stands (cfg : Config μ lim α) (c : Grab.Context μ lim) (s : State μ lim α) :
     Stands (refreshContest cfg c s).state s := by
   unfold refreshContest
   repeat' split
   · exact .refl _
   · exact cancel_stands ..
-  · exact ⟨rfl,rfl,rfl⟩
+  · exact ⟨rfl,rfl,rfl,fun _ => rfl,rfl⟩
 
 private theorem hover_stands (cfg : Config μ lim α) (s : State μ lim α) (n : Option (Grab.Recipient μ lim)) (m y : Bool)
     (p : Option Point) : Stands (hover cfg s n m y p).state s := by
   unfold hover
   dsimp only
   repeat' split
-  all_goals exact ⟨rfl,rfl,rfl⟩
+  all_goals exact ⟨rfl,rfl,rfl,fun _ => rfl,rfl⟩
 
-private theorem track_stands (cfg : Config μ lim α) (s : State μ lim α) (p : Option Point) :
+/-- The view under the pointer, found again. -/
+theorem track_stands (cfg : Config μ lim α) (s : State μ lim α) (p : Option Point) :
     Stands (track cfg s p).state s := by
   unfold track
   split
-  · exact (hover_stands ..).trans ⟨rfl,rfl,rfl⟩
-  · exact (hover_stands ..).trans ⟨rfl,rfl,rfl⟩
+  · exact (hover_stands ..).trans ⟨rfl,rfl,rfl,fun _ => rfl,rfl⟩
+  · exact (hover_stands ..).trans ⟨rfl,rfl,rfl,fun _ => rfl,rfl⟩
 
 /-! ## A new view -/
 
@@ -309,15 +353,15 @@ private def regrabbed (cfg : Config μ lim α) (s : State μ lim α) (root : Lai
   let repaired := Grab.repair {root,session := (Lifecycle.step s.session (some root.source)).1,accept := cfg.accept} s.grab
   if repaired.state.any fun h => !stays cfg s root h.recipient then Grab.finish s.grab else repaired
 
-private theorem present_eq (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) :
-    present cfg s now root =
+private theorem present_eq (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) (fresh : Bool) :
+    present cfg s now root fresh =
       let next := installed cfg s now root
       let ctx : Grab.Context μ lim := {root,session := next.session,accept := cfg.accept}
       let result := regrabbed cfg s root
       let a := dispatch cfg ctx next result
       let b := refreshContest cfg ctx a.state
       let c := track cfg b.state s.pointer
-      let f := focusAt {c.state with scope := next.scope} s.focus true
+      let f := focusAt {c.state with scope := next.scope} s.focus fresh none true
       let out := merge a (merge b (merge c f))
       { out with
         state := { out.state with
@@ -335,8 +379,9 @@ private theorem pairs_refl {r : μ → μ → Prop} (refl : ∀ m, r m m) (xs : 
 /-- **`Route.present`.** A new view of the program. -/
 theorem present_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Config μ lim α} (blind : cfg.Blind)
     (unread : cfg.Unread) (focus : cfg.FocusBlind) {s t : State μ lim α} (same : s.Alike t) (now : Instant)
-    {x y : LaidOut μ lim} (trees : x.veil = y.veil) (keeps : s.keepsText x = t.keepsText y) :
-    (present cfg s now x).Alike r (present cfg t now y) := by
+    {x y : LaidOut μ lim} (trees : x.veil = y.veil) (fresh : Bool)
+    (keeps : fresh = true → s.keepsText x = t.keepsText y) :
+    (present cfg s now x fresh).Alike r (present cfg t now y fresh) := by
   have next := installed_alike focus same now trees
   have old := same.session
   have pointer : s.pointer = t.pointer := same.part (·.pointer)
@@ -413,7 +458,7 @@ theorem present_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Conf
       {c'.state with scope := (installed cfg t now y).scope} :=
     {hc.state with
       rest := congrArg (fun u : State μ lim α => {u with scope := (installed cfg t now y).scope}) hc.state.rest}
-  have f := focusAt_alike (r := r) ready t.focus true none ?_
+  have f := focusAt_alike (r := r) ready t.focus fresh none true ?_
   · have out := merge_alike ha (merge_alike hb (merge_alike hc f))
     revert out
     generalize merge a _ = o
@@ -450,10 +495,10 @@ theorem present_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Conf
           dragClaim := o'.state.dragClaim.filter fun k => Grab.token (regrabbed cfg t y).state == some k}) out.state.rest
         simp only [State.bare,drop,claim,token,activation] at this ⊢
         exact this }
-  · intro _ e k u v old old' view view' hidden kind secret own
+  · intro new e k u v old old' view view' hidden kind secret own
     dsimp only at old old' view view' own
-    rw [left.2.2] at old
-    rw [right.2.2] at old'
+    rw [left.2.2.1] at old
+    rw [right.2.2.1] at old'
     have moved : ({c.state with focus := (installed cfg t now y).scope.repair t.focus} : State μ lim α).Alike
         {c'.state with focus := (installed cfg t now y).scope.repair t.focus} :=
       {hc.state with rest := congrArg (fun u : State μ lim α =>
@@ -482,6 +527,7 @@ theorem present_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Conf
     rw [show s.editor = some e from old,show t.editor = some k from old'] at editors
     cases editors with
     | some alike =>
+    have keeps := keeps new
     unfold State.keepsText at keeps
     have a := here view (left.1.trans rfl)
     have b := here view' (right.1.trans rfl)

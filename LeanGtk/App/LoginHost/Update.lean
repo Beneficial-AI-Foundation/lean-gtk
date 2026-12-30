@@ -228,6 +228,7 @@ private def moved (w : State Unit μ lim) (animation : WindowAnimation.State × 
     cfg.context := {ctx with controls,env}
     dirty := w.dirty || reflow || scale.isSome || stagedDrag.isSome || animation.2 || scroll.dirty || !quiet ||
       controls != w.cfg.context.controls
+    renewal := w.renewal.heard (!quiet)
     focus := w.focus
     closing := w.closing || false || false}
 

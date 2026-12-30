@@ -275,7 +275,7 @@ theorem others_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Confi
     · exact .quiet same
     · split
       · rw [same.part (·.scope),same.part (·.focus)]
-        exact focusAt_alike same _ _ _ fun no => by cases no
+        exact focusAt_alike same _ _ _ _ fun no => by cases no
       · have next : (if k.down && (k.logical == .enter || k.logical == .space) then s.focus.map (·,k.physical)
             else s.keyboard) = if k.down && (k.logical == .enter || k.logical == .space) then t.focus.map (·,k.physical)
             else t.keyboard := by rw [same.part (·.focus),same.part (·.keyboard)]

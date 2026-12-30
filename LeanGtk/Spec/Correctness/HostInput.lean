@@ -64,7 +64,7 @@ def host_activation : Prop :=
     s.route.activation = Activation.replay lim history →
     (Host.input p model cfg s e).state.route.activation =
       Activation.replay lim (history ++ Host.actions s e) ∧
-    ∀ root, (Host.present cfg (p.subscriptions model) s root).state.route.activation =
+    ∀ root fresh, (Host.present cfg (p.subscriptions model) s root fresh).state.route.activation =
       s.route.activation.tick lim s.clock.now
 
 /-- PRIMARY SPEC
@@ -72,8 +72,8 @@ A presentation cancels exactly the jobs whose ownership expired. Deferred
 callbacks still require live ownership at delivery (V-2, V-9). -/
 def host_tasks : Prop :=
   ∀ (μ : Type) (lim : Limits) (cfg : Host.Config μ lim) (subs : List (Sub μ))
-      (s : Host.State μ lim) (root : LaidOut μ lim),
-    let out := Host.present cfg subs s root
+      (s : Host.State μ lim) (root : LaidOut μ lim) (fresh : Bool),
+    let out := Host.present cfg subs s root fresh
     let session := (Lifecycle.step s.route.session (some root.source)).1
     out.state.route.session = session ∧
     (∀ j, j ∈ out.state.commands.jobs ↔ j ∈ s.commands.jobs ∧ Commands.live session j.owner) ∧

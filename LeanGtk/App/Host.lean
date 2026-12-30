@@ -361,13 +361,15 @@ theorem clock_clips (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ l
   split <;> rfl
 
 /-- Advance the committed lifetime roster, retire dead tasks and synchronize
-subscriptions. Every presentation rechecks secure dwell and pointer ownership. -/
+subscriptions. Every presentation rechecks secure dwell and pointer ownership. `fresh` is that of `Route.present`. -/
 def present (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
-    (root : LaidOut μ lim) : Output μ lim :=
-  let r := Route.present (routing cfg subs) s.route s.clock.now root
+    (root : LaidOut μ lim) (fresh : Bool := true) : Output μ lim :=
+  let r := Route.present (routing cfg subs) s.route s.clock.now root fresh
   let (commands,dead) := Commands.cancelDead r.state.session s.commands
   let (next,blocked) := register {s with commands} subs
   report {routed next r with cancelTasks := dead} blocked
+
+variable {fresh : Bool}
 
 /-- End all lifetimes and retire every outstanding task, effect and timer.
 Keep monotone id counters so a late response cannot match a new request. -/
@@ -629,7 +631,7 @@ theorem present_queue (cfg : Config μ lim) (old subs : List (Sub μ)) (s : Stat
     (news : List μ) (ratio : Option Rat) (root : LaidOut μ lim) :
     let told := enqueue s news
     let moved := rescale cfg old told.state ratio
-    let shown := present cfg subs moved.state root
+    let shown := present cfg subs moved.state root fresh
     let cancelled := match ratio with
       | none => []
       | some k => (Route.rescale (routing cfg old) s.route k).emissions
@@ -640,10 +642,10 @@ theorem present_queue (cfg : Config μ lim) (old subs : List (Sub μ)) (s : Stat
           fun x => ⟨x.1,none,x.2⟩) := by
   have shown (t : State μ lim) (route : Route.State μ lim SecureAction.State)
       (same : t.route = route) (clock : t.clock = s.clock) :
-      let xs := (Route.present (routing cfg subs) route s.clock.now root).emissions.map
+      let xs := (Route.present (routing cfg subs) route s.clock.now root fresh).emissions.map
         fun x => Pending.mk x.1 none x.2
-      (present cfg subs t root).state.queue.items = (offer t xs).state.queue.items ∧
-      (present cfg subs t root).retry = (offer t xs).retry := by
+      (present cfg subs t root fresh).state.queue.items = (offer t xs).state.queue.items ∧
+      (present cfg subs t root fresh).retry = (offer t xs).retry := by
     subst same
     rw [← clock]
     have queue (u : State μ lim) : (register u subs).1.queue = u.queue := by
@@ -654,35 +656,36 @@ theorem present_queue (cfg : Config μ lim) (old subs : List (Sub μ)) (s : Stat
     simp only [present,report_state,retry,routed,enqueueTransactions,offer,queue]
     exact ⟨trivial,trivial⟩
   intro told moved sh cancelled route
+  rw [← Route.present_emissions (fresh := fresh)]
   let ns : List (Pending μ) := news.map ({message := ·})
   cases ratio with
   | none =>
     obtain ⟨q,r⟩ := shown told.state s.route rfl rfl
     have two := offer_twice s told.state ns
-      ((Route.present (routing cfg subs) s.route s.clock.now root).emissions.map
+      ((Route.present (routing cfg subs) s.route s.clock.now root fresh).emissions.map
         fun x => Pending.mk x.1 none x.2) rfl
-    show (present cfg subs told.state root).state.queue.items.toList ++
-      (told.retry ++ [] ++ (present cfg subs told.state root).retry) = _
+    show (present cfg subs told.state root fresh).state.queue.items.toList ++
+      (told.retry ++ [] ++ (present cfg subs told.state root fresh).retry) = _
     rw [q,r,two.1,List.append_nil]
     refine (congrArg (_ ++ ·) two.2).trans ?_
     exact offer_order _ _
   | some k =>
     let xs := (Route.rescale (routing cfg old) s.route k).emissions.map
       fun x => Pending.mk x.1 none x.2
-    let ys := (Route.present (routing cfg subs) route s.clock.now root).emissions.map
+    let ys := (Route.present (routing cfg subs) route s.clock.now root fresh).emissions.map
       fun x => Pending.mk x.1 none x.2
     obtain ⟨q,r⟩ := shown moved.state route rfl rfl
     have one := offer_twice s told.state ns xs rfl
     have two := offer_twice s moved.state (ns ++ xs) ys (Eq.trans rfl one.1)
-    show (present cfg subs moved.state root).state.queue.items.toList ++
-      (told.retry ++ moved.retry ++ (present cfg subs moved.state root).retry) = _
+    show (present cfg subs moved.state root fresh).state.queue.items.toList ++
+      (told.retry ++ moved.retry ++ (present cfg subs moved.state root fresh).retry) = _
     rw [q,r,two.1,show told.retry ++ moved.retry = _ from one.2]
     refine (congrArg (_ ++ ·) two.2).trans ?_
     rw [offer_order,List.map_append,List.append_assoc]
 
 /-- Hit testing and accessibility both receive the supplied presentation. -/
 theorem present_root (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
-    (root : LaidOut μ lim) : (present cfg subs s root).state.route.root = some root := by
+    (root : LaidOut μ lim) : (present cfg subs s root fresh).state.route.root = some root := by
   simp only [present,report_state]
   rfl
 
@@ -690,9 +693,9 @@ theorem present_root (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ 
 can add a focus candidate or keep a callback alive. -/
 theorem present_registration (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
     (root : LaidOut μ lim) :
-    (present cfg subs s root).state.route.scope =
+    (present cfg subs s root fresh).state.route.scope =
       Focus.Scope.ofTree root (routing cfg subs).focusable ∧
-    (present cfg subs s root).state.route.session =
+    (present cfg subs s root fresh).state.route.session =
       (Lifecycle.step s.route.session (some root.source)).1 := by
   simp only [present,report_state]
   exact ⟨rfl,rfl⟩
@@ -704,7 +707,7 @@ theorem rescale_now (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ l
 
 /-- Subscription changes may clear the frame anchor but preserve the current sample. -/
 theorem present_now (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
-    (root : LaidOut μ lim) : (present cfg subs s root).state.clock.now = s.clock.now := by
+    (root : LaidOut μ lim) : (present cfg subs s root fresh).state.clock.now = s.clock.now := by
   simp only [present,report_state,register,arm]
   split <;> rfl
 
@@ -717,7 +720,7 @@ theorem close_now (cfg : Config μ lim) (s : State μ lim) :
 /-- A commit can expire tokens but cannot issue one. -/
 theorem present_activation (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
     (root : LaidOut μ lim) :
-    (present cfg subs s root).state.route.activation =
+    (present cfg subs s root fresh).state.route.activation =
       s.route.activation.tick lim s.clock.now := by
   simp only [present,report_state]
   rfl
@@ -735,7 +738,7 @@ theorem input_anchored (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ l
 
 /-- After a presentation the owner of a grab is a view of the new tree. -/
 theorem present_anchored (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
-    (root : LaidOut μ lim) : (present cfg subs s root).state.route.Anchored := by
+    (root : LaidOut μ lim) : (present cfg subs s root fresh).state.route.Anchored := by
   simp only [present,report_state]
   exact (Route.present_anchored (routing cfg subs) s.route s.clock.now root).2
 
@@ -768,8 +771,8 @@ theorem input_hold (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim) 
 
 /-- A presentation stores the grab of the router. -/
 theorem present_grab (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
-    (root : LaidOut μ lim) : (present cfg subs s root).state.route.grab =
-      (Route.present (routing cfg subs) s.route s.clock.now root).state.grab := by
+    (root : LaidOut μ lim) : (present cfg subs s root fresh).state.route.grab =
+      (Route.present (routing cfg subs) s.route s.clock.now root fresh).state.grab := by
   simp only [present,report_state]
   rfl
 
@@ -823,7 +826,7 @@ theorem replay_input (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim
 /-- Installed snapshots use the precise lifecycle session for task cancellation. -/
 theorem present_tasks (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
     (root : LaidOut μ lim) :
-    let out := present cfg subs s root
+    let out := present cfg subs s root fresh
     let session := (Lifecycle.step s.route.session (some root.source)).1
     out.state.route.session = session ∧
       (∀ j, j ∈ out.state.commands.jobs ↔ j ∈ s.commands.jobs ∧ Commands.live session j.owner) ∧
@@ -858,7 +861,7 @@ theorem input_stream (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim
 
 /-- Presenting a view preserves the stream, including after grab repair. -/
 theorem present_stream (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
-    (root : LaidOut μ lim) : (present cfg subs s root).state.route.stream = s.route.stream := by
+    (root : LaidOut μ lim) : (present cfg subs s root fresh).state.route.stream = s.route.stream := by
   simp only [present,report_state]
   exact (Route.present_follows (routing cfg subs) s.route s.clock.now root).2.1
 
@@ -919,7 +922,7 @@ theorem input_pointer (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ li
 /-- A published view is one observation of its tree, by the resting pointer at the last clock sample. -/
 theorem present_watch (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
     (root : LaidOut μ lim) :
-    (present cfg subs s root).state.route.watch =
+    (present cfg subs s root fresh).state.route.watch =
       Route.seen (routing cfg subs)
         (some {root, session := (Lifecycle.step s.route.session (some root.source)).1
                accept := cfg.routing.accept})
@@ -943,13 +946,13 @@ theorem rescale_watch (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ
 press. A protected holder that it leaves is not covered in the new tree. -/
 theorem present_hold (cfg : Config μ lim) (subs news : List (Sub μ)) (s : State μ lim) (ratio : Option Rat)
     (root : LaidOut μ lim) :
-    let post := (present cfg news (rescale cfg subs s ratio).state root).state.route
+    let post := (present cfg news (rescale cfg subs s ratio).state root fresh).state.route
     post.grab = none ∨ post.hold = s.route.hold ∧
       ∀ k, Grab.token s.route.grab = some k → (k.owner.id.secureDefault || cfg.routing.secure k.owner.id) = true →
         SecureAction.Uncovered root k.owner.id := by
   simp only [present,report_state]
-  change (Route.present (routing cfg news) _ _ root).state.grab = none ∨
-    (Route.present (routing cfg news) _ _ root).state.hold = _ ∧ _
+  change (Route.present (routing cfg news) _ _ root fresh).state.grab = none ∨
+    (Route.present (routing cfg news) _ _ root fresh).state.hold = _ ∧ _
   rcases Route.present_hold (routing cfg news) (rescale cfg subs s ratio).state.route
     (rescale cfg subs s ratio).state.clock.now root with gone | ⟨same,over⟩
   · exact .inl gone
@@ -975,6 +978,12 @@ theorem close_watch (cfg : Config μ lim) (s : State μ lim) :
 theorem close_grab (cfg : Config μ lim) (s : State μ lim) : (close cfg s).state.route.grab = none := by
   simp only [close,arm]
   split <;> rfl
+
+/-- A new view reaches the router, and nothing else of the host changes the router with it. -/
+theorem present_route (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim) (root : LaidOut μ lim) :
+    (present cfg subs s root fresh).state.route =
+      (Route.present (routing cfg subs) s.route s.clock.now root fresh).state := by
+  simp only [present,report_state,routed,enqueueTransactions,offer]
 
 /-- A closed window presents nothing, and its lifetimes have ended. -/
 theorem close_route (cfg : Config μ lim) (s : State μ lim) :
@@ -1201,10 +1210,10 @@ theorem clock_says [Unicode.LineEndsAlone] (given : cfg.routing.Gives Q) (heard 
 
 theorem present_says [Unicode.LineEndsAlone] (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) (gives : ∀ h, P h → h.Gives Q)
     {s : State μ lim} (h : s.Every P Q) {root : LaidOut μ lim} (new : root.Every P) :
-    (present cfg subs s root).Says P Q := by
-  have out := Route.present_says (routing_gives given heard) gives h.1.1 s.clock.now new
+    (present cfg subs s root fresh).Says P Q := by
+  have out := Route.present_says (fresh := fresh) (routing_gives given heard) gives h.1.1 s.clock.now new
   have kept := routed_says (register_every heard
-    (s := {s with commands := (Commands.cancelDead (Route.present (routing cfg subs) s.route s.clock.now root).state.session
+    (s := {s with commands := (Commands.cancelDead (Route.present (routing cfg subs) s.route s.clock.now root fresh).state.session
       s.commands).1}) h) out (Route.present_seated _ _ _ _)
   unfold present
   exact report_says (by exact kept) _

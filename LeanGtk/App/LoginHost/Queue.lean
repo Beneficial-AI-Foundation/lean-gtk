@@ -345,9 +345,9 @@ theorem installed_alike (subs : List (Sub μ)) (same : s.Alike r t)
 /-- **`Host.present`** from alike results of the router. That the results of the router are alike asks for
 `Route.State.keepsText`, which the caller has to give. -/
 theorem present_alike (cfg : Config μ lim) (subs : List (Sub μ)) (same : s.Alike r t) {x y : LaidOut μ lim}
-    (route : (Route.present (routing cfg subs) s.route s.clock.now x).Alike r
-      (Route.present (routing cfg subs) t.route t.clock.now y)) :
-    (present cfg subs s x).Alike r (present cfg subs t y) := installed_alike subs same route
+    (fresh : Bool) (route : (Route.present (routing cfg subs) s.route s.clock.now x fresh).Alike r
+      (Route.present (routing cfg subs) t.route t.clock.now y fresh)) :
+    (present cfg subs s x fresh).Alike r (present cfg subs t y fresh) := installed_alike subs same route
 
 /-! ## The next wake-up -/
 

@@ -25,8 +25,8 @@ inductive Call (μ : Type) (lim : Limits) where
   | pasted (ticket : Nat) (text : String)
   /-- The clock is read (`Route.clock`). -/
   | clock (now : Instant)
-  /-- A new view of the program (`Route.present`). -/
-  | present (now : Instant) (tree : LaidOut μ lim)
+  /-- A view of the program (`Route.present`). It is `fresh` if the program has made it after its last message. -/
+  | present (now : Instant) (tree : LaidOut μ lim) (fresh : Bool)
   /-- The clipboard refuses a cut (`Route.refusedCut`). Without a text to cut nothing happens. -/
   | refused (now : Instant) (k : KeyEvent)
   /-- The program or an assistive tool asks for the focus (`Route.requestFocus`). -/
@@ -44,7 +44,7 @@ def call (cfg : Config μ lim α) (s : State μ lim α) : Call μ lim → Output
   | .lost now => cancelPointer cfg s now
   | .pasted ticket text => Route.pasted cfg s ticket text
   | .clock now => Route.clock cfg s now
-  | .present now tree => Route.present cfg s now tree
+  | .present now tree fresh => Route.present cfg s now tree fresh
   | .refused now k => match hit : cutTarget? s k with
     | some f => refusedCut cfg s now k f hit
     | none => {state := s}
@@ -63,8 +63,9 @@ inductive CallAlike (cfg : Config μ lim α) (s t : State μ lim α) : Call μ l
       CallAlike cfg s t (.pasted ticket x) (.pasted ticket y)
   | clock (now : Instant) : CallAlike cfg s t (.clock now) (.clock now)
   /-- The editor of the password stays in both or in neither (`State.keepsText`). -/
-  | present (now : Instant) {x y : LaidOut μ lim} (trees : x.veil = y.veil) (keeps : s.keepsText x = t.keepsText y) :
-      CallAlike cfg s t (.present now x) (.present now y)
+  | present (now : Instant) {x y : LaidOut μ lim} (trees : x.veil = y.veil) (fresh : Bool)
+      (keeps : fresh = true → s.keepsText x = t.keepsText y) :
+      CallAlike cfg s t (.present now x fresh) (.present now y fresh)
   | refused (now : Instant) (k : KeyEvent) : CallAlike cfg s t (.refused now k) (.refused now k)
   | focus (id : NodeId) : CallAlike cfg s t (.focus id) (.focus id)
   | drag (pending : DragDrop.State lim) : CallAlike cfg s t (.drag pending) (.drag pending)
@@ -87,7 +88,7 @@ theorem CallAlike.refl (cfg : Config μ lim α) (s : State μ lim α) : ∀ a, C
   | .lost now => .lost now
   | .pasted ticket x => .pasted ticket (.refl s ticket x)
   | .clock now => .clock now
-  | .present now _ => .present now rfl rfl
+  | .present now _ fresh => .present now rfl fresh fun _ => rfl
   | .refused now k => .refused now k
   | .focus id => .focus id
   | .drag pending => .drag pending
@@ -103,7 +104,7 @@ structure State.Ready (P : Handlers μ → Prop) (s : State μ lim α) : Prop wh
 
 /-- A new view has handlers with the property, and is plain. -/
 def Call.Fits (P : Handlers μ → Prop) : Call μ lim → Prop
-  | .present _ tree => tree.Every P ∧ tree.Plain
+  | .present _ tree _ => tree.Every P ∧ tree.Plain
   | _ => True
 
 variable {r : μ → μ → Prop} {cfg : Config μ lim α} {s t : State μ lim α}
@@ -131,7 +132,7 @@ theorem call_alike [Unicode.LineEndsAlone] (refl : ∀ m, r m m) (blind : cfg.Bl
   | lost now => exact cancelPointer_alike refl blind unread same now
   | pasted ticket paste => exact pasted_alike refl blind same left.every right paste
   | clock now => exact clock_alike refl unread blind.tells same now
-  | present now trees keeps => exact present_alike refl blind unread focus same now trees keeps
+  | present now trees fresh keeps => exact present_alike refl blind unread focus same now trees fresh keeps
   | refused now k =>
     have both := cutTarget_alike same k
     unfold call
@@ -161,9 +162,9 @@ theorem call_ready [Unicode.LineEndsAlone] {P : Handlers μ → Prop} (ready : s
       pasted_seated cfg s ticket text ready.seated,shown (pasted_shows cfg s ticket text).1.1⟩
   | clock now => exact ⟨(clock_says given gives ready.every now).1,clock_seated cfg s now ready.seated,
       shown (clock_shows cfg s now).1.1⟩
-  | present now tree =>
+  | present now tree fresh =>
     refine ⟨(present_says given gives ready.every now fits.1).1,present_seated cfg s now tree,fun root at_ => ?_⟩
-    have : (Route.present cfg s now tree).state.root = some tree := (present_anchored cfg s now tree).1
+    have : (Route.present cfg s now tree fresh).state.root = some tree := (present_anchored cfg s now tree).1
     cases this.symm.trans at_
     exact fits.2
   | refused now k =>
