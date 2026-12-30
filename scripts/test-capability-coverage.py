@@ -141,7 +141,7 @@ REVIEWED = (
      "State.acceptsDrops State.dropDrive State.submit beginSelection State.clipboard finishSelection "
      "startRestricted State.permitClaim completeBatch ClaimFrame Output.piece Output.offer Output.withdraw "
      "State.grant State.settle State.stop terminal refusal startScoped startProfile",
-     "6da008f14c9ff00537d964b5199845083ca889e29d929c096dcaf9df859d05f6"),
+     "e8413c87137c667d4adf4ec6196b7c06ef8ce5b4a45b1ac0c86136516ac9ea0c"),
     (X11 + "Windows", "State.submitSelection State.pollSelection State.setXdnd State.pollXdnd "
      "State.driveXdnd State.withdrawClaim State.poll",
      "d67b72ce396ece97ba3a55ba6aa662475a8f76b340de06c31f21cf4b1247b681"),

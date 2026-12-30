@@ -29,9 +29,10 @@ open Win Win.Loop
 C-1, H-10. When it is the turn of a paste into a text field, the loop reads the clipboard with the same
 bound as for a paste by the program. The one answer of the shim ends the read, whatever it is, and the run
 goes on. A text within the limits waits for the router with the ticket of the request. Too much text is
-counted as one refusal and gives no text. No answer, which stands for a clipboard that is empty, has no text
-or is held by another program, gives no text either. In every case this paste is no longer waiting, the
-others are, and no message for the program is made. -/
+counted as one refusal and gives no text. The reason of this refusal is always the same, because the real
+one has the size of the text, and that would tell something about a password. No answer, which stands for a
+clipboard that is empty, has no text or is held by another program, gives no text either. In every case this
+paste is no longer waiting, the others are, and no message for the program is made. -/
 def win_field_paste_read : Prop :=
   ∀ (σ μ ε ρ τ : Type) (lim : Limits) (s : State σ μ ε ρ τ lim) (t : Instant) (most : Nat)
     (resume : Option ByteArray → Result (State σ μ ε ρ τ lim)) (ticket : Nat),
@@ -40,7 +41,7 @@ def win_field_paste_read : Prop :=
       n.answers = s.answers ∧ s.tickets = ticket :: n.tickets ∧
       match bytes.map (Clipboard.paste lim) with
       | some (.ok text) => n.texts = s.texts ++ [(ticket, text)] ∧ n.stats = s.stats
-      | some (.error e) => n.texts = s.texts ∧ n.stats = s.stats.refuse [e]
+      | some (.error _) => n.texts = s.texts ∧ n.stats = s.stats.refuse [LeanGtk.Clipboard.noText]
       | none => n.texts = s.texts ∧ n.stats = s.stats
 
 /-- PRIMARY SPEC

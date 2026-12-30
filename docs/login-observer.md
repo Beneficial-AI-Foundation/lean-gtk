@@ -14,11 +14,12 @@ what he may learn from it, and which of this is proved, tested or open. The prog
 > field shows and where the caret stands. He learns the number, order and kind of the inputs, and whether the
 > check accepted the password. He does not learn which characters were typed.
 
-This is **not yet proved** for a whole run. L1 to L7 are repaired, with the rest that L4 names below.
+This is **not yet proved** for a whole run. L1 to L8 are repaired, with the rest that L4 names below.
 
 ## Leaks found
 
-L1 to L4 have a test in the suite `app.login.channels` that fails with the old code. L6 and L7 have one in `app.login.relation`,
+L1 to L4 have a test in the suite `app.login.channels` that fails with the old code. L6 and L7 have one in `app.login.relation`, L8 has one
+in `x11.scopedClipboard`, `wayland.clipboard` and `win.clipboard`,
 and `app.old-view` tests their repairs, L6 for every kind of field.
 
 | | What was visible | Repair |
@@ -30,6 +31,7 @@ and `app.old-view` tests their repairs, L6 for every kind of field.
 | L5 | `Windows.Input.assist` could set the value of a password field. If the new value was the text that the field held, the editor stayed, with its caret and its undo history. Any other value gave a new editor with the caret at the end. So one attempt showed whether a guess for the whole password was right. | Repaired in `A11y.supports`: a field for a secret does not offer `setValue`. The request is refused for every value alike, and the program stays as it was (`secret_assist`). No bridge reached it before: AT-SPI, AppKit and UI Automation refuse to set a password. A host of its own that calls `assist` could. |
 | L6 | If the program could not make its windows after an edit, the old ones stayed on the screen, with the password from before the edit. The next picture, for a caret that moved or an exposed window, compared the text of the editor with it. If they were equal the editor stayed, and otherwise it was made anew with the old password and the caret at the end. So whoever wrote over one character of a password saw whether it was the same one. The sign-in program did this if the title "Welcome, …" was longer than `Limits.paragraphBytes`. Any program with a `SecureField` whose `scene` can fail did it too. | Repaired in `Route.present`: only a view that the program has made after its last message may replace the text of an editor (`Runtime.Renewal`). An older view is drawn, but nothing is compared with it: from one view to the next it keeps every editor, in every run of every program (`editor_kept`). The next view that the program can make gives the field its text again. An editor that is made while an old view is on the screen is L7. |
 | L7 | A view that cannot be made leaves the old one on the screen, also if only this window was too large to draw. If the password field then lost the keyboard and got it back, its new editor began with the password of the old view. The next view that could be made compared the two. If they were equal the editor stayed, with its caret and its undo history, and otherwise it was made anew with the caret at the end. So again it showed whether the program's password was still the old one. | Repaired in `Route.present`: the router knows that the view on the screen is out of date (`State.behind`), and marks each editor that is made from it (`Editor.stale`). The next new view makes a marked editor of a secret again, without a comparison, whatever was typed since. Nothing but such a view removes the mark. This holds in every run of every program (`editor_renewed`). |
+| L8 | If the text of a paste was too long for the clipboard, the refusal named its size in bytes. With the number of characters, which is public, that tells how many of them are outside ASCII. The reason was in the receipts of the output and in `Stats.refusal`. This was so on X11, for every kind of launch, on Wayland and on Windows. | Repaired where the loops report it: when the read for a text field fails, for whatever reason, the reported reason is the fixed `Clipboard.noText`, as it was on macOS before (`x11_paste_silent`, `wayland_paste_checked`, `win_field_paste_read`, `mac_pasteboard_caller`). It is so for all fields. |
 
 The repairs of L3 and L4 are in [Event/SecretInput.lean](../LeanGtk/Event/SecretInput.lean) and hold for editors of
 secrets only. An ordinary field still reports changes only, and still gives the error with its numbers.
@@ -145,8 +147,8 @@ holds the secret, and must be shown to reach none of the other lines.
 | Configured accessibility | `accessibilityLabel`, `accessibilityValue`, focus and protection policy | An own value is ignored for this role (`secure_value`). An own label is public text of the program. | Equal with every policy that does not look at the private text (`login_frame_now`). |
 | Bridges for screen readers | AT-SPI, AppKit, UIA | Bullets. AT-SPI gives no caret and no selection for this role and refuses a value that is not bullets. | Equal, as functions of the tree. Only reviewed, not proved. |
 | Errors | `Output.errors`, `Output.failures` | Was L4 | Equal, up to the rest of L4: one error (`secret_typed`), and never a failure (`secret_refusal_harmless`) |
-| Refusals and denied receipts | `Output.refused`, `Output.records` | Was L4 for a paste. A denied command carries its class and no text (`Restricted.denial`). | Equal, up to the rest of L4 (`field_paste_refused`) |
-| Diagnostics | `SecureField.debug`, `Stats.refusal` | Bullets; was L4 | Equal, up to the rest of L4. There is no log of events. |
+| Refusals and denied receipts | `Output.refused`, `Output.records` | Was L4 and L8 for a paste. A denied command carries its class and no text (`Restricted.denial`). | Not equal if only one of the two pasted texts is above `Limits.clipboard` in bytes: then only that one is refused, and this is public (see below). If both or neither are above, equal up to the rest of L4 (`field_paste_refused`, `x11_paste_silent`). |
+| Diagnostics | `SecureField.debug`, `Stats.refusal` | Bullets; was L4 and L8 | As for the refusals, whose number and first reason `Stats` has. There is no log of events. |
 | Frame requests, timers, wake times | `Output.plan` | Nothing in this program: it has no subscription and no animation | Equal |
 | Number of turns | `resume` until not busy | The number of messages, so it was L3 | Equal |
 | Termination | `Output.exit`, first failure | Was L4 | Equal |
@@ -192,7 +194,22 @@ accent joins the letter before it. They say what the observer learns from an edi
 tables of Unicode once ([Text/Unicode/TableFacts.lean](../LeanGtk/Text/Unicode/TableFacts.lean)).
 
 **A paste above the limit of the clipboard** (`Limits.clipboard`, in bytes) is refused and visible as such. So of two
-long texts with equally many characters one may be refused and the other not.
+long texts with equally many characters one may be refused and the other not. With a limit of 40 bytes, 30 letters "x" are
+pasted and 30 letters "é" are refused. This remains public. What the refusal no longer tells is the size, nor whether
+the text was too long, was no UTF-8, came too late or did not come (L8).
+
+* The price is that a developer does not learn from `Stats` or a log why a paste into a field failed. A read or a copy that
+  the program asks for keeps its exact reason.
+* A paste that never reaches the clipboard has a reason of its own: a launch without the right to paste, or on Wayland no
+  selection. That was decided before there was a text. A text that came and that the field refuses gives
+  `Error.secretRefused`, so an observer can tell the limit of the clipboard from the limits of the field.
+* `login_public_trace` is about the entries of the `Windows` runtime. A read that fails on the wire gives no such entry with
+  a reason. The X11 loop puts the refusal in front of the receipts of the output afterwards (`Multi.State.clipboard`,
+  `Multi.State.grant`), so that statement does not cover it. `x11_paste_silent` does, for one step of the loop. That
+  the loop passes these receipts on as they are is tested, not proved.
+* The end of a transfer is a time. A read has `Limits.activationWindow`, 5 seconds, from the press of the key. An owner of the clipboard
+  that sends a long text slowly in parts can pass this time where a shorter text does not. So the time of the answer, and whether it is a
+  refusal, can depend on the number of bytes. This is physical time, which is excluded below.
 
 **Physical keys.** The validator remembers pressed buttons of the pointer and no keys. One key alone is remembered, the
 Enter or Space that pressed a control (`Route.State.keyboard`), until its release. So the physical keys of the two runs

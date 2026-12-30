@@ -375,6 +375,21 @@ private def again (c : Setup) : Check Unit := do
   let p ← (← p.ends (text "word")).expects "good" []
   p.says "good" ["?"] "word"
 
+/-- Why the paste of a field was refused does not tell how long the text was. The same reads by the program
+do, so these texts are different for the wire. -/
+private def silent (c : Setup) : Check Unit := do
+  let p ← (← c.start [fun _ => [read],fun _ => [read]]).select (offer 0)
+  let long (x : Char) := text (String.ofList (List.replicate 65 x))
+  let ends (p : Peer) : List (Check Peer) := [p.ends (long 'x'),p.ends (long 'é'),p.ends ⟨#[0x61,0xff]⟩,p.breaks]
+  let mut told : List (List Error) := []
+  for r in ends (← (← p.run 7).expects "read" received) do told := told ++ [(← r).refused]
+  need s!"the program is told {repr told}" (told == [[.limitExceeded .clipboard 65 64],[.limitExceeded .clipboard 130 64],
+    [.malformed "clipboard" 0 "invalid UTF-8"],[.protocol "Wayland" "clipboard transfer timed out"]])
+  for r in ends (← (← p.paste 9).expects "read" received) do
+    let r ← r
+    need s!"the field is told {repr r.refused}" (r.refused == [LeanGtk.Clipboard.noText] && r.log.isEmpty)
+    r.says "nothing" ["?"]
+
 /-- The window closes, or the connection ends, with one read open and two waiting. -/
 private def closed (c : Setup) : Check Unit := do
   for last in [.closed,.disconnected] do
@@ -426,6 +441,7 @@ def suite : Suite where
         ("copies that are refused",denied),("pastes without a text, and an empty one",pastes),
         ("17 pastes at once",many),("the program and the field in one step",together),
         ("a refused paste of the field, and then another",again),
+        ("a refused paste of the field does not tell the length of the text",silent),
         ("a read that ends after the window",closed),("a driver without pipes",without)] do
       let result := result c
       let why := match result with | .ok () => "" | .error e => s!" ({e})"

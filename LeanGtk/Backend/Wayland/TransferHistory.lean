@@ -1231,7 +1231,7 @@ theorem Execution.paste_handoff {prior : Output μ ε} {result : Result ByteArra
       s.runtime = some rt ∧
       ((∃ why, BadReply lim result why ∧
         let c := service (released s) rt s.session.clear []
-        t.reader = c.reader ∧ t.waiting = c.waiting ∧ t.refused = why :: c.refused ∧
+        t.reader = c.reader ∧ t.waiting = c.waiting ∧ t.refused = reader.told why :: c.refused ∧
         out.outputs = #[] ∧ t.runtime = s.runtime) ∨
       ∃ bytes payload u, result = .ok bytes ∧ Clipboard.decode lim bytes = .ok payload ∧
         bytes.size ≤ lim.clipboard ∧ Utf8.validate bytes = true ∧ Utf8.encode payload.text = bytes ∧

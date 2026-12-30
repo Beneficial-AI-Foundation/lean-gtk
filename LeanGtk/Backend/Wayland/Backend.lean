@@ -589,7 +589,7 @@ def pasted (state : State σ μ ε ρ lim) (result : Result ByteArray) :
     let clips := serve t rt [] t.session
     yieldTurn {t with
       session := clips.session,reader := clips.reader,waiting := clips.waiting
-      refused := why :: clips.refused.toList}
+      refused := reader.told why :: clips.refused.toList}
 
 -- Go on with work that is left from an earlier input.
 private def proceed (s : State σ μ ε ρ lim) (input : HostInput μ ρ) :
@@ -1730,8 +1730,8 @@ theorem pasted_ends {s t : State σ μ ε ρ lim} {result : Result ByteArray} {o
     (ok : pasted s result = .ok (t,out)) :
     Copied s.session t.session (approvals t out) ∧
     ((s.reader = none ∧ out.outputs = #[] ∧ t.runtime = s.runtime ∧ t.refused = []) ∨
-      (∃ why later, s.reader.isSome ∧ result.bind (Clipboard.decode lim) = .error why ∧
-        out.outputs = #[] ∧ t.runtime = s.runtime ∧ t.refused = why :: later) ∨
+      (∃ reader why later, s.reader = some reader ∧ result.bind (Clipboard.decode lim) = .error why ∧
+        out.outputs = #[] ∧ t.runtime = s.runtime ∧ t.refused = reader.told why :: later) ∨
       ∃ reader rt bytes payload, s.reader = some reader ∧ s.runtime = some rt ∧ result = .ok bytes ∧
         Clipboard.decode lim bytes = .ok payload ∧
         out.outputs = #[passed (s.turn rt (reply reader payload)).2]) := by
@@ -1759,7 +1759,7 @@ theorem pasted_ends {s t : State σ μ ε ρ lim} {result : Result ByteArray} {o
         session := s.session.clear,refused := [],reader := none} rt [] s.session.clear
       obtain ⟨xs,v,run,sub,close⟩ := went.copied last
       refine ⟨clear ⟨xs,v,run,sub.trans (List.nil_sublist _),close⟩,.inr (.inl
-        ⟨why,_,by rw [show s.reader = _ from has]; rfl,failed,outputs,same,refused⟩)⟩
+        ⟨reader,why,_,has,failed,outputs,same,refused⟩)⟩
   · rename_i none_
     have h := idle_copied ok
     obtain ⟨_,_,same,_,_,refused⟩ := yieldTurn_copied ok
@@ -1799,12 +1799,11 @@ theorem pasted_unusable (s : State σ μ ε ρ lim) {bytes : ByteArray} {why : E
 
 /-- Why a read failed changes nothing but the first of the refusals: the turn fails for all reasons or for
 none, and all else is the same. -/
-theorem pasted_refused {s : State σ μ ε ρ lim} (reading : s.reader.isSome) (why other : Error) :
+theorem pasted_refused {s : State σ μ ε ρ lim} {reader} (has : s.reader = some reader) (why other : Error) :
     (∀ e, pasted s (.error why) = .error e → pasted s (.error other) = .error e) ∧
     ∀ t out, pasted s (.error why) = .ok (t,out) → out.outputs = #[] ∧
-      ∃ rest, t.refused = why :: rest ∧
-        pasted s (.error other) = .ok ({t with refused := other :: rest},out) := by
-  obtain ⟨reader,has⟩ := Option.isSome_iff_exists.mp reading
+      ∃ rest, t.refused = reader.told why :: rest ∧
+        pasted s (.error other) = .ok ({t with refused := reader.told other :: rest},out) := by
   simp only [pasted,has,bind,Except.bind]
   split
   · exact ⟨fun _ h => h,fun _ _ h => by cases h⟩
@@ -1814,7 +1813,8 @@ theorem pasted_refused {s : State σ μ ε ρ lim} (reading : s.reader.isSome) (
   · rename_i rt _
     generalize serve (ε := ε) (ρ := ρ) _ rt [] _ = clips
     have h := yieldTurn_reason {s with
-      reader := clips.reader,session := clips.session,waiting := clips.waiting} why other clips.refused.toList
+      reader := clips.reader,session := clips.session,waiting := clips.waiting}
+      (reader.told why) (reader.told other) clips.refused.toList
     exact ⟨h.1,fun t out ok => ⟨(h.2 t out ok).1,_,(h.2 t out ok).2⟩⟩
   · exact ⟨fun _ h => h,fun _ _ h => by cases h⟩
 
@@ -3769,7 +3769,7 @@ theorem pasted_slots {result : Result ByteArray} (ok : pasted s result = .ok (t,
     ∃ reader rt, s.reader = some reader ∧ s.runtime = some rt ∧
       ((∃ why, result.bind (Clipboard.decode lim) = .error why ∧
         let c := service (released s) rt s.session.clear []
-        t.reader = c.reader ∧ t.waiting = c.waiting ∧ t.refused = why :: c.refused ∧
+        t.reader = c.reader ∧ t.waiting = c.waiting ∧ t.refused = reader.told why :: c.refused ∧
           out.outputs = #[] ∧ t.runtime = s.runtime) ∨
        ∃ bytes payload u, result = .ok bytes ∧ Clipboard.decode lim bytes = .ok payload ∧
         let pair := s.turn rt (reply reader payload)

@@ -90,10 +90,12 @@ theorem wayland_copy_gate : Spec.wayland_copy_gate := by
 theorem wayland_paste_checked : Spec.wayland_paste_checked := by
   intro σ μ ε ρ lim s
   refine ⟨fun result t out ok => ?_,fun input bytes t out ok => ?_,fun ticket text => ?_⟩
-  · rcases (Backend.pasted_ends ok).2 with ⟨no,outputs,same,_⟩ | ⟨why,later,_,failed,outputs,same,refused⟩ |
+  · rcases (Backend.pasted_ends ok).2 with ⟨no,outputs,same,_⟩ | ⟨asked,why,later,has,failed,outputs,same,refused⟩ |
       ⟨reader,rt,bytes,payload,has,runtime,read,made,outputs⟩
     · exact .inr ⟨outputs,same,by simp [no]⟩
-    · exact .inr ⟨outputs,same,fun _ => ⟨why,later,failed,refused⟩⟩
+    · exact .inr ⟨outputs,same,fun reader found => by
+        cases has.symm.trans found
+        exact ⟨why,later,failed,refused⟩⟩
     · exact .inl ⟨reader,rt,bytes,payload,has,runtime,read,made,Clipboard.decode_bytes _ _ made,outputs⟩
   · rcases ok with ok | ok | ok
     · exact (Backend.step_ordinary ok).2
@@ -106,7 +108,7 @@ theorem wayland_paste_ticket : Spec.wayland_paste_ticket := by
   intro σ μ ε ρ lim s t out rt bytes payload runtime made ok
   have ends (reader) (has : s.reader = some reader) :
       out.outputs = #[Backend.passed (s.turn rt (Backend.reply reader payload)).2] := by
-    rcases (Backend.pasted_ends ok).2 with ⟨no,_⟩ | ⟨_,_,_,failed,_⟩ |
+    rcases (Backend.pasted_ends ok).2 with ⟨no,_⟩ | ⟨_,_,_,_,failed,_⟩ |
       ⟨r,rt',bytes',payload',has',runtime',read,made',outputs⟩
     · simp [no] at has
     · simp [Except.bind,made] at failed

@@ -284,6 +284,21 @@ inductive Reader (μ : Type) (lim : Limits) where
   /-- A text field, with the ticket that goes back to it (`HostInput.pasted`). -/
   | field (ticket : Nat)
 
+/-- The reason that is reported when the read of this reader failed for the reason `why`. The program is told
+what went wrong. For a text field the reason is always the same, because `why` can have the size of the text,
+and with the number of characters that is something about a password. -/
+def Reader.told : Reader μ lim → Error → Error
+  | .paste _,why => why
+  | .field _,_ => LeanGtk.Clipboard.noText
+
+/-- For a read of the program that is the reason itself. -/
+theorem Reader.told_program (deliver : Payload lim → μ) (why : Error) :
+    (Reader.paste deliver : Reader μ lim).told why = why := rfl
+
+/-- For a text field no reason makes a difference. -/
+theorem Reader.told_field (ticket : Nat) (why : Error) :
+    (Reader.field ticket : Reader μ lim).told why = LeanGtk.Clipboard.noText := rfl
+
 /-- The reads that wait until the open one has ended. They have no latest time yet. -/
 structure Waiting (μ : Type) (lim : Limits) where
   /-- Oldest first. -/

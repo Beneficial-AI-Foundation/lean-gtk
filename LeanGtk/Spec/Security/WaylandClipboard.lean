@@ -60,7 +60,9 @@ C-1, B-7. A text of the clipboard comes to the runtime in one way only.
   `Clipboard.decode` accepts them: they are valid UTF-8 and within `Limits.clipboard`. The runtime then
   takes one turn, whose input is the reply to the one who asked, with this payload.
 * In every other case `pasted` leaves the runtime as it is and hands over no output. If a read was open,
-  the reason is the first of the refusals.
+  the reason is the first of the refusals. The program is told what went wrong. For a text field the reason
+  is always the same (`Transfer.Reader.told`), because the real one can have the size of the text, and that would
+  tell something about a password.
 * In the other three things that a driver does, the runtime gets nothing from the clipboard. In
   particular a driver cannot give the text of a field to `step`. -/
 def wayland_paste_checked : Prop :=
@@ -70,8 +72,9 @@ def wayland_paste_checked : Prop :=
       (∃ reader rt bytes payload, s.reader = some reader ∧ s.runtime = some rt ∧ result = .ok bytes ∧
         Clipboard.decode lim bytes = .ok payload ∧ payload.bytes = bytes ∧
         out.outputs = #[Backend.passed (s.turn rt (Backend.reply reader payload)).2]) ∨
-      (out.outputs = #[] ∧ t.runtime = s.runtime ∧ (s.reader.isSome →
-        ∃ why later, result.bind (Clipboard.decode lim) = .error why ∧ t.refused = why :: later))) ∧
+      (out.outputs = #[] ∧ t.runtime = s.runtime ∧ (∀ reader, s.reader = some reader →
+        ∃ why later, result.bind (Clipboard.decode lim) = .error why ∧
+          t.refused = reader.told why :: later))) ∧
     (∀ (input : HostInput μ ρ) (bytes : ByteArray) (t : Backend.State σ μ ε ρ lim)
       (out : LeanGtk.Backend.Output μ ε),
       Backend.step s input = .ok (t,out) ∨ Backend.keymap s bytes = .ok (t,out) ∨
