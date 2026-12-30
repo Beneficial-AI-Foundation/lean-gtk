@@ -241,8 +241,20 @@ private theorem Related.interrupted {m n : Machine lim} (same : Related m n) (o 
     generalize a.2 = x at input ⊢
     generalize b.2 = y at input ⊢
     cases input with
-    | same => exact .same _
+    | same _ other => exact .same _ fun open_ => other (by split at open_ <;> simpa using open_)
     | retry messages => exact .retry messages
+    | native left right event =>
+      rw [left,right,← owner]
+      by_cases e : o = a.1
+      · simp only [e,↓reduceIte,Option.map_some]
+        refine .native rfl rfl ?_
+        cases event with
+        | same _ elsewhere => exact .same _ elsewhere
+        | release key up => exact .release ⟨key.down,key.again,key.part,key.other⟩ up
+        | press field field' key does => exact .press field field' ⟨key.down,key.again,key.part,key.other⟩ does
+        | text field field' does => exact .text field field' does
+      · simp only [e,↓reduceIte]
+        exact .native rfl rfl event
     | pasted ticket left right paste =>
       rw [left,right,← owner]
       by_cases e : o = a.1
@@ -308,7 +320,7 @@ theorem changes_alike {m n : Machine lim} (same : Related m n) {c d : History.Ch
       | none => exact answer o m.todo n.todo fun _ => same.freed
       | some msg =>
         exact answer o _ _ fun idle =>
-          same.freed.queue idle o (.same _) (.inr ⟨_,rfl,rfl,fits msg (by simp [brought])⟩)
+          same.freed.queue idle o (.retry (.refl Waiting.refl _)) (.inr ⟨_,rfl,rfl,fits msg (by simp [brought])⟩)
     | paste o text =>
       simp only [changes,Machine.completePaste_eq,← clipboard]
       cases t : m.clipboard.bind (·.2.request.ticket?) with
@@ -320,7 +332,8 @@ theorem changes_alike {m n : Machine lim} (same : Related m n) {c d : History.Ch
           cases x : m.state.windows[o]? with
           | some => exact absurd rfl (other o (by simp [x]) text)
           | none =>
-            exact answer o _ _ fun idle => same.freed.queue idle o (.same _) (.inl ⟨rfl,rfl⟩)
+            exact answer o _ _ fun idle => same.freed.queue idle o
+              (.same _ fun open_ => by rw [show m.state.windows[o]? = _ from x] at open_; cases open_) (.inl ⟨rfl,rfl⟩)
     | drop o files =>
       have one (k : Machine lim) : k.fileDrop o files =
           ((k.fileTargets o).bind (·.deliver files)).map fun msg => {k with todo := [(o,.retry [⟨msg,none,none⟩])]} := by
@@ -337,7 +350,7 @@ theorem changes_alike {m n : Machine lim} (same : Related m n) {c d : History.Ch
           cases b : m.busy with
           | false => rfl
           | true => simp [Machine.fileTargets,b,guard,failure] at t
-        exact .ok (same.queue idle o (.same _) (.inr ⟨_,rfl,rfl,fits msg (by simp [brought,one,t,HostInput.unread])⟩))
+        exact .ok (same.queue idle o (.retry (.refl Waiting.refl _)) (.inr ⟨_,rfl,rfl,fits msg (by simp [brought,one,t,HostInput.unread])⟩))
     | drive source => exact .ok (same.drive source)
     | interrupt o =>
       exact .ok (same.interrupted o)

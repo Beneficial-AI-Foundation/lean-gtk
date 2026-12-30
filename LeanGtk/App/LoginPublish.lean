@@ -117,13 +117,13 @@ theorem Quiet.hushed {cfg : Host.Config Msg lim} (quiet : Quiet lim cfg) (k : Na
     · cases has
 
 /-- The other run sends no edit either. -/
-private theorem Msg.Alike.plain {x y : Msg} (h : x.Alike lim y) (plain : x.Plain) : y.Plain := by
+theorem Msg.Alike.plain {x y : Msg} (h : x.Alike lim y) (plain : x.Plain) : y.Plain := by
   cases h with
   | typed => exact absurd rfl (plain _ _)
   | same => exact plain
 
 /-- Messages that are no edits leave the secret as it is if there are none, and else they take it away. -/
-private theorem after_plain (m : Model) {xs : List (Host.Pending Msg)} (plain : ∀ x ∈ xs, x.message.Plain) :
+theorem after_plain (m : Model) {xs : List (Host.Pending Msg)} (plain : ∀ x ∈ xs, x.message.Plain) :
     (after m xs).secret = if xs = [] then m.secret else .empty := by
   have one (m : Model) {x : Msg} (h : x.Plain) : (step (fun _ => .refused) x m).secret = .empty := by
     obtain ⟨⟨phase,failed,number⟩,s⟩ := m

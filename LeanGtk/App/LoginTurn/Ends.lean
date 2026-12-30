@@ -46,6 +46,7 @@ theorem Related.machine (same : Related m n) : m.Alike (Msg.Alike lim) n where
       | same => rfl
       | retry messages => exact messages.1
       | pasted => rfl
+      | native => rfl
   rest declared := by
     have rest := congrArg (fun k : Machine lim => Windows.Machine.stripped declared k) (same.rest declared)
     exact rest

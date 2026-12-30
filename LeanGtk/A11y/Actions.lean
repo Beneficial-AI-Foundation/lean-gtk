@@ -258,6 +258,10 @@ private theorem preorder_part {t u : LaidOut μ lim} (mem : u ∈ preorder t) : 
   · exact .self
   · exact (ih c.val (Array.mem_toList_iff.mpr c.property) mem).up (Array.mem_toList_iff.mpr c.property)
 
+/-- What holds of the handlers of every view of a tree holds of each view that assistive technology sees. -/
+theorem nodes_every {P : Handlers μ → Prop} {root t : LaidOut μ lim} (h : root.Every P) (mem : t ∈ nodes root) :
+    P t.source.handlers := (h t (preorder_part (nodes_eq root ▸ mem))).own
+
 /-- A message that assistive technology asks for is one of the handlers of the view (review/PLAN.md §4b.inv). -/
 theorem performTransaction_gives {P : Handlers μ → Prop} {Q : μ → Prop} (gives : ∀ h, P h → h.Gives Q)
     {root : LaidOut μ lim} (h : root.Every P) {id : NodeId} {a : Action} {policy : Policy μ} {m : μ}

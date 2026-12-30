@@ -12,7 +12,20 @@ host that reads a paste in another way can use it too.
 
 No running code uses this module. -/
 
-namespace LeanGtk.Windows
+namespace LeanGtk
+
+/-- What is equal for each pair is equal for the lists. -/
+theorem Pairs.map_eq {α β γ : Type} {r : α → β → Prop} {f : α → γ} {g : β → γ} {xs : List α} {ys : List β} (h : Pairs r xs ys)
+    (each : ∀ x y, r x y → f x = g y) : xs.map f = ys.map g := by
+  refine List.ext_getElem? fun i => ?_
+  rw [List.getElem?_map,List.getElem?_map]
+  cases x : xs[i]? <;> cases y : ys[i]?
+  · rfl
+  · rw [List.getElem?_eq_none_iff,h.1,← List.getElem?_eq_none_iff,y] at x; cases x
+  · rw [List.getElem?_eq_none_iff,← h.1,← List.getElem?_eq_none_iff,x] at y; cases y
+  · exact congrArg some (each _ _ (h.2 i _ _ x y))
+
+namespace Windows
 open WindowRoster
 
 variable {σ τ μ ε ρ : Type} {lim : Limits} {r : μ → μ → Prop}
@@ -345,4 +358,5 @@ theorem closing_alike (profile : Option Restricted.Profile) (waits : Bool) (same
     have asked := last.trans (checkedAsk_alike cfg.policy (last.alike same) last.outputs)
     exact ⟨asked.machines,asked.outputs.map (Restricted.release cfg) fun _ _ _ => rfl⟩
 
-end LeanGtk.Windows
+end Windows
+end LeanGtk
