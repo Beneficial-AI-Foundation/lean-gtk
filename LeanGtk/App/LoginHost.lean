@@ -531,6 +531,8 @@ private structure Took (top k : Nat) (h : Host.State Msg lim) (i : HostInput Msg
     Follows k ed.input.buffer.text next.input.buffer.text (new.map (·.message)) ∧ Lined next.input.buffer.text ∧
     next.stale = ed.stale
   none : h.route.editor = none → out.state.route.editor = none
+  /-- Only an event or a paste brings an edit. -/
+  calm : (∀ e, i ≠ .native e) → (∀ t x, i ≠ .pasted t x) → ∀ x ∈ new, x.message.Plain
 
 /-- Messages that are no edits, and an editor with the same text. -/
 private theorem same_took {top k : Nat} {h : Host.State Msg lim} {i : HostInput Msg Unit} {out : Host.Output Msg lim}
@@ -552,10 +554,12 @@ private theorem same_took {top k : Nat} {h : Host.State Msg lim} {i : HostInput 
     obtain ⟨x,own,rfl⟩ := List.mem_map.mp mem
     exact plain x own
   none here := by rw [here] at route; exact Option.map_eq_none_iff.mp route
+  calm _ _ := plain
 
 private theorem routed_took {top k : Nat} {o : WindowRoster.Owner} {h : Host.State Msg lim} {i : HostInput Msg Unit}
     {r : Route.Output Msg lim SecureAction.State}
-    (own : i.unread = []) (editor : ∀ ed, h.route.editor = some ed → Route.Kept Msg.Plain (EditOf k) ed.input.buffer.text ed.stale r)
+    (own : i.unread = []) (typed : (∃ e, i = .native e) ∨ ∃ t x, i = .pasted t x)
+    (editor : ∀ ed, h.route.editor = some ed → Route.Kept Msg.Plain (EditOf k) ed.input.buffer.text ed.stale r)
     (none : h.route.editor = none → r.state.editor = none)
     (line : ∀ ed, r.state.editor = some ed → ed.input.history.Lined)
     (sent : ∀ m ∈ r.messages, Sent top o m) {out : Host.Output Msg lim}
@@ -581,6 +585,7 @@ private theorem routed_took {top k : Nat} {o : WindowRoster.Owner} {h : Host.Sta
       obtain rfl : _ = y := congrArg (·.1) text
       exact ⟨next,has,.inr ⟨a,m,b,split,early,late,edit⟩,(line next has).current,congrArg (·.2) text⟩
   none here := by rw [eq]; exact none here
+  calm event paste := typed.elim (fun ⟨e,eq⟩ => absurd eq (event e)) fun ⟨t,x,eq⟩ => absurd eq (paste t x)
 
 private theorem still {top k : Nat} {h : Host.State Msg lim} {i : HostInput Msg Unit} {out : Host.Output Msg lim}
     (order : out.state.queue.items.toList ++ out.retry = h.queue.items.toList ++ i.unread)
@@ -591,6 +596,7 @@ private theorem still {top k : Nat} {h : Host.State Msg lim} {i : HostInput Msg 
   timely := by simp [Timely]
   editor ed here := ⟨ed,route.trans here,.inl ⟨rfl,by simp⟩,(line ed here).current,rfl⟩
   none here := route.trans here
+  calm _ _ := by simp
 
 /-- **One input in one window** -/
 private theorem took {account : String} {check : String → Outcome} {s : Runtime.State Model Msg lim}
@@ -619,20 +625,20 @@ private theorem took {account : String} {check : String → Outcome} {s : Runtim
       | key k => exact .inr ⟨k,rfl,kept⟩
       | _ => exact kept.elim
     have := routed_took (h := s.dispatchHost) (i := .native e)
-      (r := Route.native (Host.routing s.cfg.host []) s.dispatchHost.route s.dispatchHost.clock.now e) rfl
+      (r := Route.native (Host.routing s.cfg.host []) s.dispatchHost.route s.dispatchHost.clock.now e) rfl (.inl ⟨e,rfl⟩)
       (fun ed here => Route.native_kept plain say here _ kind) (fun none => Route.native_none _ none _ kind)
       (Route.native_says given (fun _ h => h.gives) every _ e).1.2.2.2.2.2.2
       (Route.native_says given (fun _ h => h.gives) every _ e).2
       (out := Host.native s.cfg.host [] s.dispatchHost e) rfl rfl
-    exact ⟨_,⟨this.order,this.free,this.timely⟩,this.editor,this.none⟩
+    exact ⟨_,⟨this.order,this.free,this.timely⟩,this.editor,this.none,this.calm⟩
   | pasted ticket x =>
     have := routed_took (h := s.dispatchHost) (i := .pasted ticket x)
-      (r := Route.pasted (Host.routing s.cfg.host []) s.dispatchHost.route ticket x) rfl
+      (r := Route.pasted (Host.routing s.cfg.host []) s.dispatchHost.route ticket x) rfl (.inr ⟨ticket,x,rfl⟩)
       (fun ed here => Route.pasted_kept plain say here _ _) (fun none => Route.pasted_none _ none _ _)
       (Route.pasted_says given (fun _ h => h.gives) every _ _).1.2.2.2.2.2.2
       (Route.pasted_says given (fun _ h => h.gives) every _ _).2
       (out := Host.pasted s.cfg.host [] s.dispatchHost ticket x) rfl rfl
-    exact ⟨_,⟨this.order,this.free,this.timely⟩,this.editor,this.none⟩
+    exact ⟨_,⟨this.order,this.free,this.timely⟩,this.editor,this.none,this.calm⟩
   | clock now =>
     have mute : (Host.routing s.cfg.host []).Mute (Held k o) Msg.Plain :=
       have h := quiet.mute k o none
@@ -757,6 +763,16 @@ private theorem took_any {account : String} {check : String → Outcome} (profil
   | none => exact took quiet deaf ready tell kept
   | some => exact took_cut _ quiet deaf ready tell kept
 
+
+/-- What such an input adds to the messages. If it is no event and no paste, it adds no edit. -/
+theorem intake_adds {account : String} {check : String → Outcome} (profile : Option Restricted.Profile)
+    {s : Runtime.State Model Msg lim} (quiet : Quiet lim s.cfg.host) (deaf : s.subscriptions = [])
+    [Unicode.LineEndsAlone] {k : Nat} {o : WindowRoster.Owner}
+    (ready : s.host.route.Ready (Held k o)) (tell : ∀ r, s.host.route.root = some r → r.Each Telling) {i : HostInput Msg Unit}
+    (kept : Kept s.host i) (event : ∀ e, i ≠ .native e) (paste : ∀ t x, i ≠ .pasted t x) :
+    ∃ new, Adds k s.host i (intake profile account check s i) new ∧ ∀ x ∈ new, x.message.Plain := by
+  obtain ⟨new,all⟩ := took_any (check := check) (account := account) profile quiet deaf ready tell kept
+  exact ⟨new,all.toAdds,all.calm event paste⟩
 
 /-- **One input in two windows** -/
 theorem intake_alike [Unicode.LineEndsAlone] {account : String} {c d : String → Outcome}
