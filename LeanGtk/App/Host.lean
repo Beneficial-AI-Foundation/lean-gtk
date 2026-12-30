@@ -90,7 +90,8 @@ structure Output (μ : Type) (lim : Limits) where
   blockedSlots : List Nat := []
   /-- What the text field with the keyboard asks of the clipboard. -/
   clips : List Route.Clip := []
-  /-- Those of the errors that only say why the text of a paste was not inserted. They end no driver. -/
+  /-- Those of the errors that only say why a text was not inserted: a paste, or any text in a field for a
+  secret. They end no driver. -/
   refused : List Error := []
 
 /-- The commands of the keys for copy and cut in a field. They pass the same gate as the program's own. -/
@@ -199,7 +200,8 @@ def routing (cfg : Config μ lim) (subs : List (Sub μ)) :
 private def routed (s : State μ lim) (r : Route.Output μ lim SecureAction.State) :
     Output μ lim :=
   { enqueueTransactions {s with route := r.state} r.emissions with
-    errors := r.errors, events := r.events, clips := r.clips }
+    errors := r.errors, events := r.events, clips := r.clips
+    refused := r.errors.filter (· == .secretRefused) }
 
 /-- Process one native event directly. No intermediate pointer sample can be
 coalesced away before hit testing and secure dwell observation. -/
@@ -451,7 +453,24 @@ theorem input_refused (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ li
     rw [this]
     exact List.nil_sublist _
   | pasted _ _ => exact List.Sublist.refl _
+  | native _ => exact List.filter_sublist
   | _ => exact List.nil_sublist _
+
+/-- A text that a field for a secret refuses is no failure of an input, so it ends no driver. -/
+theorem input_secret (p : Program σ μ ε ρ) (model : σ) (cfg : Config μ lim) (s : State μ lim)
+    (e : HostInput μ ρ) (native : ∀ now, e ≠ .clock now) :
+    .secretRefused ∉ Commands.failures (input p model cfg s e).errors (input p model cfg s e).refused := by
+  have all (xs : List Error) : xs.count .secretRefused - (xs.filter (· == .secretRefused)).count .secretRefused = 0 := by
+    rw [List.count_filter (by rfl),Nat.sub_self]
+  rw [← List.count_eq_zero,Commands.count_failures]
+  cases e with
+  | clock now => exact absurd rfl (native now)
+  | native _ => exact all _
+  | pasted _ _ => exact Nat.sub_self _
+  | display bytes =>
+    simp only [input]
+    split <;> rfl
+  | _ => rfl
 
 /-- No retry event changes validation, activation, dwell, timers or job ownership. -/
 theorem retry_preserves (s : State μ lim) (xs : List (Pending μ)) :

@@ -11,40 +11,53 @@ what he may learn from it, and which of this is proved, tested or open. The prog
 > field shows and where the caret stands. He learns the number, order and kind of the inputs, and whether the
 > check accepted the password. He does not learn which characters were typed.
 
-This is **not yet proved** for a whole run. Two leaks (L3 and L4 below) must be repaired first.
+This is **not yet proved** for a whole run. The leaks that were found are repaired, with the rest that L4 names below.
 
 ## Leaks found
 
-Each has a test in the suite `app.login.channels`. An open one has the word OPEN in the name of its test.
+Each has a test in the suite `app.login.channels` that fails with the old code.
 
-| | What was visible | State |
+| | What was visible | Repair |
 |---|---|---|
 | L1 | Control with an arrow key stopped at the words of the password. The caret showed where letters end and punctuation or spaces begin. | Repaired in `Route.editKey`: for a secret these keys go to its beginning and end. |
 | L2 | A typed space scrolled the page if the field was inside a `ScrollView`. This showed the place of each space, and the field could lose the keyboard. Ordinary fields had the same fault. | Repaired in `Route.keys`: Space never scrolls while a field has the keyboard. |
-| L3 | An edit that leaves the text as it was sends no message to the program, and only one window is drawn instead of all. Whoever may type can select one character of a saved password, type a guess and see whether it was right. So a password can be read one character after the other. | **Open.** Proposal below. |
-| L4 | The limit of a text counts bytes. Of two passwords with equally many characters one may fit and the other not. The error names the exact number of bytes. An error of typed text also ends a native driver; one of a paste is only counted, and Wayland keeps the first in `Stats.refusal`. | **Open**, belongs to 4b.edit. The default limit is 16 MiB, so it needs a very long input. |
+| L3 | An edit that leaves the text as it was sent no message to the program, and only one window was drawn instead of all. Whoever may type could select one character of a saved password, type a guess and see whether it was right, one character after the other. | Repaired in `Route.changed` and `Route.pasted`: the editor of a secret reports every insertion, deletion, undo and redo, also one that finds nothing to do. Movements of the caret report nothing. So the message follows from the key alone. |
+| L4 | The limit of a text counts bytes. Of two passwords with equally many characters one fitted and the other did not. The error named the exact number of bytes, and an error of typed text ended a native driver. | Repaired up to the rest below: public limits on the number of characters and on the bytes of one, one fixed error, and no driver ends with it. |
+
+The repairs of L3 and L4 are in [Event/SecretInput.lean](../LeanGtk/Event/SecretInput.lean) and hold for editors of
+secrets only. An ordinary field still reports changes only, and still gives the error with its numbers.
+
+**The limits of a secret.** A secret has at most `Limits.secretLength` characters (16 384) and no character of more than
+`Limits.secretCharacterBytes` bytes (1 024). The product is `Limits.paragraphBytes`, so the limit on the bytes of
+the text never decides (`secret_edit_class`). Every refusal is `Error.secretRefused`. A deletion, undo or redo is never
+refused.
+
+**What remains of L4:**
+
+* One character of more than 1 024 bytes, such as a letter with hundreds of accents, is refused by itself. An
+  observer who sees the refusal of a short text learns that there was such a character. The relation of 4b has to
+  assume that no character is so large, or that both runs have one at the same input.
+* Unfinished text of an input method has the same limits. Its length is not shown, so a refusal tells that it had
+  more than 16 384 characters. A field for a secret is not offered to an input method.
+* A program that lowers `paragraphBytes` alone gets the old limit on bytes back, though not the number. The product of
+  the two limits of a secret must stay within `paragraphBytes`.
+* A program that itself puts more than 16 MiB into the field gets no editor for it. This depends on the bytes. If such
+  a text is set while the field has the keyboard, the error comes from the new view and is a failure.
+* A new value that comes from assistive technology (`assist`, `setValue`) is checked by `paragraphBytes` only, and one that is
+  too long is dropped without a message. AT-SPI and AppKit do not offer this for a password. The Windows bridge takes
+  one for a password too. So the relation of 4b has to assume that such values are within the limit.
+* `UITest` stops at every error, also at a refusal. This is about tests, not about a running program.
 
 Not a leak of the field, but a trap for programs:
 
 * **An empty text is not a cleared field.** If the user deletes everything and the program then sets the text to
   "", the editor stays, and Control+Z brings the password back. A program must give the field a new identity
   (`.id`). `Login.Public.field` does this.
-* **The bullets have a limit too.** A bullet takes three bytes. A password of simple letters with more than a third of
-  the limit is accepted by the editor, but its picture is refused, and this error ends a native driver. It depends on
-  the number of characters alone, so it tells nothing secret.
+* **The bullets have a limit too.** A bullet takes three bytes. If a program lowers `paragraphBytes` below three times
+  `secretLength`, the editor accepts a password whose picture is refused, and this error ends a native driver. It
+  depends on the number of characters alone, so it tells nothing secret. The default limits leave room.
 * **A shortcut on a plain letter** works while a password field has the keyboard, so its effect shows the letter.
   The sign-in program has no shortcuts. The same holds for `Sub.rawKeys` and `Sub.activated`.
-
-**Proposal for L3.** For a secret editor let every successful insertion, deletion, undo or redo send the message,
-also when the text is the same. The router then has to tell these from movements of the caret, for example with a
-flag beside the result in `Route.changed` and `Route.pasted`. This changes what programs receive, so it is a
-decision of its own. A program cannot repair it, because it gets no message.
-
-**Proposal for L4.** For a secret editor (a) report a fixed error without the number, (b) treat a refused text event
-like a refused paste, so that it does not end the driver, and (c) refuse by a public number of characters before the
-byte limit is reached. No limit on characters alone implies a limit on bytes, because one character may have any
-number of combining marks. So a small rest remains: the relation of 4b has to assume the same class of success, or
-the field has to refuse characters above a fixed size.
 
 ## What is public
 
@@ -56,7 +69,7 @@ the field has to refuse characters above a fixed size.
 | The number, order and kind of the inputs | Every input is a turn of the runtime. Shift and a dead key are inputs of their own, so somebody who counts turns learns where a capital letter was typed. Somebody who sees only the screen does not. |
 | Copy, cut and paste keys, and that a paste arrived | The request for a paste goes to the display server. |
 | The answer of the check, once for each attempt | This is the purpose of the program. Each answer also excludes or confirms one password. |
-| That an edit was refused | See L4. It must not depend on more than the number of characters. |
+| That an edit was refused | It depends on the number of characters, except for one character that is too large by itself (L4). |
 
 **Secret:** the characters, their byte lengths, their widths and directions, their classes (letter, digit, space),
 whether two of them are equal, and whether the password equals an earlier one.
@@ -70,7 +83,7 @@ holds the secret, and must be shown to reach none of the other lines.
 
 | Channel | Where | What of the secret it has today | Rule and evidence |
 |---|---|---|---|
-| Messages (`text.set`) | `SecureField`, `Route.changed`, `Route.pasted`, `Windows.Output.processed` | The whole text. In general a program can send it anywhere (`review/Boundary.lean`). | Trusted. `Login.Msg.typed` wraps it as `Secret`. The **number** of messages reaches the loops (X11 asks whether `processed` is empty): equal, **open** through L3. On Wayland `Config.controls` gives the messages to a function of the host. The host of this program must leave it out. |
+| Messages (`text.set`) | `SecureField`, `Route.changed`, `Route.pasted`, `Windows.Output.processed` | The whole text. In general a program can send it anywhere (`review/Boundary.lean`). | Trusted. `Login.Msg.typed` wraps it as `Secret`. The **number** of messages reaches the loops (X11 asks whether `processed` is empty): equal, since L3 is repaired (`secret_typed`, `field_paste_once`; keys are tested). On Wayland `Config.controls` gives the messages to a function of the host. The host of this program must leave it out. |
 | Model | `Login.Model.secret` | The whole text | Trusted. `Login.step_public`: the public part depends on it only through the check. |
 | Retained view | `Handlers.secretInput`, a function in `State.tree`, `Route.State.root`, `State.declared` | The whole text | Trusted. All other properties are masked: `secret_values`, `Secret.field_props`. |
 | Editor and undo history | `Route.State.editor` | Every former text, up to `Limits.undo` steps | Trusted. Every command records a step, also one that changes nothing, so the number of steps is public. It goes when the field loses the keyboard or its identity. |
@@ -88,7 +101,7 @@ holds the secret, and must be shown to reach none of the other lines.
 |---|---|---|---|
 | Whole pictures | `Frame.present` | The number of characters | Equal. `secret_fields` for the field alone. The whole window with other controls: 4b.frame. |
 | Partial pictures | `Presentation.present`, `Graphics/Damage` | The changed rectangle, from two display lists | Equal, since both lists are. Tested. |
-| Which windows are drawn | `Output.frames` | L3 | **Open** |
+| Which windows are drawn | `Output.frames` | Was L3 | Equal. Tested. |
 | Titles and window options | `Frame.title`, `Frame.options` | Nothing in this program | Equal. The title depends on `Public` alone. |
 | Windows added and removed | `Output.added`, `Output.removed` | Nothing | Equal |
 | Pointer shape | `Output.pointers` | Nothing. It is the text beam over the whole field. | Equal |
@@ -96,12 +109,12 @@ holds the secret, and must be shown to reach none of the other lines.
 | Default accessibility | `A11y.derive` | One bullet for each character | Equal. `secret_fields`, `secret_values`. |
 | Configured accessibility | `accessibilityLabel`, `accessibilityValue`, focus and protection policy | An own value is ignored for this role (`secure_value`). An own label is public text of the program. | Equal. `State.accessibility` uses the configured policy, `secret_fields` only the default one: 4b.frame. |
 | Bridges for screen readers | AT-SPI, AppKit, UIA | Bullets. AT-SPI gives no caret and no selection for this role and refuses a value that is not bullets. | Equal, as functions of the tree. Only reviewed, not proved. |
-| Errors | `Output.errors`, `Output.failures` | L4 | **Open** |
-| Refusals and denied receipts | `Output.refused`, `Output.records` | L4 for a paste. A denied command carries its class and no text (`Restricted.denial`). | Equal, **open** through L4 |
-| Diagnostics | `SecureField.debug`, `Stats.refusal` | Bullets; L4 | Equal, **open** through L4. There is no log of events. |
+| Errors | `Output.errors`, `Output.failures` | Was L4 | Equal, up to the rest of L4: one error (`secret_typed`), and never a failure (`secret_refusal_harmless`) |
+| Refusals and denied receipts | `Output.refused`, `Output.records` | Was L4 for a paste. A denied command carries its class and no text (`Restricted.denial`). | Equal, up to the rest of L4 (`field_paste_refused`) |
+| Diagnostics | `SecureField.debug`, `Stats.refusal` | Bullets; was L4 | Equal, up to the rest of L4. There is no log of events. |
 | Frame requests, timers, wake times | `Output.plan` | Nothing in this program: it has no subscription and no animation | Equal |
-| Number of turns | `resume` until not busy | The number of messages, so L3 | Equal, **open** through L3 |
-| Termination | `Output.exit`, first failure | L4 | Equal, **open** through L4 |
+| Number of turns | `resume` until not busy | The number of messages, so it was L3 | Equal |
+| Termination | `Output.exit`, first failure | Was L4 | Equal |
 
 ### Requests to the outside
 
@@ -159,6 +172,7 @@ the reader, not a boundary.
 
 | Part | Has | Missing |
 |---|---|---|
+| One edit | `secret_edit_class`, `secret_typed`, `secret_refusal_harmless`, `field_paste_once`, `field_paste_refused` | messages of the keys for deletion, undo and redo: tested only |
 | One field, one picture | `secret_fields`, `secret_values` | the configured accessibility, other controls beside it |
 | No copy | `secret_copy`, `field_copy_secret`, `scoped_copy_secret` | – |
 | Requests by class | `profile_*`, `launch_handoff_allowed` | an instance for `Login.program` |
@@ -221,9 +235,9 @@ def login_public_trace : Prop :=
 * The relation assumes something about **inputs** (equal shapes), and nothing about outputs. For texts of printable
   ASCII characters within the limit the shape depends on the lengths alone. This gives the example that
   related and different inputs exist.
-* `Shape` has no field "the text has changed". It would make the proof possible today and would hide L3.
-* Titles and errors must stay in the observer as they are. A comparison of their number alone would miss L4.
+* `Shape` has no field "the text has changed". It would hide a return of L3.
+* Titles and errors must stay in the observer as they are. A comparison of their number alone would have missed L4.
 * `check` is the same function in both runs. The runs need equal answers at every `submit`, not equal passwords.
 * Turns without a visible result stay in the trace. This is stricter, and is the reason why the number of inputs
   is public.
-* The order is: repair L3 and L4, then 4a.observe, 4b, 4b.edit, 4b.frame, 4b.step, 4c.
+* The order is: 4a.observe, 4b, 4b.edit, 4b.frame, 4b.step, 4c.

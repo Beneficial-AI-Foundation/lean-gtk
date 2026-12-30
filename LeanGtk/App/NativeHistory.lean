@@ -41,7 +41,8 @@ def Feed.host : Feed μ ρ → HostInput μ ρ
 /-- A result of the router, handed to the runtime. -/
 def handed (s : State σ μ lim) (r : Route.Output μ lim SecureAction.State) : Host.Output μ lim :=
   {Host.enqueueTransactions {s.dispatchHost with route := r.state} r.emissions with
-    events := r.events,errors := r.errors}
+    events := r.events,errors := r.errors
+    refused := r.errors.filter (· == .secretRefused)}
 
 /-- What the router makes of a feed. -/
 def Feed.incoming (p : Program σ μ ε ρ) (s : State σ μ lim) : Feed μ ρ → Host.Output μ lim

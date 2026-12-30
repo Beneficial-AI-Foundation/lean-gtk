@@ -6,14 +6,14 @@ import Tests.Kit.Suite
 
 The first suite drives the program through its restricted runtime with the inputs of a user. `Seen` is a
 small observer: everything that leaves a turn, and the accessibility trees. The second suite holds the
-channels of docs/login-observer.md. Where a check has the word OPEN in its name, it shows that a leak
-exists. Whoever repairs the leak turns that check around. -/
+channels of docs/login-observer.md. -/
 
 namespace Tests.App.Login
 open LeanGtk LeanGtk.Windows
 
-/-- A short text limit, for texts that do not fit. -/
-private def lim : Limits := {Limits.default with paragraphBytes := 64}
+/-- Short limits, for texts that do not fit. They fit together: 16 characters of 8 bytes make 128 bytes, and
+the 16 bullets make 48. -/
+private def lim : Limits := {Limits.default with paragraphBytes := 128, secretLength := 16, secretCharacterBytes := 8}
 private abbrev Owner := WindowRoster.Owner
 private def a : Owner := ⟨.main,1⟩
 private def b : Owner := ⟨Login.statusKey,1⟩
@@ -301,26 +301,73 @@ private def space (face : Face lim) : Bool := verdict do
     -- The control: a key that does scroll.
     (← at' (key .pageDown)).1 != some 0
 
-/-- One selected character is replaced by "a". If it was an "a", no message is sent and only one window
-is drawn. So whoever may type can guess a saved password one character at a time. -/
-private def equalText (face : Face lim) : Bool := verdict do
-  let inputs := key .home ++ key .right shift ++ commit "a"
-  let hit := (← seen face "abc" inputs).2.getLast?
-  let miss := (← seen face "xbc" inputs).2.getLast?
-  return hit.map (·.processed) == some 0 && miss.map (·.processed) == some 1 &&
-    hit.map (·.frames.length) == some 1 && miss.map (·.frames.length) == some 2
+/-- One selected character is replaced by "a". If the program heard nothing when it was an "a" already,
+whoever may type could read a saved password one character after the other. The old router fails here. A
+paste is the same for the program. -/
+private def guess (face : Face lim) : Bool := verdict do
+  let select := key .home ++ key .right shift
+  let typed := select ++ commit "a"
+  let hit := (← seen face "abc" typed).2.getLast?
+  let pasted (text : String) := do
+    let (s,_) ← seen face text (select ++ key (.character 'v') ctrl)
+    -- The first ticket is 0.
+    let (s,out) ← Restricted.step (saved text) s (.pasted a 0 "a")
+    return (settle (saved text) s out).2
+  return hit == (← seen face "xbc" typed).2.getLast? && (← pasted "abc") == (← pasted "xbc") &&
+    hit.map (·.processed) == some 1 && hit.map (·.frames.length) == some 2 && (← pasted "abc").processed == 1
 
-/-- Three characters each. One of them leaves less room, and the error counts its bytes. The bullets take
-three bytes each and have the same limit, but their number is public. -/
-private def bytes (face : Face lim) : Bool := verdict do
-  let inputs := commit (String.ofList (List.replicate 15 '🔒'))
-  let errors (text : String) := do return (← seen face text inputs).2.flatMap (·.errors)
-  let long := commit (String.ofList (List.replicate 16 '🔒'))
-  let more (text : String) := do return (← seen face text long).2.flatMap (·.errors)
-  return (← errors "abc") == [] && (← errors "aéé") == ["limit exceeded: paragraph bytes is 65, limit 64"] &&
-    (← more "abc") != (← more "aéé") &&
-    (← seen face "" (commit (String.ofList (List.replicate 22 'x')))).2.flatMap (·.errors) ==
-      ["limit exceeded: paragraph bytes is 66, limit 64"]
+/-- An edit that finds nothing to do is told as well, and a key that only moves the caret never is. So
+the number of messages follows from the keys alone. An ordinary field hears of changes only. -/
+private def told (face : Face lim) : Bool := verdict do
+  let last (text : String) (inputs : List (Windows.Input String Unit)) := do
+    return (← seen face text inputs).2.foldl (fun n s => n + s.processed) 0
+  let edits := [key .delete,key .home ++ key .backspace,key (.character 'z') ctrl,key (.character 'y') ctrl,
+    key (.character 'z') {ctrl with shift := true},commit "",commit "q",key .backspace]
+  let moves := [key .left,key .right shift,key .home,key .end,key .up,key .down,key .left ctrl,
+    key (.character 'a') ctrl,key (.character 'c') ctrl,key (.character 'x') ctrl,
+    [.native a (.text (.preedit "q" 1)),.native a (.text .cancel)],[.native a (.text (.replace "c" "d"))]]
+  let plain : Program String String Empty Unit := {saved "" with
+    init := ("abc",[]), scene := fun s => Window "Field" (TextField "Name" ⟨s,id⟩)}
+  let (s,_) ← launch Login.profile plain face
+  let heard (inputs : List (Windows.Input String Unit)) := do
+    return (← play plain s (key .tab ++ inputs)).2.foldl (fun n s => n + s.processed) 0
+  return (← edits.allM fun e => return (← last "abc" e) == 1) && (← moves.allM fun e => return (← last "abc" e) == 0) &&
+    (← heard (key .end ++ key .delete)) == 0 && (← heard (key .end ++ key .backspace)) == 1
+
+/-- Whether a text is refused follows from its number of characters, and the error is the same for all. Sixteen
+fit. The second text has twice the bytes of the first, the old limit on bytes parted them. -/
+private def refused (face : Face lim) : Bool := verdict do
+  let many (n : Nat) (c : String) := String.join (List.replicate n c)
+  let errors (text more : String) := do
+    let (s,all) ← seen face text (commit more)
+    return (all.flatMap (·.errors),(Grapheme.clusters s.machine.state.model).size)
+  let no := ([toString Error.secretRefused],3)
+  let fits ← ["abc","aéé","🔒🔒🔒"].allM fun text => do
+    return (← errors text (many 13 "x")) == ([],16) && (← errors text (many 13 "🔒")) == ([],16) &&
+      (← errors text (many 13 "e\u0301")) == ([],16) &&
+      (← errors text (many 14 "x")) == no && (← errors text (many 14 "🔒")) == no &&
+      -- Far above the limit on bytes, with the same words.
+      (← errors text (many 200 "x")) == no && (← errors text (many 200 "🔒")) == no
+  -- What remains: one character that is too large by itself.
+  return fits && (← errors "abc" ("e" ++ many 3 "\u0301")) == ([],4) && (← errors "abc" ("e" ++ many 4 "\u0301")) == no
+
+/-- The error of a refused text is no failure, whether it is typed, pasted or unfinished. The first failure
+would end a native driver. In an ordinary field the same text is one. -/
+private def survives (face : Face lim) : Bool := verdict do
+  let long := String.ofList (List.replicate 200 'x')
+  let p := saved "abc"
+  let (s,_) ← seen face "abc" []
+  let harmless (o : Windows.Output String Empty) := o.failures.isEmpty && o.errors.contains .secretRefused
+  let (_,typed) ← Restricted.step p s (.native a (.text (.commit long)))
+  let (_,unfinished) ← Restricted.step p s (.native a (.text (.preedit long 0)))
+  let (s,_) ← play p s (key (.character 'v') ctrl)
+  let (_,pasted) ← Restricted.step p s (.pasted a 0 long)
+  let plain : Program String String Empty Unit := {p with scene := fun s => Window "Field" (TextField "Name" ⟨s,id⟩)}
+  let (t,_) ← launch Login.profile plain face
+  let (t,_) ← play plain t (key .tab)
+  let (_,ordinary) ← Restricted.step plain t (.native a (.text (.commit long)))
+  return harmless typed && harmless unfinished && harmless pasted &&
+    ordinary.failures == [.limitExceeded .paragraphBytes 203 128]
 
 /-- The number of characters after an edit depends on how the new text joins its neighbours. -/
 private def joins (face : Face lim) : Bool := verdict do
@@ -350,11 +397,13 @@ def suite : Suite where
     let .ok face := Face.parse lim file | return ← expect "channel font" false
     let x1 ← expect "word keys cross the whole secret" (words face)
     let x2 ← expect "a space does not scroll the page" (space face)
-    let x3 ← expect "OPEN: an edit that changes nothing is visible" (equalText face)
-    let x4 ← expect "OPEN: the byte limit and its error" (bytes face)
+    let x3 ← expect "a right guess looks like a wrong one" (guess face)
+    let x4 ← expect "a refusal tells the number of characters only" (refused face)
     let x5 ← expect "declared public: the count after each edit" (joins face)
     let x6 ← expect "selection, copy, undo, composition, pointer and redraws" (quiet face)
-    return x1+x2+x3+x4+x5+x6
+    let x7 ← expect "every edit is told, and no movement" (told face)
+    let x8 ← expect "a refusal of a secret is no failure" (survives face)
+    return x1+x2+x3+x4+x5+x6+x7+x8
 
 end Channels
 end Tests.App.Login

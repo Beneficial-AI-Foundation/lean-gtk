@@ -2,6 +2,17 @@
 
 ## Not released yet
 
+* **Changed, password fields:** Control or ⌘ with the left and right arrow goes to the beginning and the end of a `SecureField`.
+  Until now it stopped at the words of the password, and everybody could see the caret there.
+* **Changed:** a space typed into a text field no longer scrolls the `ScrollView` around the field. The field could lose the
+  keyboard by it.
+* **Changed, password fields:** a `SecureField` sends its text after every insertion, deletion, undo and redo, also if the text is the
+  same as before. A missing message showed that a guess for one character was right. Other fields send changes only, as before.
+* **Changed, password fields:** a password has at most `Limits.secretLength` characters (16 384), each of at most
+  `Limits.secretCharacterBytes` bytes (1 024). A longer text is refused with the new `Error.secretRefused`, which names no
+  number, and the program goes on. Before, the error told how many bytes the password had and ended a native program. A
+  `match` on every case of `Error` or `LimitKind` needs one or two more.
+  [Who learns what about a password](docs/login-observer.md).
 * **Linux, aarch64:** `App.runSealed` starts a restricted program in a sandbox made of Landlock and seccomp, by the
   launcher `c/lgtk_launch.c`. `scripts/restricted-hello.sh` does it for the greeting.
   [What it does and does not enforce](docs/restricted-linux.md). `scripts/test-restricted.sh` attacks it.
