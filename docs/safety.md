@@ -1101,7 +1101,7 @@ Physical lines include comments and blank lines. `scripts/check-property-map.py`
 | `LeanGtk/Driver/MacAudio.lean` | 39 | AudioToolbox bindings |
 | `LeanGtk/Driver/Win.lean` | 95 | Win32 window bindings |
 | `LeanGtk/Driver/WinAudio.lean` | 49 | WASAPI bindings, worker on an event |
-| **Lean driver total** | **2202** | 1764 without sound |
+| **Lean driver total** | **2207** | 1769 without sound |
 | `c/lgtk_posix_common.h` | 169 | Shared socket IO, wake-up pair, polling, user ID and clock |
 | `c/lgtk_posix.c` | 120 | Linux connection and bounded directory reads |
 | `c/lgtk_launch.c` | 217 | Launcher of the sandbox: checks of the files, display connection, Landlock, first filter; aarch64 Linux only |
