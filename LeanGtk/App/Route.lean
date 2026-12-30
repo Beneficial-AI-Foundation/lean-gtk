@@ -8459,11 +8459,12 @@ theorem after_free (cfg : Config μ lim α) (s : State μ lim α) (es : List Eve
         exact ⟨mine,(congrArg Prod.fst oath).trans (ite_eq_right no),kept.trans (ite_eq_right no)⟩
 
 /-- A release that reaches somebody is a genuine event of the display, and its view held the pointer with
-this button until then. It has what the press kept. -/
+this button until then. It has what the press kept and what a backend has said about it. -/
 theorem sent_up (cfg : Config μ lim α) (s : State μ lim α) (e : Event) (d : Grab.Delivery μ lim)
     (b : UInt8) (p : PointerEvent) (tap : Bool) (mem : d ∈ sent cfg s e) (up : d.signal = .up b p tap) :
     e = ⟨.pointer p,false⟩ ∧ p.action = .up b ∧ Grab.token s.grab = some ⟨d.recipient.owner,b⟩ ∧
-      d.recipient.press = s.pressed ∧ d.recipient.overheld p = false := by
+      d.recipient.press = s.pressed ∧ d.recipient.overheld p = false ∧
+      ∀ h, s.grab = some h → d.recipient.spent = h.recipient.spent := by
   unfold sent at mem
   split at mem
   · unfold settled at mem
@@ -8522,7 +8523,8 @@ theorem sent_up (cfg : Config μ lim α) (s : State μ lim α) (e : Event) (d : 
               cases List.mem_singleton.mp kind
               cases up
               have real : synthetic = false ∧ q.overheld p = false := by simpa using real
-              exact ⟨by rw [real.1],action,by simp [Grab.token,own],by simp [State.pressed,held,Grab.refresh_press _ _ _ live],real.2⟩
+              exact ⟨by rw [real.1],action,by simp [Grab.token,own],by simp [State.pressed,held,Grab.refresh_press _ _ _ live],real.2,
+                fun g is => by cases is; exact Grab.refresh_spent _ _ _ live⟩
           · rcases given.2 with given | given <;>
               (rw [given] at kind; cases List.mem_singleton.mp kind; cases up)
         · rw [given.2] at kind; cases List.mem_singleton.mp kind; cases up
@@ -8536,7 +8538,7 @@ theorem dealt_up (cfg : Config μ lim α) (s : State μ lim α) (es : List Event
     (up : d.signal = .up b q tap) :
     ∃ pre post, es = pre ++ ⟨.pointer q,false⟩ :: post ∧ q.action = .up b ∧
       Grab.token (after cfg s pre).grab = some ⟨d.recipient.owner,b⟩ ∧ d.recipient.press = (after cfg s pre).pressed ∧
-      d.recipient.overheld q = false := by
+      d.recipient.overheld q = false ∧ ∀ h, (after cfg s pre).grab = some h → d.recipient.spent = h.recipient.spent := by
   induction es generalizing s with
   | nil => simp [dealt] at mem
   | cons e es ih =>
@@ -8879,7 +8881,7 @@ theorem native_click (cfg : Config μ lim α) (s : State μ lim α) (now later :
       q.position q'.position q.modifiers q'.modifiers q.gestureTimeMs hit back live (Nat.le_max_left ..)
       (Nat.max_le.mpr ⟨Nat.le_add_right ..,soon⟩) near (by
         dsimp only [press]
-        split <;> simp [Grab.Recipient.overheld,Grab.Press.of,Grab.tooLong_same])
+        split <;> simp [Grab.Recipient.overheld,Grab.Press.of,Grab.tooLong_same,Grab.pick_spent hit])
     have first : (⟨.down 1,q.position,q.modifiers,q.gestureTimeMs⟩ : PointerEvent) = q := by
       rw [← action]
     have second : (⟨.up 1,q'.position,q'.modifiers,q.gestureTimeMs⟩ : PointerEvent) = q' := by
@@ -8896,7 +8898,7 @@ theorem native_kept_click (cfg : Config μ lim α) (s : State μ lim α) (now : 
     (shown : s.root = some root) (held : s.grab = some h) (kept : h.recipient.press = some p) (primary : h.button = 1)
     (idle : s.contest = none) (still : s.transfer = none) (unclaimed : s.dragClaim = none) (open' : 1 ∈ s.stream.held)
     (up : release.action = .up 1) (clamped : RawEvent.clamp lim (.pointer release) = .pointer place)
-    (soon : Grab.tooLong lim p.stamp place.gestureTimeMs = false) :
+    (soon : Grab.tooLong lim p.stamp place.gestureTimeMs = false) (unspent : h.recipient.spent = false) :
     let ctx : Grab.Context μ lim := {root,session := s.session,accept := cfg.accept}
     Grab.refresh ctx h.recipient = some q → Grab.control q.target = true → Grab.pick ctx place.position = some r →
     r.owner = h.recipient.owner → ∀ m ∈ p.said s.approvedCommand
@@ -8908,7 +8910,7 @@ theorem native_kept_click (cfg : Config μ lim α) (s : State μ lim α) (now : 
     rw [← clamped,primary]; exact up
   have sound : EventDispatch.soundPath q.target = true := Grab.refresh_sound _ _ _ live
   have dealt := Grab.control_tap ctx h (s.activation.tick lim now).now place.position place.modifiers place.gestureTimeMs q live
-    control primary (by simp [Grab.Recipient.overheld,Grab.refresh_press _ _ _ live,kept,soon])
+    control primary (by simp [Grab.Recipient.overheld,Grab.refresh_press _ _ _ live,Grab.refresh_spent _ _ _ live,kept,soon,unspent])
   rw [front] at dealt
   have over : ((some r).map Grab.Recipient.owner == some q.owner) = true := by
     rw [Grab.refresh_owner _ _ _ live,Option.map_some,own]; exact BEq.rfl

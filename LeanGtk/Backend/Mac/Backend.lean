@@ -1535,7 +1535,7 @@ private theorem commit_restored (h : commit s rt out = .ok r) :
     | contradiction
     | (cases h
        try first | rw [ite_eq_left (by assumption)] | rw [ite_eq_right (by assumption)]
-       exact ⟨rfl,⟨.refl _,rfl,rfl,rfl,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl,fun h => {h with}⟩,⟨rfl,rfl⟩,rfl⟩)
+       exact ⟨rfl,⟨.refl _,rfl,rfl,⟨false,rfl⟩,rfl,rfl,rfl,id,rfl,rfl,rfl,rfl,fun h => {h with}⟩,⟨rfl,rfl⟩,rfl⟩)
 
 /-- What a budget and its commit do to the geometry. Something stays saved only while the input has more
 budgets. -/

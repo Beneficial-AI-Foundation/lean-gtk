@@ -746,13 +746,13 @@ theorem Watch.Holds.release {host : Host.Config μ lim} {a : Watch μ lim} {s : 
       ∃ time, told.Pressed ⟨d.recipient.owner,b⟩ time g ∧
         (0 < lim.secureHold → s.host.clock.now < time + lim.secureHold) := by
   obtain ⟨screen,_,clock,rfl,guards⟩ := h
-  obtain ⟨pre,post,split,action,held,same,near⟩ := Route.dealt_up _ _ es d b q tap mem up
+  obtain ⟨pre,post,split,action,held,same,near,_⟩ := Route.dealt_up _ _ es d b q tap mem up
   have now : (Route.after (Host.routing s.cfg.host s.subscriptions) {s.dispatchHost.route with
       activation := s.dispatchHost.route.activation.tick lim s.host.clock.now} pre).activation.now =
         s.host.clock.now := (Route.after_watch _ _ pre).2.2.1.trans (tick_now _ _ clock)
   obtain ⟨_,soon,g,has,shown,pressed⟩ := (guards.routed screen clock pre rfl now _ held).2 secure
   rw [now] at soon
-  exact ⟨pre,post,split,action,g,same.trans has,by simpa [Grab.Recipient.overheld,same.trans has] using near,shown,_,pressed,soon⟩
+  exact ⟨pre,post,split,action,g,same.trans has,(by simpa [Grab.Recipient.overheld,same.trans has] using near : _ ∧ _).2,shown,_,pressed,soon⟩
 
 /-- The same for one input. -/
 theorem Watch.Holds.released {ρ : Type} {host : Host.Config μ lim} {a : Watch μ lim}

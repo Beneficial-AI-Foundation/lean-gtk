@@ -75,6 +75,7 @@ theorem refresh_alike (blind : ∀ v : Retained μ, accept (v.veil lim) = accept
   rw [HitTarget.veil_cover,HitTarget.veil_cover] at target
   have := refresh_same root same.session (same.left.trans same.right.symm)
     (fun v => by rw [same.right]; exact covered blind v) target (congrArg (·.birth) views) (congrArg (·.press) views)
+    (congrArg (·.spent) views)
   simp only [← HitTarget.veil_cover] at this
   exact this
 
