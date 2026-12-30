@@ -17,7 +17,9 @@
   long press is also cancelled if the program was stuck meanwhile. A press is also refused or cancelled if another layer lies over
   any part of the button, even one that takes no input. So a badge over a corner of such a button now blocks it: put it inside
   the button. What is painted counts as well: views that enter, leave or fade on or around the button make it wait, and then the full
-  rest begins. The ink of a text that reaches the button blocks it, so leave the usual 8 pixels of room. **A protected button that is always
+  rest begins. The whole button has to be in sight: one that is scrolled out in part, clipped or cut by the edge of the window cannot be
+  pressed, and a cut during the press cancels it. **A protected button that is larger than its window or its `ScrollView` can never be
+  pressed.** The ink of a text that reaches the button blocks it, so leave the usual 8 pixels of room. **A protected button that is always
   translucent, or in a translucent view, can never be pressed.** The click sends the message that the button had when it was pressed, also if the program has changed it since. If the
   visible text of the button changes during the press, the press is cancelled, so put a countdown beside the button and not in it.
   Other buttons are as before. A `match` on every case of `LimitKind` needs one more.

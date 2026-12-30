@@ -216,11 +216,13 @@ def suite : Suite where
     for quarters in [4,5,6,8] do
       let cut := fractions fonts quarters
       bad := bad + (← expect s!"no whole view is refused by rounding at {quarters}/4 ({cut})" cut.isEmpty)
-    -- An alert does not scroll. In a window that is too small for it, its buttons stay blocked until the window is larger.
+    -- An alert does not scroll. In a window that is too low for it, its main button is cut off and stays blocked.
     -- `docs/protected-buttons.md` says so.
-    let small := (shown (Runtime.start (App.simple () (fun _ => ConfirmationDialog ⟨200,60⟩ (Button "Base" id) "k" "Delete?"
-      "This removes a note." {title := "Delete",message := id} id) "Alert") (config fonts ⟨200,60⟩)).1).getD []
-    bad := bad + (← expect s!"an alert in a small window cannot be confirmed ({small})" (small.all (!·.2)))
+    let small := fun (height : Nat) => (shown (Runtime.start (App.simple () (fun _ => ConfirmationDialog ⟨480,.ofPx height⟩
+      (Button "Base" id) "k" "Delete?" "This removes a note." {title := "Delete",message := id} id) "Alert")
+      (config fonts ⟨480,.ofPx height⟩)).1).getD []
+    let heights := [80,100,120].map fun h => (small h).lookup "Delete"
+    bad := bad + (← expect s!"an alert that its window cuts cannot be confirmed ({heights})" (heights == [none,some false,some true]))
     bad := bad + (← free "the alert" 3 (App.simple () (fun _ => ConfirmationDialog ⟨480,320⟩ (Button "Base" id) "k" "Delete?"
       "This removes a note." {title := "Delete",message := id} id) "Alert") fonts ⟨480,320⟩ ["Base"])
     bad := bad + (← free "the greeting" 1 Hello.program fonts ⟨300,196⟩)

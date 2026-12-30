@@ -62,12 +62,13 @@ Each needs a line in `TARGETS` of `scripts/security-report.py` and a list `files
 **C. Protected buttons** (requirement 6)
 * Question: When does a protected button accept a click?
 * Sentence: On Linux with X11, only if the pointer had already stayed on the button for half a second, the press then lasted less than
-  10 seconds, and during the press the program drew nothing over the part of the button that shows and changed none of its text.
+  10 seconds, and during the press the whole button was in sight in its window, with nothing of the program drawn over it and none of its
+  text changed.
 * Exceptions:
   * Only protected buttons. In a program started in the usual way on X11 that is the main button of an alert, and each button that the
     program makes in the same way. Other buttons have none of these rules.
-  * **A button of which only a part shows, for example one that is scrolled half out of view, can be pressed today.** Whether this
-    stays so is being decided. Review this claim after that decision.
+  * It is not checked that the text fits into the button. If the button is too small, a part of its text can be cut off, and a click
+    counts.
   * Windows of other programs that lie over the button are not noticed.
   * The half second counts from the moment when the program hands over the picture. On a slow display you may have seen the button
     for a shorter time, or not at all.
@@ -80,8 +81,8 @@ Each needs a line in `TARGETS` of `scripts/security-report.py` and a list `files
   restricted programs `scoped_secure_press_reachable`, `scoped_secure_hold_reachable`. That good clicks pass: `secure_press_exact`,
   `secure_click_counts`.
 * For the reviewer: a button that is translucent, or is just fading in or out, accepts no click. The sentence does not say so, because it only
-  says "only if". The statements for X11 do not say that the protected buttons are those that the program chose (finding 2 of
-  `audit-final.md`). Tests show it. The main button of an alert does not depend on it.
+  says "only if". The statements for X11 say that the protected buttons are those that the
+  program chose in its configuration (row 6e.tie, finding 2 of `audit-final.md`).
 * Refusals tested: "occlusion, clips, disabled ancestors and ambiguous identity", "a press that is older than the last sample",
   "what covers a part of the button away from the pointer" (`event.secureAction`); "a protected button waits its full delay
   after a focus change" (`x11.restingPointer`). Whole stories run in `x11.latencyLoop`, but their names are made at run time, which a claim
