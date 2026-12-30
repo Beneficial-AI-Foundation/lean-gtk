@@ -31,6 +31,7 @@ launch_drop_denied	profile x11-profile x11-turns
 launch_handoff_allowed	scoped profile x11-profile x11-turns
 live_ledger_replay	ordinary-or-class profile
 login_channels	ordinary-or-class profile
+login_logout_forgets	ordinary-or-class profile
 login_origin	ordinary-or-class profile
 login_public_step	ordinary-or-class profile
 login_public_trace	ordinary-or-class profile

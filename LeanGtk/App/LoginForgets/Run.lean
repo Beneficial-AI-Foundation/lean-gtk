@@ -770,13 +770,14 @@ theorem leaving_run [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host)
 
 /-! ## The end -/
 
-/-- **After a logout nothing here has a text of the password.** -/
+/-- **None of these places has a text of the password.** `Nature.Tells ""` says that each text field and each view for a secret has
+the empty text. It says nothing of labels and of other handlers. -/
 structure Forgotten (m : Machine lim) : Prop where
   /-- The program has no secret. -/
   model : m.state.model.secret = .empty
-  /-- No declared text field shows a text, and no declared handler or label has one. -/
+  /-- Each password field that the program declares is empty. -/
   declared : ∀ x ∈ m.state.declared.windows, ∀ n ∈ x.content.nodes, n.Each (Nature.Tells "")
-  /-- Nor has a view of a window, neither for the input nor for the screen reader and the next picture. -/
+  /-- So is each password field in the views of a window: in the tree for the input, and in the one that the next is made from. -/
   views : ∀ (o : Owner) w, m.state.windows[o]? = some w → (∀ r, w.host.route.root = some r → r.Each (Nature.Tells "")) ∧
     ∀ r, w.tree = some r → r.Each (Nature.Tells "")
   /-- The editor of the field with the keyboard is empty: its text, what can be undone and redone, and the composition. -/
@@ -788,6 +789,7 @@ structure Forgotten (m : Machine lim) : Prop where
   /-- The clipboard slot holds at most the request for a paste, which has no text. -/
   slot : ∀ x, m.clipboard = some x → ∃ ticket, x.2 = .paste ticket
 
+/-- **After a logout, when the machine waits for an input again, it has forgotten the password** (`Spec.login_logout_forgets`). -/
 theorem run_forgets [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host)
     {pre rest : List (Entry Model Msg Empty Unit lim)} {e : Entry Model Msg Empty Unit lim} {s : Machine lim}
     (run : History.Run profile (program account check) cfg .ordinary serialize m (pre ++ e :: rest))
@@ -817,6 +819,7 @@ theorem after_signOut (msgs : List Msg) (m : Model) :
   rw [last,signOut_forgets]
   exact ⟨Nat.lt_succ_of_le grows,rfl⟩
 
+/-- The same for a run whose last message was the logout (`Spec.login_signOut_forgets`). -/
 theorem run_signedOut [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host)
     {pre rest : List (Entry Model Msg Empty Unit lim)} {e : Entry Model Msg Empty Unit lim} {msgs : List Msg}
     (run : History.Run profile (program account check) cfg .ordinary serialize m (pre ++ e :: rest))
