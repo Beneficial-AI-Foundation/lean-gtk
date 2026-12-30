@@ -66,7 +66,9 @@ theorem pulse_loop_writes_in_order : LeanGtk.Spec.pulse_loop_writes_in_order := 
 theorem pulse_loop_queue_bounded : LeanGtk.Spec.pulse_loop_queue_bounded := by
   intro lim h r
   obtain ⟨_, _, k⟩ := PulseLoop.kempt r
-  refine ⟨by rw [State.length_unsent]; exact k.resting.calm.small, ?_⟩
+  have small : h.state.unsent.length ≤ maxUnsent lim := by
+    rw [State.length_unsent]; exact k.resting.calm.small
+  refine ⟨small, Nat.le_trans h.state.stored_le (Nat.mul_le_mul_left 2 small), ?_⟩
   have hu : h.state.unsent ≠ [] ↔ h.state.unsentSize ≠ 0 := by
     rw [← State.length_unsent, ne_eq, ne_eq, List.length_eq_zero_iff]
   rw [hu]

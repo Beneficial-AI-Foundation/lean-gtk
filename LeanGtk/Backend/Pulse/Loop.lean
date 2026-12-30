@@ -39,7 +39,8 @@ device with the reason in its status. An app that wants the server back opens a 
 after a loss, all. Its answers go back to the session at once (`Turn.feed`): two rounds are
 enough, as for `Null.Rig`. No server at all is a loss at the start of the first stream.
 
-**Writing.** `State.out` holds the bytes not yet written, behind `State.done` that are. The driver
+**Writing.** `State.out` holds the bytes not yet written, behind `State.done` that are, at most as many
+(`State.half`). The driver
 offers them from there (`State.offer`) and reports how many the socket took. The queue is bounded
 by `maxUnsent`. The server only gets sound it has asked for, so a queue that grows beyond it, or
 of which nothing is taken for `writeLimit`, means that the server has stopped reading: then it is
@@ -204,6 +205,8 @@ structure State (lim : Limits) where
   out : ByteArray := .empty
   /-- How many bytes of `out` have been written. -/
   done : Nat := 0
+  /-- They are at most half of it, so `out` has at most twice the bytes that wait. -/
+  half : 2 * done ≤ out.size := by exact Nat.zero_le _
   /-- When to give the server up if it takes nothing until then. Only while bytes wait. -/
   stall : Nat := 0
   /-- The requests that wait for an answer. -/
@@ -375,21 +378,30 @@ def plan (s : State lim) : Plan :=
 def clock (s : State lim) (t : Nat) : State lim :=
   { s with now := s.now + (t - s.last), last := t }
 
-/-- The socket took `n` bytes. -/
+/-- The socket took `n` bytes. Those already written are dropped when they are more than half of the
+buffer, so each byte is moved once on average. -/
 def wrote (s : State lim) (n : Nat) : State lim :=
   if s.link.isOpen = false ∨ n = 0 ∨ s.unsentSize = 0 then s
-  else if s.unsentSize ≤ n then { s with out := .empty, done := 0 }
-  else { s with done := s.done + n, stall := s.now + writeLimit }
+  else if s.unsentSize ≤ n then { s with out := .empty, done := 0, half := Nat.zero_le _ }
+  else if h : 2 * (s.done + n) ≤ s.out.size then
+    { s with done := s.done + n, half := h, stall := s.now + writeLimit }
+  else
+    { s with
+      out := s.out.extract (s.done + n) s.out.size, done := 0, half := Nat.zero_le _
+      stall := s.now + writeLimit }
 
-/-- Puts bytes behind those that wait. Those already written are dropped when they are at least
-half of the buffer, so each byte is moved once on average. -/
+/-- Puts bytes behind those that wait. Those already written are dropped when they are
+half of the buffer. -/
 def push (s : State lim) (bytes : ByteArray) : State lim :=
   if bytes.size = 0 then s
   else if s.out.size ≤ s.done then
-    { s with out := bytes, done := 0, stall := s.now + writeLimit }
+    { s with out := bytes, done := 0, half := Nat.zero_le _, stall := s.now + writeLimit }
   else if s.done ≠ 0 ∧ s.out.size ≤ 2 * s.done then
-    { s with out := s.out.extract s.done s.out.size ++ bytes, done := 0 }
-  else { s with out := s.out ++ bytes }
+    { s with out := s.out.extract s.done s.out.size ++ bytes, done := 0, half := Nat.zero_le _ }
+  else
+    { s with
+      out := s.out ++ bytes
+      half := by rw [ByteArray.size_append]; exact Nat.le_trans s.half (Nat.le_add_right ..) }
 
 /-- Watches the outstanding requests: the old ones as before, new ones from now on. -/
 def rewatch (s : State lim) : State lim :=
@@ -405,7 +417,7 @@ def rewatch (s : State lim) : State lim :=
 
 /-- The driver has no socket any more, and nothing to write. -/
 def unlink (s : State lim) (link : Link) : State lim :=
-  { s with link, out := .empty, done := 0 }
+  { s with link, out := .empty, done := 0, half := Nat.zero_le _ }
 
 end State
 
@@ -756,6 +768,16 @@ theorem unsent_wrote (s : State lim) (n : Nat) (h : s.link.isOpen = true) :
       rw [List.drop_of_length_le (by rw [length_unsent]; exact hn)]; rfl
     · unfold unsent
       rw [List.drop_drop]
+      split
+      · rfl
+      · simp only [List.drop_zero, ByteArray.data_extract, Array.toList_extract, List.extract_eq_take_drop]
+        exact List.take_of_length_le (by rw [List.length_drop]; exact Nat.le_refl _)
+
+/-- The buffer holds at most twice the bytes that wait, those included that were written. -/
+theorem stored_le (s : State lim) : s.out.size ≤ 2 * s.unsent.length := by
+  rw [length_unsent, unsentSize]
+  have := s.half
+  omega
 
 /-- `push` leaves the sound that waits alone. -/
 theorem push_alarms (s : State lim) (b : ByteArray) : (s.push b).alarms = s.alarms := by

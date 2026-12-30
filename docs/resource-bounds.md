@@ -50,19 +50,19 @@ byte batches from the logical receipts delivered to the host.
 | Owner and source | Admission and unit | Drain, suffix and failure | Coverage and remaining work |
 |---|---|---|---|
 | Multi input, `Multi.State.enqueue`, `take`, `turn` | Check expanded cost against Q before appending across all windows, including each key in a batch | Empty/closing offer unchanged, over-cap reject. Delivery, replacement and shutdown remove work | `multi_input_initial`, `multi_input_admission`, `multi_pending_input_bounded` cover the starts specified in `Spec/Stability/WindowBounds`. Open payload sizes and independent restricted startup |
-| Reader, `Multi.State.accept`, `read`, `need`, `tail`, `Loop.State.localInput`, `Host.readDisplay` | D incomplete bytes checked by need, host read limit. Native read and supplied display bytes exist first | Keep partial packet and unread suffix, stage read around clock, protocol error rejects, EOF disconnects | Open combined reader, host `buf`, staged input and decode temporaries, 7b.Display |
-| `Multi.State.commit`, `stage`, `ahead` | Check removed plus added ≤ Q and frames ≤ Q **separately** before building actions. Up to 2Q from those tests | Stage one remove/create/metadata in order, retain rest behind wire work. Exit clears actions, errors reject | `display_changes_bounded`, `display_changes_ordered`, `display_changes_progress`. Open bytes of the frames, 7b.total |
-| `Windows.State.add`, `advance`, `openWindow`, `closeWindow`, `close` | Q pending jobs checked on add, Q tickets, Q recent keys. Packet operations, auth handles, slots, opening, refresh and retirement state separately owned | Poll transmits jobs, replies discharge tickets, removal waits on retirement, close queues cleanup. Reject invalid/overfull requests | `display_changes_bounded` for jobs, tickets and deferred events over whole runs. Open byte cost, 7b.total |
-| `Windows.State.receiveBatches`, `resume`, `reload`, `install`, `randr` | Q deferred messages and Q expanded events checked separately. Keep keymap, pending refresh and monitor snapshot decoded from replies | Replay after mapping, replace successful snapshot, superseded query can trigger reread. Rejected map may retain fallback | `display_changes_bounded` for the deferred events. `x11_xkbmap_bounds`, `randr_reply_consumed` are local. Open combined retained decoded size, 7b.total |
-| `Multi.iteration`, `completeBatch`, `Session.frameRequests`, `Present` | At most min(Q, quantum) iterations. Packet already constructed when checked against D. Check byte sum before selected appends. Frame op and split packet counts checked separately | Stop at byte boundary with unconsumed wire work. Oversize packet rejects. Batch also owns uploaded owners, outputs, attach, fills, released and refused arrays | `display_output_bounded` for every step, `display_output_waits`, `frame_pixels_bounded`. Open pixels of the copies in `fills`, 7b.total |
-| `Loop.State.sent`, `plan`, `Host.exchange`, `farewell` | Host holds display bytes and offset plus service/IME writes. A short write can retain the **entire** original buffer | Advance by confirmed prefix only, stall deadline or failure terminates transport, farewell has separate retries | `partial_write_bounded`, `partial_write_ordered`, `partial_write_stall`, `partial_write_reads`. Open bytes that the socket holds, 7b.total |
-| `Shm.Pool.create`, `Share.plan`, `Windows.State.prepare`, `Host.submit`, `copies` | ≤3 slots per pool. Slots × bytes ≤ 4S² and < 2³¹. Host mappings, pending ops and fill arrays distinct | Busy until completion. Detach/release or abandon and fall back on refusal. Host memory can outlive window | `Pool.count`, `Pool.budget`, `shared_memory_bounded`, `shared_memory_step`, `shared_memory_unanswered`. Open bytes of the fallback copies, 7b.total |
+| Reader, `Multi.State.accept`, `read`, `need`, `tail`, `Loop.State.localInput`, `Host.readDisplay` | D incomplete bytes checked by need, host read limit. Native read and supplied display bytes exist first | Keep partial packet and unread suffix, stage read around clock, protocol error rejects, EOF disconnects | `x11_unread_bounded` for the whole array of the reader. Open host `buf`, staged input and decode temporaries |
+| `Multi.State.commit`, `stage`, `ahead` | Check removed plus added ≤ Q and frames ≤ Q **separately** before building actions. Up to 2Q from those tests | Stage one remove/create/metadata in order, retain rest behind wire work. Exit clears actions, errors reject | `display_changes_bounded`, `display_changes_ordered`, `display_changes_progress`. `x11_frame_pixels_bounded` for the bytes of the frames |
+| `Windows.State.add`, `advance`, `openWindow`, `closeWindow`, `close` | Q pending jobs checked on add, Q tickets, Q recent keys. Packet operations, auth handles, slots, opening, refresh and retirement state separately owned | Poll transmits jobs, replies discharge tickets, removal waits on retirement, close queues cleanup. Reject invalid/overfull requests | `display_changes_bounded` for jobs, tickets and deferred events over whole runs. `x11_request_bytes_bounded` for their bytes, `x11_session_bounded` after the end |
+| `Windows.State.receiveBatches`, `resume`, `reload`, `install`, `randr` | Q deferred messages and Q expanded events checked separately. Keep keymap, pending refresh and monitor snapshot decoded from replies | Replay after mapping, replace successful snapshot, superseded query can trigger reread. Rejected map may retain fallback | `display_changes_bounded` for the deferred events. `x11_xkbmap_bounds`, `randr_reply_consumed` are local. `x11_tables_bounded` for the kept tables, in bytes on the wire |
+| `Multi.iteration`, `completeBatch`, `Session.frameRequests`, `Present` | At most min(Q, quantum) iterations. Packet already constructed when checked against D. Check byte sum before selected appends. Frame op and split packet counts checked separately | Stop at byte boundary with unconsumed wire work. Oversize packet rejects. Batch also owns uploaded owners, outputs, attach, fills, released and refused arrays | `display_output_bounded` for every step, `display_output_waits`, `frame_pixels_bounded`. `x11_frame_pixels_bounded` for the pixels of the copies |
+| `Loop.State.sent`, `plan`, `Host.exchange`, `farewell` | Host holds display bytes and offset plus service/IME writes. A short write can retain the **entire** original buffer | Advance by confirmed prefix only, stall deadline or failure terminates transport, farewell has separate retries | `partial_write_bounded`, `partial_write_ordered`, `partial_write_stall`, `partial_write_reads`. The bytes that the socket holds belong to the system |
+| `Shm.Pool.create`, `Share.plan`, `Windows.State.prepare`, `Host.submit`, `copies` | ≤3 slots per pool. Slots × bytes ≤ 4S² and < 2³¹. Host mappings, pending ops and fill arrays distinct | Busy until completion. Detach/release or abandon and fall back on refusal. Host memory can outlive window | `Pool.count`, `Pool.budget`, `shared_memory_bounded`, `shared_memory_step`, `shared_memory_unanswered`. `x11_request_bytes_bounded` for the bytes of the fallback copies |
 | `Sequence.State.issue`, `read`, `Ids.insert`, `acknowledge`, `Resources`, `Atoms.checked` | Sequence capacity min(Q,65535), Q ID rows, Q atom entries and Q pending queries with D total name bytes | Barrier or reject when full. Replies retire serial prefixes, destroy waits for acknowledgement. Atom cache lives with connection | Local `Delivery.Valid`, ID and atom structure fields. Open ancestor/ref lists, operation payloads and allocation peaks |
-| `Pointer.State.point`, `forget`, `poll`, `SettingsWatch.State.poll`, `delivered`, `WmState`, `Startup` | Cursor cache, per-window wishes, refused requests, properties, icons and settings. D settings packet check. Icon arrays supplied by host | Replace wishes/preferences, forget window, release cursor resources, recover/refuse stale settings | Open per-connection totals, pending property words and dynamic strings, 7b.Display |
-| `SelectionWire.State.submit`, `tick`, `SelectionPeer`, `Selection`, `Windows.State.takeSelection` | One task/completion/cleanup transaction. Held clipboard and primary, sender and receiver bytes cost separately, C per checked payload | Finish, timeout or local result leaves completion until taken. Incremental transfers retain suffix. Disconnect resets state | `submit_busy` covers occupancy. Open all copies, transfer overlap and stalled peer, 7b.Display |
-| `XdndWire.State`, `XdndPeer`, `Windows.State.setXdnd`, `driveXdnd`, `xdndTick` | Wanted, posted and enabled windows, one drag protocol, file payloads and auth handles | Update advertised windows, finish or expire transfer, disconnect. Failed actions can retain prior advertisement | Open counts, URI expansion and shared selection work, 7b.Display |
+| `Pointer.State.point`, `forget`, `poll`, `SettingsWatch.State.poll`, `delivered`, `WmState`, `Startup` | Cursor cache, per-window wishes, refused requests, properties, icons and settings. D settings packet check. Icon arrays supplied by host | Replace wishes/preferences, forget window, release cursor resources, recover/refuse stale settings | `x11_cursors_bounded`. Pending properties are among the requests, `x11_request_bytes_bounded`. The rest has types of fixed size |
+| `SelectionWire.State.submit`, `tick`, `SelectionPeer`, `Selection`, `Windows.State.takeSelection` | One task/completion/cleanup transaction. Held clipboard and primary, sender and receiver bytes cost separately, C per checked payload | Finish, timeout or local result leaves completion until taken. Incremental transfers retain suffix. Disconnect resets state | `submit_busy` covers occupancy. `x11_contents_bounded` for all contents together |
+| `XdndWire.State`, `XdndPeer`, `Windows.State.setXdnd`, `driveXdnd`, `xdndTick` | Wanted, posted and enabled windows, one drag protocol, file payloads and auth handles | Update advertised windows, finish or expire transfer, disconnect. Failed actions can retain prior advertisement | `x11_drop_windows_bounded`, `x11_contents_bounded`. Open URI expansion |
 | Legacy `Backend.State.offer`, `commit`, `Session.State.add`, `receive`, `step` | Q input items, checks for jobs/tickets/deferred events, D packet batches. Separate commands, retries and uploads | Advance input or poll, defer on keymap refresh, retain blocked suffix, reject overflow | Open legacy producer and aggregate. Multi theorem does not cover this path |
-| `InputMethod.State.filter`, `drain`, `retire`, `Backend/IBus/{Adapter,Service,Wire}` | Pending keys, fallback events and text attributes. Wire checks P, D and attribute counts against K/N | Consume matching answer, timeout/retirement drains fallback. Pending key copies can coexist with bus buffers | Open combined key and text storage, 7b.Display |
+| `InputMethod.State.filter`, `drain`, `retire`, `Backend/IBus/{Adapter,Service,Wire}` | Pending keys, fallback events and text attributes. Wire checks P, D and attribute counts against K/N | Consume matching answer, timeout/retirement drains fallback. Pending key copies can coexist with bus buffers | `x11_input_method_bounded` for the keys and texts |
 | `Loop.Service.collect`, `State.serviceStep`, `orphans`, `Host.replies` | Q queued receipts and D capture charge checked with defaults. The batch that goes over is kept whole for failure answers, at most `commands` receipts through `Machine.allow`. A service that is over takes no later batch, whose commands are answered at once through `State.tooLate` | Service work removes head, disconnect turns leftovers into answers. Notices, replies, entropy and staged input have separate lifetimes | `service_queue_bounded`. Open: more than Q answers at the end are one typed `busError` and no single answers |
 
 ## Other transports and native ownership
@@ -97,7 +97,7 @@ byte batches from the logical receipts delivered to the host.
 | Animation and transactions, `App/{Animation,ScrollMotion}`, `Tree/{Transaction,Transition,Presentation}`, `Anim/Timeline` | Current and captured snapshots, parent/lineage paths, tracks, control targets, scroll corrections, incoming and ghost arrays. Check combined incoming + ghosts against N | Advance/expire tracks, replace prior snapshot, reject overfull transitions. Duration and settle times cap time only | Open retained subtrees per ghost and repeated updates with stationary time |
 | Input and focus, `App/Route`, `Event/{Validate,KeyState,Focus,Grab,Shortcut,HitTest,Pointing}`, `Event/Gesture` | Q physical keys checked before insertion. Held buttons, repairs, bindings, conflicts, focus entries, gesture state, ancestor paths and deliveries additional | Release, blur, repair, cancel or revalidate against next tree. Refused input can emit repair events | `hit_depth`, `hit_work_bound`. Open aggregate paths and expansion |
 | Accessibility tree, `A11y/Tree`, `A11y/Fast/Diff`, `App/Fast/Accessibility` | Derived nodes, labels, actions, entries and child lists. Diff holds old/new values and insertions | Publish or patch then replace. Rejected update can keep previous snapshot | Open bytes, descendant paths and backend copies, 7c.Event |
-| Presented front, `App/{Snapshot,Runtime,Frame}`, `Tree/{PixelStore,Paint}`, `Tree/Fast/{Paint,PaintFrame}` | Display commands, paint tree, surface 4wh, sides ≤ S on checked allocation, image sides ≤ imageSide where checked | Replace after publication. Retain prior front on failure. Damage, capture, converted pixels and exports may coexist | `surface_new_respects_side_limit`, `surface_size_bounded`, `surface_ops_keep_size`. Open combined bytes, 7b.total |
+| Presented front, `App/{Snapshot,Runtime,Frame}`, `Tree/{PixelStore,Paint}`, `Tree/Fast/{Paint,PaintFrame}` | Display commands, paint tree, surface 4wh, sides ≤ S on checked allocation, image sides ≤ imageSide where checked | Replace after publication. Retain prior front on failure. Damage, capture, converted pixels and exports may coexist | `surface_new_respects_side_limit`, `surface_size_bounded`, `surface_ops_keep_size`. `stored_frames_bounded` and `x11_total_bounded` for the sum |
 | Layers and raster, `App/Fast/LayerFrame.layerRaster?`, `Graphics/Fast/{Tiles,Scratch}` | Target sides checked before fast canvas. Layer budget per target, tile capacity in entries, release retains ≤64S scratch bytes | Fallback on miss, evict oldest excess tiles, drop oversized scratch **after** rendering | `layer_frame_bound`. Open temporary masks, edges, gradient stops, paths, region bands and concurrent workers, 7c.Graphics |
 | Page tiles, `Widgets/{TileCache,TiledCanvas}` | `request` and `receive`, Q pending and Q resident, resident pixel sum ≤ budget | Cancel/invalidate, evict to fit on receive. Stale response ignored, image supplied before validation | `tile_cache_bounds`, `tile_cache_stale`. Open total across canvases |
 | Editor, `Text/{Buffer,History,EditCommands}`, `Text/Fast/Rope`, `Tree/Field` | P per checked buffer, undo budget in steps, rope size and splice checks. Stored source pieces, past, future, preedit and paste text separate | Edit clears redo, undo/redo move snapshots, trim history. Reject invalid edits preserving previous buffer | `field_texts_bounded`: at most N + 1 editors in a window, each with at most 2 · undo + 3 texts of P bytes. The clipboard has its own rows. No driver uses the rope |
@@ -135,7 +135,7 @@ the entry to a child can already use **one extra call frame** on rejection.
 
 ## Accounting and exit checks
 
-For 7b.total use a conservative sum per retained **reference** until identity
+The rule for the sum of 7b.total ([its parts and values](#the-parts-of-the-sum-7btotal)). Use a conservative sum per retained **reference** until identity
 and sharing are proved. Charge a verified shared model once per session,
 each independent window and generation separately, and each shared mapping
 once per live allocation including detached but unreleased segments. Include
@@ -511,41 +511,49 @@ children with a key beside children without one. In a mixed block two new childr
 the part of the old window doubles with each such block on a path (`reconcile_steps`). `event.hitwork` has an
 example that exceeds the linear bound. No general linear bound is claimed.
 
-## Rows without a bound or without a statement (state after 7b.rest)
+## Rows without a bound or without a statement (state after 7b.total)
 
-"Total" says whether 7b.total can close the row as it is planned, as a sum over parts that have bounds. This column is
-a judgement from reading the code, not a proof. The statements called `display_…`, `frame_…`, `partial_…` and
+"Total" says whether the row is in the sum of 7b.total. For the rows with "No" this is a judgement from reading the
+code, not a proof. The statements called `display_…`, `frame_…`, `partial_…` and
 `shared_…` are those of `Spec/Stability/DisplayBounds`.
 
 | Row | What is missing | Total |
 |---|---|---|
 | Shortcuts and commands of `Route.Config`, given with the configuration | A limit. They are given once at the start, and no input changes them (`settings_never_change`). A typed limit is not simple: Win32, AppKit and the embedded session start without a common step that can fail, and most of the configuration are functions, which have no size. With a menu of AppKit the table is that of the menu, at most `nodes` rows (`Mac/Menu`) | **No.** Exclude them, like the model. Shortcuts from subscriptions count as subscriptions |
 | Model, messages, effects, replies, captured values, `Memory`, shells, interned data | Size cannot be measured | **No.** Name them as excluded |
+| Turns after the last output or after a lost connection | They are not checked, so their commands, activations, messages and subscriptions have no bound. The statements of the sum ask for a window or a connection in use | **No** |
+| Driver of X11 | The bytes that were read and not handed on (`Loop.State.buf`) and the staged input have only a statement for one plan, while an output waits (`partial_write_reads`). The queue for the bus service has a budget, and a step that exceeds it ends the service in its next turn. Until then the queue also has the commands of that step, up to `commands` for each of its outputs | **No** for these two. The queue within its budget is in the sum |
+| Lists that live until the next turn: `released` of the X11 session, `claims` and `refused` on Wayland, `requests` and `refused` on AppKit | A statement. Each output or turn empties them | **No** |
+| Indexes made from the tree on the screen: focus order, lifetimes, callbacks. The gesture that is open, the held buttons of the pointer | A statement. The indexes have entries for nodes of that tree, and `accepted_tree_depth` bounds the path of a gesture. Read in the code, not proved | **No** |
+| Views of the last declaration of the windows (`declared`) | Their nodes. Only the number of windows is stated. The same views were built into the kept trees | **No** |
+| Loops of Win32 and AppKit: accessibility tables, input method, pasteboard, pasted texts, decoded events, work lists | A statement. Each single text has a limit when it comes in | **No** |
+| Sound loop: timers of the requests (`watch`), alarms, streams on the silent device | A statement. There is one for a request or a stream | **No** |
 | Trees and fronts of old windows beside new ones | The number of windows is stated (`window_roster_bounded`), and so is what each keeps (`stored_frames_bounded`) | Yes, by at most 2 · `children` windows |
 | Command in the clipboard slot, waiting pastes | Nothing. `windows_kept_bounded`, for every start | Yes, one command with `clipboard` bytes, and `children` + 1 pastes without a text |
 | Tasks after `cancel` | A thread may run on without a handle | **No.** Exclude it, or count such threads in the driver |
 | Tile scheduler and tile cache | A driver keeps neither. No driver imports `App/Tasks`, and `App/Fast/Scroll` uses only functions of `Fast/Tiles`. A program that keeps one keeps it in its model. The structure bounds each one: slots times the largest tile (`tile_cache_bounds`) | **No.** Exclude them with the model |
 | `Windows.Output`, `Embed.Batch` | Receipts are bounded. Events, errors, processed messages and frames of one turn have no common statement | Yes for frames. Errors and events of one turn come from one input and are dropped with the output |
 | Transcripts of `Headless.Multi.answer`, `fullScreen` and `replay` | They grow with the script | **No.** Only tests keep them. Exclude them |
-| X11: reader, stages, requests, output, partial writes, shared memory | Counts and bytes on the wire are stated in `DisplayBounds` | Yes |
+| X11: reader, stages, requests, output, partial writes, shared memory | Counts and bytes on the wire are stated in `DisplayBounds`, bytes that wait in `X11Waiting` | Yes |
 | X11: key map, monitors, settings, icons, input method, drag and drop, cursors | Nothing. Stated in `X11KeptBounds`. The settings, the size hints and the watch on the settings have types of fixed size. The setup reply and the icons come once, at the start | Yes |
 | X11: contents of a transfer | Nothing. At most eight byte strings of `clipboard` bytes (`x11_contents_bounded`) | Yes |
 | X11: the older `Backend/X11/Backend` for one window | No driver runs it. Its `Config` is shared with `Multi`. `State`, `step` and `start` are used only by `Backend/X11/SingleHistory`, by parts of the statements in `TreeDepth`, `Recursion`, `PresentedInput` and `ActivationHistory`, and by the tests `X11/Backend` and `Backend/Conformance` | **No.** Exclude it. Retire it in a task of its own, which moves `Config` and drops those parts of the statements |
-| Bus service | Queue stated. More than `eventQueue` answers at the end are one error | Yes |
+| Bus service | Queue within its budget stated. More than `eventQueue` answers at the end are one error | Yes |
 | Wayland: registry, reader, seat, clipboard, output, buffers | Nothing. Counts and bytes are stated in `WaylandDisplayBounds`, and the keymap, keys and buttons of the seat in `WaylandSeatBounds` | Yes |
 | D-Bus, portal, accessibility | Nothing. `bus_connection_bounded` for each connection, `accessibility_table_bounded` and `portal_settings_bounded` for what the services keep | Yes, for at most four connections |
 | Win32, AppKit | Commands, activations and messages are stated. The queue of the host and what the system keeps are not | **No** for native memory. Inspection only |
 | Startup, files, sockets, mappings | Limits for each call | **No** for buffers of the system |
-| Audio, Pulse, device audio | Nothing for the queues and copies (`audio_queues_bounded`, `audio_copies_bounded`, `pulse_client_bounded`, `pulse_loop_queue_bounded`). The operations and log lines that wait for the thread of the sound driver have no limit (`Driver/Audio.Shared.todo`, `Driver/DeviceAudio.Shared.notes`) | Yes, except for the ring of the device and these two lists. They are in `IO` code. The thread empties them |
+| Audio, Pulse, device audio | Nothing for the queues and copies (`audio_queues_bounded`, `audio_copies_bounded`, `pulse_client_bounded`, `pulse_loop_queue_bounded`). The buffer for the sound server also has bytes that were sent, at most as many as wait. The operations and log lines that wait for the thread of the sound driver have no limit (`Driver/Audio.Shared.todo`, `Driver/DeviceAudio.Shared.notes`) | Yes, except for the ring of the device and these two lists. They are in `IO` code. The thread empties them |
 | Trees, reuse, layout, caches, animation, presented front, layers | Limits for nodes, depth, children and cache entries. What a window keeps between frames is stated (`stored_frames_bounded`, `windows_kept_bounded`, `native_window_kept_bounded`, `transitions_bounded`), with the scroll tracks and the drawn layers. The caches of layout and reuse (`Layout/Fast/{Cache,Session}`, `Tree/Fast/{Update,Reconcile,LayoutSession,Reflow}`, `App/Fast/Update`) are in no driver | Yes for what a window keeps. Exclude the other caches: only a program or a test can hold one |
-| Editors and paragraphs of a window | Nothing. `field_texts_bounded`, `screen_text_bounded` and `screen_text_bounded_hosts`. A text is counted once for each reference and with its graphemes. The only slices with a hidden source are those of `Text/Fast/Rope`, which no driver uses | Yes |
+| Editors and paragraphs of a window | Nothing. `field_texts_bounded` and `kept_screen_bounded`. A text is counted once for each reference and with its graphemes. The only slices with a hidden source are those of `Text/Fast/Rope`, which no driver uses | Yes |
 | Fonts | Limits for each file and table (`font_tables_bounds`). They come once, at the start, with the configuration | **No.** Exclude them, like the other settings of the start |
 | Text caches (`Text/Fast/{ShapeCache,ParagraphCache,GlyphCache,AtlasRender,CachedLayout,Editor,Reshape,Relayout,Rope}`) | No driver imports one. A program that keeps one keeps it in its model. The structure bounds the entries of each, but counts the source text only, not the run that it keeps | **No.** Exclude them with the model |
 
-## The parts of the sum (for 7b.total)
+## The parts of the sum (7b.total)
 
-Every quantity that a program with one connection keeps between two turns, with its bound. 7b.total has to add
-these rows, after the two of the list "Missing" are stated. Q, D, C, P, S, N, K and H are as at the top. W is the number of window states, at
+Every quantity that a program with one connection keeps between two turns, with its bound. `Spec/Stability/Total.lean`
+has the same parts as a list with names, taken from the state itself, and proves that their sum is at most the sum of
+the bounds. Q, D, C, P, S, N, K and H are as at the top. W is the number of window states, at
 most 2K (`window_roster_bounded`), and 1 for the hosts of one window. A row "for each window" counts W times.
 Bytes, records and pixels are different units, so the sum has one line for each. The columns say what is proved, not
 how large Lean's objects are.
@@ -560,36 +568,44 @@ how large Lean's objects are.
 | Subscriptions, for the application and for each window | N | total of `Sub.total` | the same two | |
 | Timers, jobs, effects without an answer, for each window | Q, Q, Q | records | `runtime_bounds`, for every state because the type has the bounds | |
 | Late answers | Q | records | `late_queue_bounded` | |
-| Commands that wait | `commands`, `commandBytes` | commands, bytes | `window_backlog_bounded`, `native_backlog_bounded` | One batch for the bus service comes on top, see there |
+| Commands that wait | `commands`, `commandBytes` | commands, bytes | `window_backlog_bounded`, `native_backlog_bounded` | Those for the bus service come on top, see there |
+| Tasks and effects outside the loop, with their results | Q, 2Q | records | `work_total_bounded` | The same tasks and effects are in the tables of their windows |
 | Command in the clipboard slot | 1, C | commands, bytes | `windows_kept_bounded` | Not in the row above |
 | Pastes without a text | K + 1 | records | `windows_kept_bounded` | |
 | Activations, for each window | `activations` | records | `activation_ledger_bounded`, `native_activation_ledger_bounded` | |
 | Messages of reads and dialogs, Win32 | Q | records | `win_messages_bounded` | |
-| Kept trees and drawings, for each window: tree, drawing, paint of the views, departed drawings | 4 trees, each N nodes and H levels | nodes | `windows_kept_bounded`, `native_window_kept_bounded` | The drawings share the commands of the frame. Count them apart |
+| Kept trees and drawings, for each window: tree for the next view, tree on the screen, drawing, paint of the views and its drawing, departed drawings | 6 trees, each N nodes and H levels | nodes | `windows_kept_bounded`, `native_window_kept_bounded`, `kept_screen_bounded` | The drawings share the commands of the frame. Count them apart |
 | Tracks of transitions, animations, controls and scroll views, for each window | N each | records | the same two | |
 | Picture on the screen, for each window | 4S² | bytes | `runtime_bounds`, by its type | Presenters may hold the same one |
 | Drawn layers, for each window | N, 4S² | layers, bytes | `windows_kept_bounded` | |
 | Editors, for each window | (N + 1)(2 · `undo` + 3) P | bytes | `field_texts_bounded` | Every reference counts. Copies of one text usually share it |
-| Paragraphs on the screen, for each window | N · P | glyph records | `screen_text_bounded`, `screen_text_bounded_hosts` | The lines share the records of the run |
+| Paragraphs on the screen, for each window | N · P | glyph records | `kept_screen_bounded` | The lines share the records of the run |
 
 ### X11
 
 | Quantity | At most | Unit | Statement | Shared, or counted elsewhere |
 |---|---|---|---|---|
 | Inputs that wait, all windows | Q | records | `multi_pending_input_bounded` | |
-| Changes of windows | 2Q | records | `display_changes_bounded` | At most Q of them are frames. A frame holds a picture of its window. See "Missing" below |
-| Requests not sent, requests without an answer, events that wait for keys | Q, Q, Q | records | `display_changes_bounded` | Their bytes: see "Missing" below |
+| Changes of windows | 2Q | records | `display_changes_bounded` | At most Q of them are frames, see the next row |
+| Pixels of the frames that wait, and of the frame that is copied into shared memory now | Q · 4S², 2 · 4S² | bytes | `x11_frame_pixels_bounded` | Copies of the pictures. The copied frame is counted for itself and for its plan |
+| Requests not sent, requests without an answer, events that wait for keys | Q, Q, Q | records | `display_changes_bounded`, after the end of the connection `x11_session_bounded` | |
+| Bytes of the requests not sent | Q · D | bytes | `x11_request_bytes_bounded` | Texts, properties and pixels. The pixels are copies of the picture |
+| Windows of the session, those that wait for the last answer included | 2K | records | `x11_request_bytes_bounded` | |
+| Pixels that wait for their request in shared memory | 2K · 4S² | bytes | `x11_request_bytes_bounded` | |
 | Pixels in the requests of one frame | 4S² | bytes | `frame_pixels_bounded` | Copies of the picture |
 | Output with the rest of a cut write | D | bytes | `partial_write_bounded` | |
 | Outputs, finished uploads and new segments of a step | Q, Q, 2 | records | `display_output_bounded` | Gone after the step |
-| Unread and half decoded bytes | D | bytes | `partial_write_reads` | Only while an output waits. For the other moments see "Missing" below |
-| Shared memory | 2 segments for each open window. A step adds at most 4S² bytes | segments, bytes | `shared_memory_bounded`, `shared_memory_step` | |
+| Array with the unread and half decoded bytes, and with what was decoded from it | D | bytes | `x11_unread_bounded` | |
+| Shared memory | 2 segments for each window, together 2K · 4S² | segments, bytes | `shared_memory_bounded`, `x11_total_bounded` | |
+| Numbers of objects, serials, names of atoms | Q, 65535, 2Q with D bytes | records, bytes | The types `Ids.State`, `Sequence.State` and `Atoms.Cache` | |
 | Key table, answers for the next one, monitors | D, 2D, D | bytes on the wire | `x11_tables_bounded` | One key table for all windows |
 | Contents of transfers | 8, 8C | strings, bytes | `x11_contents_bounded` | Not the clipboard slot |
+| Remembered keys of windows | Q | records | `x11_tables_bounded` | |
 | Windows that take files, their marks, targets of a drag | Q, Q, Q | records | `x11_drop_windows_bounded` | |
 | Cursors, shapes of windows | 13, K | records | `x11_cursors_bounded` | |
 | Input method: keys, texts and decisions | Q, 2Q | records | `x11_input_method_bounded` | Its connection is one of those below |
-| Commands for the bus service | Q with D bytes, and one batch of at most `commands` | commands, bytes | `service_queue_bounded` | The batch is in the turn that made it |
+| Commands for the bus service, within its budget | Q with D bytes | commands, bytes | `service_queue_bounded` | See the table above for a step that exceeds it |
+| Messages of the bus service | Q | records | `x11_driver_total_bounded` | |
 
 ### Wayland, Win32 and AppKit
 
@@ -604,8 +620,9 @@ how large Lean's objects are.
 | Wayland: objects, free numbers, globals and their names | N, N, N, D | records, bytes | `wayland_objects_bounded` | |
 | Wayland: seat | Q keys, 256 buttons, 4096 keys with 32768 levels | records | `wayland_seat_bounded` | One keymap |
 | Wayland: transfers | One open read and 8 writes with C each, 16 reads that wait | bytes, records | `wayland_transfer_bounded` | Two writes of one source share the text. Count both |
+| Wayland: text that was copied | C | bytes | `wayland_offers_bounded` | The writes may hold the same one |
 | Wayland: image that waits | 4S² | bytes | `wayland_image_bounded` | Usually the picture of the window |
-| AppKit: menus | 5, each N rows and D bytes | menus, rows, bytes | `menu_rows_bounded` | |
+| AppKit: menus | 5, each K headings, N rows and D bytes, and N messages | menus, rows, bytes, records | `menu_rows_bounded`, `mac_total_bounded` | |
 
 ### Connections to other programs, for each of at most four
 
@@ -625,24 +642,66 @@ They are accessibility, dialogs and notifications, settings of the portal, and t
 
 | Quantity | At most | Unit | Statement | Shared, or counted elsewhere |
 |---|---|---|---|---|
-| Streams, with those that end | `audioStreams` | records | `audio_session_is_bounded` | |
+| Streams, with those that end, and ended ones that a device still plays | `audioStreams` each | records | `audio_session_is_bounded` | |
 | Sound that waits in them | 8 · `audioQueue` · `audioStreams` | bytes | `audio_queues_bounded` | |
-| Pulse: bytes to send | 8 · `audioQueue` · `audioStreams` + 65536 | bytes | `pulse_loop_queue_bounded` | Copies of the sound |
+| Pulse: buffer of the bytes to send. At most half of it was sent already | 2 (8 · `audioQueue` · `audioStreams` + 65536) | bytes | `pulse_loop_queue_bounded` | Copies of the sound |
 | Pulse: incomplete packet, requests | `audioReply` + 19, max(1, 8 · `audioStreams`) | bytes, records | `pulse_client_bounded` | |
 | Voices of a pool | 64 waiting frames and one clip of `audioClip` bytes for each | frames, bytes | `audio_copies_bounded` | A pool is part of the model, so this is not in the sum |
 
-### Missing: checked in the code, without a statement over every run
+### The sum
 
-* X11, bytes of the waiting requests and pictures of the waiting frames. The code checks each packet against D and each
-  surface against S, and the numbers are stated. A statement needs the size of each request in the invariant of
-  the session, and then the bound is the number times the size.
-* X11, unread bytes while no output waits. `Client.append` refuses more than D. A statement needs that no decoder gives
-  back more than it got.
+| Statement | What is added |
+|---|---|
+| `x11_total_bounded`, `x11_driver_total_bounded` | All windows of a program, the connection to X11 and what its driver has beside it, after every run from every start |
+| `native_total_bounded`, `wayland_total_bounded`, `win_total_bounded`, `mac_total_bounded` | The one window of the other hosts, with their loop, in every state that the loop reaches |
+| `work_total_bounded`, `bus_total_bounded`, `sound_total_bounded` | Tasks and effects, the four connections to other programs, the sound |
+| `program_total_bounded` | One host with all of the others, for the default limits |
+
+The first two lines are about a window or connection that is in use. Each sum has one value for each unit. Bytes of
+text and protocols and bytes of pictures are apart. With the default limits the bounds are these numbers
+(`default_totals`):
+
+| Program | Records | Nodes | Glyph records | Bytes | Bytes of pictures |
+|---|---|---|---|---|---|
+| Any number of windows on X11 | 19 963 035 545 704 | 13 194 139 533 312 | 36 893 488 147 419 103 232 | 73 897 727 233 647 265 906 707 | 9 011 599 448 735 744 |
+| One window alone, on any host | 9 519 104 | 6 291 456 | 17 592 186 044 416 | 35 237 182 251 728 896 | 2 147 483 648 |
+| One window on Wayland, without its pools | 22 552 982 | 6 291 456 | 17 592 186 044 416 | 35 237 183 006 900 243 | 4 294 967 296 |
+| One window on Win32 | 19 095 632 | 6 291 456 | 17 592 186 044 416 | 35 237 182 755 242 003 | 2 147 483 648 |
+| One window on macOS | 30 625 877 | 6 291 456 | 17 592 186 044 416 | 35 237 182 839 128 083 | 2 147 483 648 |
+
+**These numbers are far above what a program uses, and above what any computer has.** They say that the storage does
+not grow without end, not how much it is. They are so large because the limits multiply: every one of 2²⁰ nodes may be
+an editor with 2003 texts of 16 MiB, and there may be 2²¹ windows. The small program of the suite `x11.total`, with up
+to four windows, never has more than about 100 records, 60 nodes, 50 glyph records, 10 000 bytes and 23 000 bytes of
+pictures. A program that needs a useful bound has to take smaller limits. The
+statements hold for all of them, except `x11_driver_total_bounded`, the third clause of `bus_total_bounded` and
+`program_total_bounded`, because the drivers use the default limits.
+
+**The sum is not the size of the process.** A record or a node is a Lean object of some size that is not
+counted, and so are the allocator, the stack, the code, mapped libraries and what the system keeps.
+`scripts/mem-test.sh` measures the process.
+
+**Counted more than once.** Every reference counts, so the sum can be above the truth and is not below it for the parts
+that it has:
+
+* The picture on the screen and the copies that wait for X11, Wayland or shared memory. The frame that is copied on X11
+  counts for itself, for its plan and as pending uploads.
+* The commands of a drawing, which the paint of the views and the departed drawings share, and the trees, which share
+  what did not change.
+* The records of a paragraph, once for each line that refers to its run, and the texts of an editor in its history.
+* A text copied on Wayland and each write of it.
+* Tasks and effects, in the tables of their window and in the registry. Own requests to the bus are among the calls.
+* The methods that the accessibility service exports refer to its table.
+* Work on shared memory on Wayland, and the memory of the pools.
+
+The suite `x11.total` takes the sums after every step of three random sessions of 200 turns and compares them, and each
+part with its own bound.
 
 ### Not in the sum
 
 * What the program itself has: model, messages, effects, replies, captured values, `Memory`, shells, interned data,
   settings of the start with shortcuts, fonts and icons, and every cache or tile scheduler that it keeps in its model.
+* The rows with "No" in the table [above](#rows-without-a-bound-or-without-a-statement-state-after-7btotal).
 * What one call builds before a check, and what ends with the turn: decoded messages, both frames during a turn,
   copies of a conversion.
 * What the system keeps: buffers of sockets, the queues of Win32 and AppKit, the ring of a sound device, and what C

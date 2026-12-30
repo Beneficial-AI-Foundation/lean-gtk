@@ -263,6 +263,8 @@ structure Share (lim : Limits) where
   /-- Resource handles of the segments, for the request guard. -/
   handles : List Ids.Handle := []
   pending : List Upload := []
+  /-- These uploads have at most four bytes for each pixel of the largest surface. -/
+  few : (pending.map (·.bytes.size)).sum ≤ 4*(lim.side*lim.side) := by simp
   /-- The server or the copy refused. The segments are not used again. -/
   refused : Bool := false
   /-- Pixels of a whole frame, and how many frames in a row had this size. -/
@@ -297,14 +299,21 @@ def Share.plan (s : Share lim) (t : Present.Target) (ops : List PresentOp) :
   | none => none
   | some p =>
     if s.refused || !s.pending.isEmpty || ops.isEmpty || !p.settled then none
-    else (p.planAll t ops).map fun us => ({s with pending := us},us)
+    else (p.planAll t ops).bind fun us =>
+      if few : (us.map (·.bytes.size)).sum ≤ 4*(lim.side*lim.side) then some ({s with pending := us,few},us)
+      else none
 
 /-- The next planned put has entered the output queue. An error means that it was not the
 next one, and then its packet must not be sent. -/
 def Share.put (s : Share lim) (put : Put) (serial : Nat) : Result (Share lim) :=
-  match s.pool,s.pending with
+  match s.pool,waiting : s.pending with
   | some p,u :: rest =>
-    if u.put = put then .ok {s with pool := some (p.commit u serial),pending := rest}
+    if u.put = put then .ok {s with
+      pool := some (p.commit u serial),pending := rest
+      few := by
+        have h := s.few
+        rw [waiting,List.map_cons,List.sum_cons] at h
+        exact Nat.le_trans (Nat.le_add_left ..) h}
     else .error (.protocol "MIT-SHM" "put out of order")
   | _,_ => .error (.protocol "MIT-SHM" "put without a plan")
 
@@ -312,7 +321,7 @@ def Share.put (s : Share lim) (put : Put) (serial : Nat) : Result (Share lim) :=
 def Share.refuse (s : Share lim) : Share lim := {s with refused := true}
 
 /-- The copy to a segment failed, so the planned puts are not sent either. -/
-def Share.abandon (s : Share lim) : Share lim := {s with refused := true,pending := []}
+def Share.abandon (s : Share lim) : Share lim := {s with refused := true,pending := [],few := by simp}
 
 /-- Take note of an answer from the server. A refusal of an own request ends the sharing. -/
 def Share.response (s : Share lim) (serial : Nat) (failed : Bool) : Share lim :=
@@ -332,6 +341,17 @@ structure Frame (Owner : Type) where
   owner : Owner
   ops : Array PresentOp
   uploads : List Upload
+
+/-- A plan carries at most four bytes for each pixel of the largest surface. -/
+theorem Share.plan_few {lim : Limits} {s u : Share lim} {t : Present.Target} {ops : List PresentOp}
+    {us : List Upload} (ok : s.plan t ops = some (u,us)) :
+    (us.map (·.bytes.size)).sum ≤ 4*(lim.side*lim.side) := by
+  unfold Share.plan at ok
+  repeat' split at ok
+  all_goals first | contradiction | skip
+  obtain ⟨_,_,made⟩ := Option.bind_eq_some_iff.mp ok
+  split at made <;> cases made
+  assumption
 
 /-- One copy for the host: all of `bytes`, to `offset` of the segment. -/
 structure Fill where
