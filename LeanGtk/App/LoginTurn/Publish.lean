@@ -103,6 +103,43 @@ theorem clock_offers (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ 
   unfold reported
   split <;> exact ⟨rfl,rfl⟩
 
+/-- **A clock sample for a window that hears nothing.** The new messages wait at the end and belong to no view. They have `Q` if
+those of the router and of the timers have it. The route is that of the router. -/
+theorem clock_alone {Q : μ → Prop} (cfg : Config μ lim) (s : State μ lim) (now : Instant) (drive : Scheduler.Drive)
+    (timers : ∀ t ∈ s.commands.timers.entries, Q t.message)
+    (route : ∀ m ∈ (Route.clock (routing cfg []) s.route (s.clock.tick now).now).messages, Q m) :
+    (clock cfg [] s now drive).state.route = (Route.clock (routing cfg []) s.route (s.clock.tick now).now).state ∧
+    ∃ new, (clock cfg [] s now drive).state.queue.items.toList ++ (clock cfg [] s now drive).retry =
+        s.queue.items.toList ++ new ∧ ∀ x ∈ new, x.owner = none ∧ Q x.message := by
+  let c := s.clock.tick now
+  let r := Route.clock (routing cfg []) s.route c.now
+  let d := due (reconcile s.commands.timers c.now []).1 c.now
+  let next : State μ lim := {s with route := r.state, clock := c, commands.timers := d.1}
+  let t := sampled cfg [] (armed {next with commands.timers := (reconcile next.commands.timers next.clock.now []).1} []) drive
+  have same : t.1.queue = s.queue ∧ t.1.route = r.state ∧ t.2 = [] := by
+    change (sampled cfg [] (armed _ []) drive).1.queue = _ ∧ (sampled cfg [] (armed _ []) drive).1.route = _ ∧
+      (sampled cfg [] (armed _ []) drive).2 = _
+    unfold sampled armed
+    repeat' split
+    all_goals exact ⟨rfl,rfl,rfl⟩
+  have ticks := (due_gives (reconcile_gives (subs := []) (fun _ no => by cases no) timers c.now) c.now).2
+  let xs := r.emissions ++ (d.2 ++ t.2).map (·,none)
+  have whole : (clock cfg [] s now drive).state.route = t.1.route ∧
+      (clock cfg [] s now drive).state.queue = (enqueueTransactions t.1 xs).state.queue ∧
+      (clock cfg [] s now drive).retry = (enqueueTransactions t.1 xs).retry := by
+    change (reported _ _).state.route = _ ∧ (reported _ _).state.queue = _ ∧ (reported _ _).retry = _
+    unfold reported
+    split <;> exact ⟨rfl,rfl,rfl⟩
+  refine ⟨whole.1.trans same.2.1,xs.map fun x => ⟨x.1,none,x.2⟩,?_,fun x mem => ?_⟩
+  · rw [whole.2.1,whole.2.2,← same.1]; exact offer_order ..
+  · obtain ⟨y,sent,rfl⟩ := List.mem_map.mp mem
+    refine ⟨rfl,?_⟩
+    rcases List.mem_append.mp sent with mem | mem
+    · exact route _ (List.mem_map_of_mem mem)
+    · rw [same.2.2,List.append_nil] at mem
+      obtain ⟨m,here,rfl⟩ := List.mem_map.mp mem
+      exact ticks m here
+
 end Host
 
 namespace Runtime

@@ -6,6 +6,7 @@ import LeanGtk.App.LoginPublish
 import LeanGtk.App.LoginRun
 import LeanGtk.App.LoginTurn.Accept
 import LeanGtk.App.LoginTurn.Declare
+import LeanGtk.App.LoginTurn.Shift
 
 /-! # Two runs with different passwords stay related (Plan.md §4.9 X-6, §4.11 C-5, review/PLAN.md §4b.step)
 
@@ -84,8 +85,11 @@ editor is the one that the program has, or will have when all waiting messages h
 it has the same answer after it. This decides whether the next picture keeps the editor with its caret. The checks may answer
 differently here.
 
-**It is proved for these inputs** (`Login.Kept`): a text, a key other than Tab, the answer to a paste, and all inputs that do
-not reach the router. **It is open** for Tab, the pointer, events of the window, the clock and the answer of a task.
+**It is for every input.** Most inputs leave the keyboard in its field (`Login.Kept`): a text, a key other than Tab, the answer to
+a paste, the clock, the answer of a task, and all that does not reach the router. The clock and a task must bring no edit of the
+password. Tab, the pointer and an event of the window may give the keyboard to another field, whose editor begins with the text
+on the screen. For them the statement asks that no message waits in the window and that the screen shows the text of the
+program, or the route knows that the screen is behind (`Login.Shown`).
 
 **What it asks**, besides the conditions of `login_step_window`, for both runs or for the first of two related ones:
 * every text field on the screen tells the program its text;
@@ -95,8 +99,9 @@ not reach the router. **It is open** for Tab, the pointer, events of the window,
 * the field with the keyboard is the one whose edits the program takes, or the secret is about to be empty (`Login.Current`);
 * no later input brings an edit.
 
-`login_step_run` proves all but the last for each machine of a run at which a budget begins. **The last is not proved for every
-run.** Later inputs come from the publication, and that this sends no edit is open. -/
+`login_step_run` proves all but the last for each machine of a run at which a budget begins. The later inputs come from the
+publication, and `login_step_publish` proves for one window that they are no edits. **Two conditions are not proved for every run**, and a
+test looks at them in real runs: `Login.Shown` when such an event is accepted, and that no timer has an edit. -/
 def login_step_level : Prop :=
   ∀ {lim : Limits} (account : String) (c d : String → Login.Outcome) (profile : Option Restricted.Profile)
     (m n : Login.Machine lim) (o : WindowRoster.Owner) (v w : WindowState Login.Msg lim)
@@ -105,8 +110,8 @@ def login_step_level : Prop :=
     v.subscriptions = [] → v.host.route.Ready (Login.Held m.state.model.shown.field o) →
     w.host.route.Ready (Login.Held m.state.model.shown.field o) →
     (∀ r, v.host.route.root = some r → r.Each Login.Telling) → (∀ r, w.host.route.root = some r → r.Each Login.Telling) →
-    Host.InputAlike (Login.Msg.Alike lim) v.host.route w.host.route i j → Login.Kept v.host.route i →
-    Login.Kept w.host.route j → Pairs (Host.Pending.Alike (Login.Msg.Alike lim)) later later' →
+    Host.InputAlike (Login.Msg.Alike lim) v.host.route w.host.route i j →
+    (Login.Kept v.host i ∨ (∃ e, i = .native e) ∧ Login.Shown m.state.model v.host ∧ Login.Shown n.state.model w.host) → Pairs (Host.Pending.Alike (Login.Msg.Alike lim)) later later' →
     (∀ x ∈ later, x.message.Plain) → Login.Timely m.state.model.shown.field (Login.waiting v.host i.unread) →
     Login.Arrives v.host i.unread → Login.Current m.state.model v.host i.unread → Login.Current n.state.model w.host j.unread →
     Login.level m.state.model v.host (i.unread ++ later) = Login.level n.state.model w.host (j.unread ++ later') →

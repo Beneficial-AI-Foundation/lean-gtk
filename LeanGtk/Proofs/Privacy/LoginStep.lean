@@ -44,10 +44,11 @@ theorem login_step_window : Spec.login_step_window := by
 theorem login_step_level : Spec.login_step_level := by
   have := Unicode.lineEndsAlone
   intro lim account c d profile m n o v w i j later later' drive same left right quiet deaf ready ready' tell tell' inputs kept
-    kept' rest plain timely free current current' before
-  exact Login.taken_level (o := o) profile (same.single left right) same.shown quiet deaf
+    rest plain timely free current current' before
+  exact Login.turned_level (o := o) profile (same.single left right) same.shown quiet deaf
     ⟨ready.every,ready.seated,ready.plain⟩ ⟨ready'.every,ready'.seated,ready'.plain⟩ tell tell'
-    (inputs.reserve m.state.serial n.state.serial) kept kept' rest plain free timely current current' before drive
+    (inputs.reserve m.state.serial n.state.serial)
+    (kept.imp_right fun h => ⟨h.1,⟨h.2.1.idle,h.2.1.told⟩,⟨h.2.2.idle,h.2.2.told⟩⟩) rest plain free timely current current' before drive
 
 theorem login_step_telling : Spec.login_step_telling := fun _ _ _ _ _ _ _ run _ _ here _ root => Login.telling_run run here root
 
