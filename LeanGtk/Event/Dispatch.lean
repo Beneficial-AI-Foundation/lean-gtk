@@ -308,6 +308,102 @@ theorem soundPath_cover (g : String → String) (t : HitTarget μ lim) : soundPa
     simp [plan,Slot.key,Function.comp_def,List.map_reverse]
   simp only [soundPath,keys,path]
 
+private theorem one_key {α β : Type} (f : α → β) {xs : List α} (once : (xs.map f).Nodup) {a b : α} (left : a ∈ xs)
+    (right : b ∈ xs) (same : f a = f b) : a = b := by
+  induction xs with
+  | nil => cases left
+  | cons x xs ih =>
+    rw [List.map_cons,List.nodup_cons] at once
+    rcases List.mem_cons.mp left with rfl | p <;> rcases List.mem_cons.mp right with rfl | q
+    · rfl
+    · exact absurd (List.mem_map.mpr ⟨b,q,same.symm⟩) once.1
+    · exact absurd (List.mem_map.mpr ⟨a,p,same⟩) once.1
+    · exact ih once.2 p q
+
+private theorem runs_reply {h : Slot μ lim → Reply μ} {vs : List (Slot μ lim)} {cs : List (Call μ lim)} (r : Runs h vs cs) :
+    ∀ c ∈ cs, c.slot ∈ vs ∧ c.reply = h c.slot := by
+  induction r with
+  | done => simp
+  | stop => simp
+  | more _ _ ih =>
+    exact List.forall_mem_cons.mpr ⟨⟨.head _,rfl⟩,fun c mem => ⟨.tail _ (ih c mem).1,(ih c mem).2⟩⟩
+
+private theorem visit_replies {h k : Slot μ lim → Reply μ} (f : Slot μ lim → Slot μ lim) (same : ∀ v, h (f v) = k v)
+    (vs : List (Slot μ lim)) (rev rev' : List (Call μ lim)) (old : rev.map Call.reply = rev'.map Call.reply) :
+    (visit h rev (vs.map f)).map Call.reply = (visit k rev' vs).map Call.reply := by
+  induction vs generalizing rev rev' with
+  | nil => simp only [List.map_nil,visit,List.map_reverse,old]
+  | cons v vs ih =>
+    simp only [List.map_cons,visit,same]
+    split
+    · simp only [List.map_reverse,List.map_cons,old]
+    · exact ih _ _ (by simp only [List.map_cons,old])
+
+/-- **The ordinary answers do not depend on a private text.** Each view on the way answers as it does with the text. -/
+theorem run_cover (g : String → String) (t : HitTarget μ lim) (sig : Signal) :
+    (run (t.cover g) sig).map Call.reply = (run t sig).map Call.reply := by
+  have slots : plan (t.cover g) = (plan t).map fun v => ⟨v.phase,v.node.cover g⟩ := by
+    simp [plan,HitTarget.path,HitTarget.cover,Function.comp_def,List.map_reverse]
+  have name : (t.cover g).id = t.id := LaidOut.cover_id ..
+  have reply (v : Slot μ lim) : controls t.id sig ⟨v.phase,v.node.cover g⟩ = controls t.id sig v := by
+    obtain ⟨phase,node⟩ := v
+    have one : adjust (node.cover g) = adjust node := funext fun a => by
+      simp only [adjust,LaidOut.cover_source,Retained.cover_handlers,Handlers.cover]
+    simp only [controls,adjustPoint,adjustKey,one,LaidOut.cover_id,LaidOut.cover_source,LaidOut.cover_origin,
+      LaidOut.cover_box,Retained.cover_props,Retained.cover_handlers,Handlers.cover]
+  simp only [run,soundPath_cover,slots,name]
+  split
+  · exact visit_replies _ reply _ _ _ rfl
+  · rfl
+
+/-- The messages of a covered view. -/
+theorem emissions_cover (g : String → String) (t : HitTarget μ lim) (sig : Signal) :
+    emissions (run (t.cover g) sig) = emissions (run t sig) := by
+  have one (cs : List (Call μ lim)) : emissions cs = (cs.map Call.reply).filterMap Reply.emission := by
+    simp [emissions,List.filterMap_map,Function.comp_def]
+  rw [one,one (run t sig),run_cover]
+
+/-- The answer to a key. -/
+theorem widgetReply_cover (g : String → String) (t : HitTarget μ lim) (k : KeyEvent) :
+    widgetReply (t.cover g) k = widgetReply t k := by
+  have one (t : HitTarget μ lim) : widgetReply t k =
+      ((run t (.input ⟨.key k,false⟩)).map Call.reply).find? (·.consumed) := by
+    simp only [widgetReply,List.find?_map]; rfl
+  rw [one,one t,run_cover]
+
+/-- An edit is told to its own view alone, and at most once. -/
+theorem changed_emissions (t : HitTarget μ lim) (value : String) : emissions (run t (.changed value)) =
+    if soundPath t then (t.handlers.onChange.map fun f => (f value,none)).toList else [] := by
+  by_cases ok : soundPath t = true
+  · rw [ite_eq_left ok]
+    cases has : t.handlers.onChange with
+    | some f =>
+      exact (target_emission t _ (f value) none ok (by
+        simp [controls,HitTarget.id,show t.node.source.handlers.onChange = some f from has])).1
+    | none =>
+      have mute : ∀ v ∈ plan t, (controls t.id (.changed value) v).message = none := by
+        intro v mem
+        obtain ⟨phase,node⟩ := v
+        have own : node.id = t.id → node.source.handlers.onChange = none := fun same => by
+          have keys : ((plan t).map Slot.key).Nodup := by simpa [soundPath] using ok
+          have there : (⟨phase,t.node⟩ : Slot μ lim) ∈ plan t := by
+            cases phase <;> simp [plan,HitTarget.path]
+          have := one_key Slot.key keys mem there (by simp only [Slot.key,same]; rfl)
+          cases this
+          exact has
+        cases phase
+        · rfl
+        · simp only [controls]
+          split
+          · rfl
+          · split
+            · rename_i e; rw [own (eq_of_beq e)]; rfl
+            · rfl
+      refine List.filterMap_eq_nil_iff.mpr fun c called => ?_
+      obtain ⟨here,reply⟩ := runs_reply (runs t (.changed value) controls ok) c called
+      simp only [Reply.emission,reply,mute _ here,Option.map_none]
+  · simp [run,ok,emissions]
+
 /-! ## Where a message comes from (review/PLAN.md §4b.inv) -/
 
 /-- Every message of a dispatch is the answer of the handler for a view of the path. -/
