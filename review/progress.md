@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 73 (its workers started during wave 72) — 4b.frame and 4b.change (done, merged), then 4b.inv and 4b.route (wt, v74-step); 7b.after (wt, v73-after); 6d.hold and 6d.cover (wt, v73-press)
+Wave 73 (its workers started during wave 72) — 4b.frame and 4b.change (done, merged), then 4b.inv and 4b.route (wt, v74-step); 7b.after (done, merged); 10b, 10b.check and 10b.pin (wt, v73-report); 6d.hold and 6d.cover (wt, v73-press)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -388,7 +388,8 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7a.run | Derive multi_pending_input_bounded over reachable starts and steps | 7a.step | Stability/WindowBounds | wt | done (2026-12-28) |
 | 7b.app | Constrain size and count of app commands, effects, tasks and payloads before retention | 7a.inventory | Core/Limits,App/Restricted | wt | done (2026-12-29) |
 | 7b.total | Bound total simultaneous window storage with shared object accounting, separating logical bytes and RSS | 7b.app, 7a.run, 7b.Display.proof, 7b.OutputBytes.proof, 7b.PartialWrites.proof, 7b.SharedMemory.proof, 7b.Commands.proof, 7b.Tasks.proof, 7b.Effects.proof, 7b.Ledger.proof, 7b.native, 7b.embed, 7b.lists, 7b.wl, 7b.rest, 7b.x11 | Stability/WindowBounds | wt | done (2026-12-30) |
-| 7b.after | Close two holes that 7b.total found: the input that the X11 driver has read and not handed on, and the turns after the last output or a lost connection. Also the test of a stalled sound server | 7b.total | Driver/X11,Backend/X11/,Stability/Total | wt | doing (2026-12-30) |
+| 7b.after | Close two holes that 7b.total found: the input that the X11 driver has read and not handed on, and the turns after the last output or a lost connection. Also the test of a stalled sound server | 7b.total | Driver/X11,Backend/X11/,Stability/Total | wt | done (2026-12-30) |
+| 7b.bus | A step of the program that exceeds the budget of the queue for the bus service is refused before its commands are appended. This changes how failed commands are answered. Not needed for the exit: the table of docs/resource-bounds.md names it | 7b.after | Backend/X11/Loop,Stability/Total | wt | todo |
 | 7c | Check treeDepth before descent and prove accepted_tree_depth at construction | 7a.inventory | Tree/Depth,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.rec.view | Check descent and prove recursion and fuel bounds for outline, mapped nodes, inherited environments and builder folds per inventory | 7a.inventory | Widgets/Disclosure,View/Map,Tree/Env,Core/Fold | wt | done (2026-12-29) |
 | 7c.rec.frame | Check descent and prove recursion and fuel bounds for snapshot walks, presentation, paint and transition storage per inventory | 7a.inventory | App/Runtime,Tree/Presentation,Tree/Fast/Paint | wt | done (2026-12-29) |
@@ -643,9 +644,9 @@ raw secrets, host paths from test machines or live session contents.
 
 | ID | Task | Needs | Owns | Par | Status |
 |---|---|---|---|---|---|
-| 10b | Join elaborated pairs including secondary, qualified names, locations, primary specs, property map and capabilities deterministically | 10a | scripts/specgraph.lean,scripts/security-report.py | wt | todo |
-| 10b.check | Validate build results, revisions, platforms, ambiguity, proposition, definition and assumption review, dependencies, missing checks and stale policies | 10b | scripts/security-report.py | wt | todo |
-| 10b.pin | Bind release claims to pinned artifacts and refuse executable or policy substitution | 10b.check, 9c.pin | scripts/security-report.py | wt | todo |
+| 10b | Join elaborated pairs including secondary, qualified names, locations, primary specs, property map and capabilities deterministically | 10a | scripts/specgraph.lean,scripts/security-report.py | wt | doing (2026-12-30) |
+| 10b.check | Validate build results, revisions, platforms, ambiguity, proposition, definition and assumption review, dependencies, missing checks and stale policies | 10b | scripts/security-report.py | wt | doing (2026-12-30) |
+| 10b.pin | Bind release claims to pinned artifacts and refuse executable or policy substitution | 10b.check, 9c.pin | scripts/security-report.py | wt | doing (2026-12-30) |
 | 10c | Generate plain page and machine report with --check. Include §10 password, Pulse and camera cases, exceptions, evidence links and unsupported unknown | 10b.check | scripts/security-report.py,docs/security.md,docs/security.json | wt | todo |
 | 10c.test | Verify byte-identical runs, all §10 mutations, valid narrower claims, link resolution and absence of host paths, secrets or session data | 10c, 10b.pin | scripts/test-security-report.py | wt | todo |
 | 10c.ci | Require report and fixtures in gate and platform CI | 10c.test | scripts/gate.sh,.github/workflows/ci.yml | wt | todo |
@@ -820,6 +821,8 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * A new function that uses a hash map can take over the specialisation of the compiler, which moves a name in Tests/Core/Recursion.lean.
 * A bound on unread or unsent bytes can miss the part that was used up and is still in the buffer. Bound the array.
 * A sum of large bounds hides a small part that grows. Compare each part with its own bound too.
+* "Nothing new comes in after the end" is false while answers to effects still arrive.
+* Run every rig of a shared test kit after a change of the end, not only the native ones: `Headless.Multi` ends differently.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
@@ -898,6 +901,7 @@ DemoHello → App.simple (initial and update command lists empty) → App.run �
 * 2026-12-30 — `program_total_bounded` sums records, nodes, glyph records, text bytes and picture bytes separately. With the default limits the sums are far above any real use (about 7.4·10²² bytes): they say that the counted parts cannot grow without end, and nothing about the size of the process. The parts outside the sum are listed in docs/resource-bounds.md.
 * 2026-12-30 — More than 2·`children` session windows on X11 are refused with an error (7b.x11).
 * 2026-12-30 — `Login.Input.Related` and `Login.Change.Related` got one condition more (`Login.Fits`): a message that the host itself brings is no edit of the password that suits one editor alone. It speaks about inputs only, and a test shows that it is needed. The first version of 4b allowed such a message.
+* 2026-12-30 — Turns after a lost connection are checked against the limits like all others (7b.after). Only the turn with the exit code is not. So a program that adds commands above a limit after its window is lost ends with that error. An orderly end within the limits hands out all its effects as before; this is tested, not proved.
 
 ## Blocked / questions for the human
 None open.
