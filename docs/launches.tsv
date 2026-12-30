@@ -133,7 +133,7 @@ secure_release_reachable_single	one-window
 serial_unique_across_windows	ordinary-or-class profile
 serialized_paste_input	ordinary-or-class profile
 serialized_paste_slot	profile
-settings_never_change	ordinary-or-class scoped profile
+settings_never_change	ordinary-or-class scoped profile x11-ordinary x11-profile x11-opened x11-turns
 shared_memory_bounded	profile x11-ordinary x11-profile x11-kept
 single_line_editor	ordinary-or-class profile
 single_line_password	ordinary-or-class profile
