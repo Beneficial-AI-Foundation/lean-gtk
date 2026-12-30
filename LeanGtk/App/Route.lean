@@ -508,7 +508,8 @@ def cursor (t : HitTarget μ lim) (input : TextInput lim) (p : Point) : Option N
   let b := input.buffer
   return Field.hit para t.node.frame t.node.textOrigin (some (b.anchor,b.caret)) p
 
-private def dragSelection (s : State μ lim α) (r : Grab.Recipient μ lim) (p : Point) :
+/-- A drag of the pointer moves the caret of the field of one line that was pressed. -/
+def dragSelection (s : State μ lim α) (r : Grab.Recipient μ lim) (p : Point) :
     State μ lim α := Id.run do
   let some ed := s.editor | return s
   if ed.owner != r.owner then return s
@@ -799,14 +800,16 @@ def keys (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) : Output 
         { state := {s with keyboard := held}, emissions := (reply.get.bind (·.emission)).toList }
     | .shortcut _ => { state := s, emissions := plain d.message.toList }
 
-private def hoverStep (cfg : Config μ lim α) (r : Grab.Recipient μ lim)
+/-- One step of the recognizers for hovering, with what they tell the program. -/
+def hoverStep (cfg : Config μ lim α) (r : Grab.Recipient μ lim)
     (arena : Arena.State) (time : Instant) (point : Point) (action : PointerAction)
     (synthetic : Bool) : Arena.State × List μ :=
   let event := Event.mk (.pointer { action, position := point }) synthetic
   let (next,out) := Arena.step arena (.event time event)
   (next,(out.bind (cfg.onGesture r.target)).toList)
 
-private def hover (cfg : Config μ lim α) (s : State μ lim α)
+/-- The pointer is over this view now, or over none. Both the old and the new view hear of it. -/
+def hover (cfg : Config μ lim α) (s : State μ lim α)
     (next : Option (Grab.Recipient μ lim)) (move synthetic : Bool := false)
     (sample : Option Point := none) : Output μ lim α :=
   let changes := Grab.hoverChange s.hover next
@@ -836,12 +839,13 @@ private def hover (cfg : Config μ lim α) (s : State μ lim α)
     { state := { s with hover := next, hoverArena := arena }
       emissions := messages ++ plain (leave ++ enter) }
 
--- The parts of the router that are joined here have no `clips`. Only `answer` makes them.
-private def merge (a b : Output μ lim α) : Output μ lim α :=
+/-- The parts of the router that are joined here have no `clips`. Only `answer` makes them. -/
+def merge (a b : Output μ lim α) : Output μ lim α :=
   { state := b.state, emissions := a.emissions ++ b.emissions, errors := a.errors ++ b.errors
     events := a.events ++ b.events }
 
-private def track (cfg : Config μ lim α) (s : State μ lim α)
+/-- The pointer is at this place now, or gone. `move` says that it moved, `synthetic` that the host made the event. -/
+def track (cfg : Config μ lim α) (s : State μ lim α)
     (point : Option Point) (move synthetic : Bool := false)
     (sample : Option Point := none) : Output μ lim α :=
   match context cfg s with
@@ -851,25 +855,28 @@ private def track (cfg : Config μ lim α) (s : State μ lim α)
     let next := point.bind (Grab.hoverAt ctx s.grab)
     hover cfg { s with pointer := point, gate } next move synthetic sample
 
-private def authorized (cfg : Config μ lim α) (s : State μ lim α)
+/-- This view may get a gesture: it needs no protection, or its press was approved. -/
+def authorized (cfg : Config μ lim α) (s : State μ lim α)
     (r : Grab.Recipient μ lim) : Bool :=
   !r.target.ancestors.any (fun a => cfg.secure a.id) &&
     (!cfg.secure r.target.id || s.approved == some r.owner)
 
--- Whether the holder keeps the pointer when this tree is presented.
-private def stays (cfg : Config μ lim α) (s : State μ lim α) (root : LaidOut μ lim)
+/-- Whether the holder keeps the pointer when this tree is presented. -/
+def stays (cfg : Config μ lim α) (s : State μ lim α) (root : LaidOut μ lim)
     (r : Grab.Recipient μ lim) : Bool :=
   authorized cfg s r && (!cfg.secure r.target.id || cfg.clear root r.target.id)
 
--- The deepest accepted declaration wins. Never switch to a different
--- ancestor or a new birth during repair, even at an identical address.
-private def declared (cfg : Config μ lim α) (s : State μ lim α) (t : HitTarget μ lim) :
+/-- The deepest accepted declaration wins. Never switch to a different
+ancestor or a new birth during repair, even at an identical address. -/
+def declared (cfg : Config μ lim α) (s : State μ lim α) (t : HitTarget μ lim) :
     Option (Lifecycle.Owner × DragGesture μ) := do
   let n ← (t.node :: t.ancestors).find? fun n =>
     n.source.handlers.drag.isSome && cfg.accept n.source
   return (← Lifecycle.owner? s.session n.id, ← n.source.handlers.drag)
 
-private def dragMessage (cfg : Config μ lim α) (s : State μ lim α)
+/-- What a recognized gesture tells the program. A drag that a view declares goes to that view, everything else to the host's
+setting. -/
+def dragMessage (cfg : Config μ lim α) (s : State μ lim α)
     (c : Contest μ lim) (i : Arena.Input) (d : Arena.Delivery) : Option μ := do
   let some drag := c.drag | cfg.onGesture c.recipient.target d
   if d.slot != drag.slot then return ← cfg.onGesture c.recipient.target d
@@ -883,7 +890,8 @@ private def dragMessage (cfg : Config μ lim α) (s : State μ lim α)
   | .drag _ (.ended _) => g.ended.map (· offset)
   | _ => none
 
-private def advance (cfg : Config μ lim α) (s : State μ lim α) (input : Arena.Input) :
+/-- One input for the running recognizers. -/
+def advance (cfg : Config μ lim α) (s : State μ lim α) (input : Arena.Input) :
     Output μ lim α :=
   match s.contest with
   | none => { state := s }
@@ -892,19 +900,21 @@ private def advance (cfg : Config μ lim α) (s : State μ lim α) (input : Aren
     let messages := (out.bind (dragMessage cfg s c input)).toList
     { state := { s with contest := some { c with arena } }, emissions := plain messages }
 
-private def cancelContest (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
+/-- End the running recognizers. -/
+def cancelContest (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
   let out := advance cfg s .cancel
   { out with state := { out.state with contest := none } }
 
-private def awaitingSecond : Arena.State → Bool
+/-- The recognizers wait for the second press of a double tap. -/
+def awaitingSecond : Arena.State → Bool
   | .racing ms => ms.any fun
     | .press _ (.between _) => true
     | _ => false
   | _ => false
 
--- On the second press of a possible double tap, keep the host's running
--- machines and replace only the previous press's finished drag contender.
-private def attachDrag (cfg : Config μ lim α) (s : State μ lim α)
+/-- On the second press of a possible double tap, keep the host's running
+machines and replace only the previous press's finished drag contender. -/
+def attachDrag (cfg : Config μ lim α) (s : State μ lim α)
     (origin : Option Point) (c : Contest μ lim) : Contest μ lim := Id.run do
   let .racing ms := c.arena | return c
   let custom := match c.drag with
@@ -916,7 +926,8 @@ private def attachDrag (cfg : Config μ lim α) (s : State μ lim α)
   let contender := Arena.Machine.drag g.minimumDistance.units.toNat {}
   return {c with arena := .racing (custom ++ [contender]),drag := some ⟨custom.length,owner,point⟩}
 
-private def beginContest (cfg : Config μ lim α) (s : State μ lim α)
+/-- Start the recognizers of a view that was pressed, or go on with those of its first press. -/
+def beginContest (cfg : Config μ lim α) (s : State μ lim α)
     (r : Grab.Recipient μ lim) (origin : Option Point) : Output μ lim α :=
   match s.contest with
   | some c =>
@@ -932,9 +943,9 @@ where
     if custom.isEmpty && next.drag.isNone then o else
       { o with state := { o.state with contest := some next } }
 
--- Removing the modifier withdraws a pending bid. A recognized drag stays
--- claimed so releasing after cancellation cannot accidentally click.
-private def repairDrag (cfg : Config μ lim α) (s : State μ lim α)
+/-- Removing the modifier withdraws a pending bid. A recognized drag stays
+claimed so releasing after cancellation cannot accidentally click. -/
+def repairDrag (cfg : Config μ lim α) (s : State μ lim α)
     (c : Contest μ lim) : Contest μ lim := Id.run do
   let some drag := c.drag | return c
   if (declared cfg s c.recipient.target).map Prod.fst == some drag.owner then return c
@@ -945,7 +956,8 @@ private def repairDrag (cfg : Config μ lim α) (s : State μ lim α)
     | a => a
   return {c with arena,drag := none}
 
-private def refreshContest (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+/-- The recognizers go on with the view of the new tree, or end if it is gone. -/
+def refreshContest (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     (s : State μ lim α) : Output μ lim α :=
   match s.contest with
   | none => { state := s }
@@ -954,7 +966,8 @@ private def refreshContest (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     | none => cancelContest cfg s
     | some r => { state := { s with contest := some (repairDrag cfg s { c with recipient := r }) } }
 
-private def buttonPoint (d : Grab.Delivery μ lim) : Option Point :=
+/-- The place of a press. -/
+def buttonPoint (d : Grab.Delivery μ lim) : Option Point :=
   match d.signal with
   | .down _ p => some p.position
   | _ => none
@@ -966,7 +979,8 @@ def allowed (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ l
   !t.ancestors.any (fun a => cfg.secure a.id) &&
     (!cfg.secure t.id || cfg.permit s.gate ctx s.activation.now t p)
 
-private def notify (cfg : Config μ lim α) (s : State μ lim α)
+/-- Tell a view of what happened to it. A field of several lines also moves its caret. -/
+def notify (cfg : Config μ lim α) (s : State μ lim α)
     (d : Grab.Delivery μ lim) : Output μ lim α :=
   let out : Output μ lim α :=
     { state := s, emissions := EventDispatch.emissions (d.calls cfg.handler) }
@@ -983,7 +997,8 @@ private def notify (cfg : Config μ lim α) (s : State μ lim α)
       else out
     | _ => out
 
-private def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+/-- What the router does with one delivery of the grab: the recognizers, the focus, the scroll bar, the messages. -/
+def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     (s : State μ lim α) (d : Grab.Delivery μ lim) : Output μ lim α :=
   let r := d.recipient
   let now := s.activation.now
@@ -1037,13 +1052,15 @@ private def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     else out
   | _ => notify cfg s d
 
-private def dispatch (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+/-- All deliveries of one step of the grab, in order. -/
+def dispatch (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     (s : State μ lim α) {start : Option Grab.Token} (batch : Grab.Batch μ lim start) :
     Output μ lim α :=
   batch.deliveries.foldl (fun out d => merge out (delivery cfg ctx out.state d))
     { state := { s with grab := batch.state } }
 
-private def pointer (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
+/-- A pointer or scroll event. -/
+def pointer (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
     Output μ lim α :=
   let point := match e.raw with
     | .pointer p => if p.action == .leave then none else some p.position
@@ -1070,17 +1087,18 @@ def magnifyTarget (cfg : Config μ lim α) (s : State μ lim α) (p : Point) :
     Option (Grab.Recipient μ lim) :=
   if s.grab.isSome then none else (context cfg s).bind (Magnify.pick · p)
 
--- A pinch changes nothing but its own field: no focus, no hover, no scroll position.
-private def magnify (cfg : Config μ lim α) (s : State μ lim α) (e : MagnifyEvent) :
+/-- A pinch changes nothing but its own field: no focus, no hover, no scroll position. -/
+def magnify (cfg : Config μ lim α) (s : State μ lim α) (e : MagnifyEvent) :
     Output μ lim α :=
   let (pinch,told) := Magnify.step (magnifyTarget cfg s) s.pinch e
   { state := {s with pinch}, emissions := plain (Magnify.messages told) }
 
--- Tell the view that follows a pinch that no more events come.
-private def endPinch (s : State μ lim α) : Output μ lim α :=
+/-- Tell the view that follows a pinch that no more events come. -/
+def endPinch (s : State μ lim α) : Output μ lim α :=
   { state := {s with pinch := none}, emissions := plain (Magnify.messages (Magnify.finish s.pinch)) }
 
-private def lose (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
+/-- The window lost the input: every grab, gesture and focus ends. -/
+def lose (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
   let cancelled := match context cfg s with
     | none => { state := s }
     | some ctx => dispatch cfg ctx s (Grab.finish s.grab)
@@ -1090,7 +1108,8 @@ private def lose (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim 
     keyboard := none, editor := none, multiline := a.state.multiline.filterMap fun _ ed => some ed.reset } none false true
   merge cancelled (merge a b)
 
-private def reset (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
+/-- The same, and the view that follows a pinch is told first. -/
+def reset (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
   let told := endPinch s
   merge told (lose cfg told.state)
 
