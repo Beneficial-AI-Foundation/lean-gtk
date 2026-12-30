@@ -13,7 +13,7 @@ of the toolkit are proved in Lean and checked with every build.
 * **Protect a button** for a payment or a deletion: [how to](docs/protected-buttons.md).
 * **Look it up:** the [API reference](docs/api/README.md), and [sound](docs/sound.md).
 
-**Status:** 1.0.0-rc1, a preview of 1.0. The [changelog](CHANGELOG.md) says what is in it
+**Status:** 1.0.0-rc2, a preview of 1.0. The [changelog](CHANGELOG.md) says what is in it
 and how versions work, [safety.md](docs/safety.md#known-limits-of-10) lists the known limits, and the
 design is in [Plan.md](Plan.md).
 
@@ -24,7 +24,7 @@ design is in [Plan.md](Plan.md).
 | Linux, X11 | The main platform, for programs with one or more windows. All demos below use it. |
 | Linux, Wayland | Programs that use X11 need XWayland. A native driver opens one window and has the clipboard; its entry point is [`Driver.Wayland.run`](docs/api/driver.md#driverwaylandrun). |
 | macOS | An AppKit driver opens one window. Programs are linked with a script, as the [tutorial](docs/tutorial.md#on-macos) shows. The X11 demos do not run without an X11 display. |
-| Windows | A Win32 driver opens one window from the same program, with sound, file dialogs and drops, input methods and accessibility. It is newer than 1.0.0-rc1. The driver needs a C compiler from MSYS2. `scripts/win-program.py` makes a program without a console window, with an icon. See the [tutorial](docs/tutorial.md#on-windows) and [windows.md](docs/windows.md). |
+| Windows | A Win32 driver opens one window from the same program, with sound, file dialogs and drops, input methods and accessibility. It is new in 1.0.0-rc2. The driver needs a C compiler from MSYS2. `scripts/win-program.py` makes a program without a console window, with an icon. See the [tutorial](docs/tutorial.md#on-windows) and [windows.md](docs/windows.md). |
 
 CI builds the library and runs the tests on Linux, macOS and Windows.
 

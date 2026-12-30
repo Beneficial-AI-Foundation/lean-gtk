@@ -11,7 +11,7 @@ namespace LeanGtk
 def version : Nat × Nat × Nat := (1, 0, 0)
 
 /-- What follows the version of a preview, e.g. `"rc1"`; empty for a release. -/
-def preRelease : String := "rc1"
+def preRelease : String := "rc2"
 
 /-- The version as text, e.g. `"1.0.0"` or `"1.0.0-rc1"`. -/
 def versionString : String :=
