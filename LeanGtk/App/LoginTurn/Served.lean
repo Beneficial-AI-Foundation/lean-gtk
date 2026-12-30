@@ -119,7 +119,7 @@ theorem Fit.plain [Unicode.LineEndsAlone] (fit : Fit m) {o : Owner} {i : HostInp
       exact List.mem_map_of_mem (f := (o,·)) mem
 
 /-- Without a secret in either run the editors are empty in both or in neither. -/
-private theorem level_none {a b : Model} {g h : Host.State Msg lim} (editors : Option.Rel Route.Editor.Alike g.route.editor h.route.editor)
+theorem level_none {a b : Model} {g h : Host.State Msg lim} (editors : Option.Rel Route.Editor.Alike g.route.editor h.route.editor)
     {xs ys : List (Host.Pending Msg)} (left : ahead a g xs = .empty) (right : ahead b h ys = .empty) : level a g xs = level b h ys := by
   unfold level
   rw [left,right]
@@ -193,7 +193,8 @@ private theorem level_other {a b : Model} {g h : Host.State Msg lim} (editors : 
       rw [after_plain _ plain'.1,model_plain d b (fun e => nothing ((none_ taken_).mpr e)) plain'.2]
       split <;> rfl
 
-private theorem alike_plain {xs ys : List (Host.Pending Msg)} (same : Pairs (Host.Pending.Alike (Msg.Alike lim)) xs ys)
+/-- Of two alike lists of messages, both have no edit or neither has. -/
+theorem alike_plain {xs ys : List (Host.Pending Msg)} (same : Pairs (Host.Pending.Alike (Msg.Alike lim)) xs ys)
     (plain : ∀ x ∈ xs, x.message.Plain) : ∀ y ∈ ys, y.message.Plain := by
   intro y mem
   obtain ⟨i,at_⟩ := List.mem_iff_getElem?.mp mem
@@ -201,7 +202,8 @@ private theorem alike_plain {xs ys : List (Host.Pending Msg)} (same : Pairs (Hos
   | none => rw [List.getElem?_eq_none_iff,same.1,← List.getElem?_eq_none_iff,at_] at there; cases there
   | some x => exact (same.2 i x y there at_).message.plain (plain x (List.mem_of_getElem? there))
 
-private theorem unread_pairs {s t : Owner → Option (WindowState Msg lim)} {xs ys : List (Owner × HostInput Msg Unit)}
+/-- Inputs that may stand for each other bring alike messages. -/
+theorem unread_pairs {s t : Owner → Option (WindowState Msg lim)} {xs ys : List (Owner × HostInput Msg Unit)}
     (same : Pairs (fun x y => x.1 = y.1 ∧ TodoAlike (s x.1) (t y.1) x.2 y.2) xs ys) :
     Pairs (Host.Pending.Alike (Msg.Alike lim)) (xs.flatMap (·.2.unread)) (ys.flatMap (·.2.unread)) := by
   induction xs generalizing ys with
