@@ -313,11 +313,21 @@ private def full (l : Launch) (t : Trace Login.Model Login.Msg Empty) : Bool :=
     [WindowKey.main,Login.statusKey].all (fun k => shown.any (·.added.any fun o => o.key == k && o.birth > 1)) &&
     (shown.head?.bind (·.exit)).isSome && (l != .scoped || t.seen.any (·.reply == some .delivered))
 
-/-- What the comparison of a pair found: whether the runs look the same, whether they did what they are for, whether one more
-character in the first text and one in the paste are seen, and the numbers of calls and pictures. -/
+/-- The requests of a run that a comparison cannot see in full: those of which the observer keeps only the class, and those that the
+profile refuses. The sign-in program makes neither (`Spec.login_no_commands`). Such a request could have the password as its
+content, and both runs would still look the same. -/
+private def unseen {σ μ ε : Type} (t : Trace σ μ ε) : List LoginObserver.Request :=
+  (t.seen.flatMap fun s => (s.shown.records ++ s.shown.slot.toList).map (·.2)).filter fun
+    | .other _ | .denied _ => true
+    | _ => false
+
+/-- What the comparison of a pair found: whether the runs look the same, whether they did what they are for, whether no request is
+hidden from the comparison, whether one more character in the first text and one in the paste are seen, and the numbers of calls
+and pictures. -/
 private structure Verdict where
   same : Bool
   full : Bool
+  open_ : Bool
   first : Bool
   paste : Bool
   calls : Nat
@@ -337,6 +347,7 @@ private def compare (l : Launch) (face : Face lim) (a b : Words) : Result Verdic
     -- The two programs took different texts, and equally many.
     full := a.matched b && full l x && full l y && x.typed.length == y.typed.length &&
       ((x.typed.zip y.typed).filter fun (s,t) => s != t).length > 8
+    open_ := unseen x == [] && unseen y == []
     first := differs more, paste := differs paste, calls := x.seen.length
     pictures := (x.seen.map (·.shown.frames.length)).sum}
 
@@ -400,7 +411,8 @@ private def silent (l : Launch) (face : Face lim) : Option (Bool × Bool × Bool
   let x ← (run l content face (short "a")).toOption
   let h ← (run l honest face (short "a")).toOption
   let sort (r : LoginObserver.Request) : Bool := if l == .ordinary then r == .other .appEffect else r matches .denied _
-  return ((← told l content (·.records) face).2.1,(records x).length == 4 && (records x).all (sort ·.2),(records h).isEmpty)
+  return ((← told l content (·.records) face).2.1,
+    (records x).length == 4 && (records x).all (sort ·.2) && (unseen x).length == 4,(records h).isEmpty && unseen h == [])
 
 /-! ## A sign-in whose view is refused
 
@@ -564,6 +576,7 @@ def suite : Suite where
           pictures := pictures + v.pictures
           failures := failures + (← check s!"{name}: every call shows the same" v.same) +
             (← check s!"{name}: the runs did what they are for" v.full) +
+            (← check s!"{name}: no request is hidden from the comparison" v.open_) +
             (← check s!"{name}, control: one more character is seen" v.first) +
             (← check s!"{name}, control: one more character in the paste is seen" v.paste)
       let caught := some (false,false,true)

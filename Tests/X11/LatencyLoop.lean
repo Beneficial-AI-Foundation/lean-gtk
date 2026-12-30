@@ -4,6 +4,7 @@ import LeanGtk.View.Primitives
 import LeanGtk.View.Modifiers
 import LeanGtk.View.Gesture
 import LeanGtk.View.Builder
+import Tests.Kit.HeldButton
 import Tests.Kit.Prop
 import Tests.Kit.Suite
 
@@ -533,6 +534,145 @@ private def suite (fonts : LayoutFonts .default) : IO Nat := do
 
 end Guarded
 
+/-! ## A protected button that is held (`Tests/Kit/HeldButton.lean`) -/
+
+namespace Held
+open Kit.HeldButton
+
+private def ms : Nat := Kit.HeldButton.ms
+
+/-- The first window shows the story. The second one has a button that says 60, and it shows how many messages came. -/
+private def program (story : Story) : App where
+  init := (#[],timers id story)
+  update msg m := (m.push msg,[])
+  scene m :=
+    let face := (m.toList.reverse.findSome? (shows story)).getD .plain
+    (Window "A" (view id face)).addWindow (.named "aux") "B" (Button (toString m.size) 60) {initial := some ⟨60,40⟩}
+
+/-- An event of the pointer in the middle of the window. -/
+private def middle (e : World .default → ByteArray) (s : World .default) : ByteArray :=
+  ((e s).set! 22 30).set! 26 30
+
+/-- Unmapped and mapped: the window is hidden and shown. -/
+private def mapping (on : Bool) (s : World .default) : ByteArray :=
+  let w := word (s.windows.getD 0 0)
+  packet (#[if on then 19 else 18,0,s.serial.toUInt8,(s.serial/256).toUInt8] ++ w ++ w)
+
+private def resize (width : Nat) (s : World .default) : ByteArray :=
+  let w := word (s.windows.getD 0 0)
+  packet (#[22,0,s.serial.toUInt8,(s.serial/256).toUInt8] ++ w ++ w ++ word 0 ++ #[0,0,0,0,width.toUInt8,0,60,0])
+
+private def bytes (x : Nat) : Act → List (World .default → ByteArray)
+  | .enter => [middle (cross true x)]
+  | .leave => [middle (cross false x)]
+  | .move _ => [middle (move x)]
+  | .down b => [middle (press x 0 b.toUInt8)]
+  | .up b => [middle (release x 0 b.toUInt8)]
+  | .focus has => [focus has]
+  | .visible on => [mapping on]
+  | .width n => [resize n]
+  | .scale _ => []
+
+private def holds (s : World .default) : Bool := (do
+  let w ← (← s.client.runtime).state.windows[(⟨.main,1⟩ : WindowRoster.Owner)]?
+  w.host.route.grab).isSome
+
+/-- `more` is what the server sends besides the story, by time. -/
+private def run (fonts : LayoutFonts .default) (mode : Guarded.Mode) (story : Story)
+    (more : List (Nat × List (World .default → ByteArray)) := []) : Option (World .default × Played) := do
+  let cfg : X11.Backend.Config Nat .default := {
+    startup := {title := "Test",size := ⟨80,60⟩},fonts,quantum := mode.quantum,controlMotion := false
+    host.routing.secure := secure}
+  let profile ← (Windows.Restricted.profile ⟨[.display,.scheduling,.shutdown]⟩).toOption
+  let (s,_) ← (if mode.limited then X11.Multi.startProfile profile (.scoped (.standard profile)) (program story) cfg
+    else X11.Multi.start (program story) cfg).toOption
+  let mut s ← World.read {client := s.latch mode.latching} [hello]
+  guard (s.windows.size == 2)
+  let mut x := 20
+  -- An event of the focus, of a map and of a size has no stamp.
+  let stamped := fun t (e : World .default → ByteArray) (s : World .default) =>
+    let code : UInt8 := (e s)[0]?.getD 0
+    if 4 ≤ code && code ≤ 8 then made (story.clock t/ms).toUInt32 e s else e s
+  let mut script : List (Nat × List (World .default → ByteArray)) := []
+  for (t,act) in story.acts do
+    if let .move n := act then x := n
+    script := script ++ [(story.read t,(bytes x act).map (stamped t))]
+  let others := more.map fun ((t,events) : Nat × List (World .default → ByteArray)) => (t,events.map (stamped t))
+  script := (script ++ others).mergeSort (·.1 ≤ ·.1)
+  let finish := script.foldl (fun n a => max n a.1) 0 + 1000*ms
+  let said := fun (s : World .default) => ((s.client.runtime.map (·.state.model)).getD #[]).toList.filter (· < 90)
+  let mut ends := []
+  let mut taps := []
+  let mut now := 0
+  for (t,events) in script ++ [(finish,[])] do
+    -- The driver sleeps until the time that the loop asked for.
+    for _ in [:2000] do
+      let some wake := s.wake | break
+      if wake ≥ t then break
+      -- A time that has passed means at once.
+      now := max now wake
+      let before := s
+      s ← (← s.input (.clock (story.clock now))).settle
+      if holds before && !holds s then ends := ends ++ [now]
+      taps := taps ++ ((said s).drop (said before).length).map (now,·)
+    now := t
+    let before := s
+    s ← (← s.input (.clock (story.clock t))).settle
+    s ← s.send events
+    if holds before && !holds s then ends := ends ++ [now]
+    taps := taps ++ ((said s).drop (said before).length).map (now,·)
+  return (s,⟨taps,ends⟩)
+
+/-- What two windows can do to a press in the first one. -/
+private def windows (fonts : LayoutFonts .default) (mode : Guarded.Mode) : List (String × Bool) :=
+  let limit := 11000*ms
+  let story := fun release => ({name := "",acts := [(100*ms,.enter),(1000*ms,.down),(release,.up)],taps := []} : Story)
+  let heard := fun release more => (run fonts mode (story release) more).map fun r => r.2.taps.map (·.2)
+  let other := (List.range 9).flatMap fun i => [((1500+1000*i)*ms,[move (5+i) 1])]
+  [ ("a click in the other window during the press",
+      heard (6000*ms) [(100*ms,[cross true 10 1]),(5000*ms,[press 10 1,release 10 1])] == some [60,1]),
+    ("and it does not begin the time anew",
+      heard limit [(100*ms,[cross true 10 1]),(5000*ms,[press 10 1,release 10 1])] == some [60]),
+    ("movement in the other window does no harm",heard (limit-1) ((100*ms,[cross true 10 1]) :: other) == some [1]),
+    ("and does not begin the time anew",heard limit ((100*ms,[cross true 10 1]) :: other) == some []),
+    ("a release in the other window is none in the first",
+      ((run fonts mode {story limit with acts := [(100*ms,.enter),(1000*ms,.down)]}
+        [(100*ms,[cross true 10 1]),(2000*ms,[release 10 1])]).map fun r => r.2.taps.map (·.2)) == some []),
+    ("the focus goes from the other window",heard (6000*ms) [(5000*ms,[focus false 1])] == some [1]),
+    ("and from this one to the other",heard (6000*ms) [(5000*ms,[focus false,focus true 1])] == some []) ]
+
+/-- The part of the picture inside the frame of the protected button. -/
+private def area (s : World .default) : Option (List UInt8) := do
+  let w ← (← s.client.runtime).state.windows[(⟨.main,1⟩ : WindowRoster.Owner)]?
+  let f := (← w.front).surface
+  return (List.range 26).flatMap fun y => (List.range 24).flatMap fun x =>
+    (List.range 4).map fun c => (f.bytes[((y+17)*80+x+8)*4+c]?).getD 0
+
+/-- Whether the face changes the picture of the button. -/
+private def onButton (fonts : LayoutFonts .default) (f : Face) : Option Bool := do
+  let shown := fun f => do
+    let story : Story := {name := "",faces := [(100*ms,f)],acts := [(200*ms,.focus true)],taps := []}
+    area (← run fonts {limited := false,latching := false} story).1
+  return (← shown f) != (← shown .plain)
+
+/-- All stories, with both launches and with latching on and off. -/
+def suite (fonts : LayoutFonts .default) : IO Nat := do
+  let mut bad := 0
+  for limited in [false,true] do
+    for latching in [false,true] do
+      let name := s!"x11{if limited then ", restricted" else ""}{if latching then ", latching" else ""}"
+      let play := fun s => match run fonts {limited,latching} s with
+        | some r => .ok r.2
+        | none => .error "the loop failed"
+      bad := bad + (← checks name [.hide,.width,.capture] play)
+      for (what,ok) in windows fonts {limited,latching} do
+        bad := bad + (← expect s!"{name}: a held button and two windows: {what}" ok)
+  bad := bad + (← expect "the accents are painted on the button" (onButton fonts .ink == some true))
+  bad := bad + (← expect "a layer that paints nothing is not" (onButton fonts .glass == some false))
+  return bad
+
+end Held
+
 /-- The switch off, random streams, floods, protected windows, a full queue and both switches. -/
 def suite : Suite where
   name := "x11.latencyLoop"
@@ -556,6 +696,6 @@ def suite : Suite where
     let k ← Guarded.suite fonts
     let mut l := 0
     for (name,ok) in latePress fonts do l := l + (← expect s!"a protected button: {name}" ok)
-    return a+b+c+d+e+f+g+h+i+j+k+l
+    return a+b+c+d+e+f+g+h+i+j+k+l+(← Held.suite fonts)
 
 end Tests.X11.LatencyLoop

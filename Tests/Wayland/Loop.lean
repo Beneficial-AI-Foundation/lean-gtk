@@ -2,6 +2,7 @@ import LeanGtk.Backend.Wayland.Loop
 import LeanGtk.View.Modifiers
 import LeanGtk.View.Primitives
 import Tests.Kit.Backlog
+import Tests.Kit.HeldButton
 import Tests.Kit.Suite
 
 /-! # Wayland worker transcripts over the native ABI (Plan.md §3.4, §4.10 B-9) -/
@@ -544,6 +545,8 @@ private def Run.read {l : Limits} (r : Run l) :
       if let .ok [.newId id] := args [.newId] then names := (id,"wl_data_source") :: names
     | some "wl_data_device_manager",1 =>
       if let .ok (.newId id :: _) := args [.newId,.object false] then names := (id,"wl_data_device") :: names
+    | some "wp_fractional_scale_manager_v1",1 =>
+      if let .ok (.newId id :: _) := args [.newId,.object false] then names := (id,"wp_fractional_scale_v1") :: names
     | some "wl_surface",3 => if let .ok [.newId id] := args [.newId] then names := (id,"wl_callback") :: names
     | some "wl_data_source",1 => dead := f.objectId :: dead
     | _,_ => pure ()
@@ -581,18 +584,18 @@ private def Run.readers {l : Limits} (r : Run l) (n : Nat) : Check (Run l) := do
 
 /-- A window with the keyboard, on a compositor with a clipboard. -/
 private def boot {l : Limits} (fonts : LayoutFonts l) (texts : Texts := {long := ""})
-    (p : Program Model Msg String Unit := program texts) (host : Host.Config Msg l := {}) (devices : UInt32 := 2) :
-    Check (Run l) := do
+    (p : Program Model Msg String Unit := program texts) (host : Host.Config Msg l := {}) (devices : UInt32 := 2)
+    (width height : Nat := 32) (more : List (UInt32 × String) := []) : Check (Run l) := do
   let cfg : Config Msg l := {
-    backend := {fonts,width := 32,height := 32,controlMotion := false,host}
-    path := "/tmp/wayland-test",poolBudget := 8192}
+    backend := {fonts,width,height,controlMotion := false,host}
+    path := "/tmp/wayland-test",poolBudget := 8*width*height}
   let s ← (start p cfg).mapError toString
   let r ← Run.go {s}
   let mut globals := ByteArray.empty
   for (id,name) in [(41,"wl_compositor"),(42,"xdg_wm_base"),(43,"wl_shm"),(44,"wl_seat"),
-      (45,"wl_data_device_manager")] do
+      (45,"wl_data_device_manager")] ++ more do
     globals := globals ++ (← packet 2 0 [.uint,.string false,.uint]
-      [.uint id,.string (some name),.uint (if id == 45 then 3 else 6)])
+      [.uint id,.string (some name),.uint (if id == 45 then 3 else if id > 45 then 1 else 6)])
   let r ← r.show (globals ++ (← packet 3 0 [.uint] [.uint 0]))
   let r ← r.show ((← packet (← r.id "wl_shm") 0 [.uint] [.uint 0]) ++
     (← packet (← r.id "wl_seat") 0 [.uint] [.uint devices]) ++
@@ -1046,6 +1049,80 @@ private def protectedPress (fonts : LayoutFonts lim) : Check Unit := do
   expect "the rest of a lost device" (again 819) 0
   expect "a new rest" (again 820) 1
 
+/-! ### A protected button that is held (`Tests/Kit/HeldButton.lean`) -/
+
+/-- As `Kit.HeldButton.program`. A press is an effect again. -/
+private def Held.program (s : Kit.HeldButton.Story) : Program Model Msg String Unit where
+  init := ({},Kit.HeldButton.timers (fun n => .heard (toString n)) s)
+  scene m :=
+    let face := (Kit.HeldButton.shows s m.count).getD .plain
+    Window "Held" (Kit.HeldButton.view (fun n => .heard (toString n)) face)
+  update m n := match m with
+    | .heard text => if text.length == 3 then ({n with count := (text.toNat?).getD 0},[]) else (n,[.app text])
+    | _ => (n,[])
+
+private def Held.play (fonts : LayoutFonts lim) (story : Kit.HeldButton.Story) : Check Kit.HeldButton.Played := do
+  let host : Host.Config Msg lim := {routing := {secure := Kit.HeldButton.secure}}
+  let mut r ← boot fonts (p := Held.program story) (host := host) (devices := 3) (width := 80) (height := 60)
+    (more := [(46,"wp_viewporter"),(47,"wp_fractional_scale_manager_v1")])
+  -- A window that gets the keyboard later does not have it at first.
+  if (story.acts.find? fun a => a.2 matches .focus _).any (·.2 == .focus true) then
+    r ← r.show (← packet (← r.id "wl_keyboard") 2 [.uint,.object false] [.uint 3,.object (← r.id "wl_surface")])
+  let mut taps := []
+  let mut ends := []
+  let mut x := 20
+  let holds := fun (r : Run lim) => (r.s.program.runtime.bind (·.host.route.grab)).isSome
+  let clock := fun t => epoch + story.clock t
+  let mut now := 0
+  let finish := (story.acts.foldl (fun n a => max n (story.read a.1)) 0) + 1000*Kit.HeldButton.ms
+  for (made,act) in story.acts.map (fun (t,a) => (t,some a)) ++ [(finish,none)] do
+    let t := if act.isSome then story.read made else made
+    -- The loop sleeps as long as it asked for. Then nothing has come, and it goes on.
+    for _ in [:2000] do
+      let some wait := r.k.wait | break
+      if now + wait.toNat*Kit.HeldButton.ms ≥ t then break
+      now := now + wait.toNat*Kit.HeldButton.ms
+      let before := holds r
+      r ← {r with k.now := clock now,k.polls := [0]}.go
+      if before && !holds r then ends := ends ++ [now]
+      taps := taps ++ r.k.log.filterMap fun a => a.toNat?.map (now,·)
+      r := {r with k.log := []}
+    now := t
+    let some act := act | break
+    if let .move n := act then x := n
+    let stamp := Kit.HeldButton.stamp made
+    let pointer := fun (op : UInt16) types (args : List Arg) => do
+      return (← packet (← r.id "wl_pointer") op types args) ++ (← packet (← r.id "wl_pointer") 5 [] [])
+    let at_ := fun (n : Nat) => Arg.fixed (n*256).toUInt32.toInt32
+    let button := fun (b : Nat) (down : UInt32) => pointer 3 [.uint,.uint,.uint,.uint]
+      [.uint 70,.uint stamp,.uint (if b == 1 then 0x110 else 0x111),.uint down]
+    let surface := Arg.object (← r.id "wl_surface")
+    let bytes ← match act with
+      | .enter => pointer 0 [.uint,.object false,.fixed,.fixed] [.uint 5,surface,at_ x,at_ 30]
+      | .leave => pointer 1 [.uint,.object false] [.uint 6,surface]
+      | .move n => pointer 2 [.uint,.fixed,.fixed] [.uint stamp,at_ n,at_ 30]
+      | .down b => button b 1
+      | .up b => button b 0
+      | .focus true => packet (← r.id "wl_keyboard") 1 [.uint,.object false,.array] [.uint 2,surface,.array {}]
+      | .focus false => packet (← r.id "wl_keyboard") 2 [.uint,.object false] [.uint 3,surface]
+      | .scale n => packet (← r.id "wp_fractional_scale_v1") 0 [.uint] [.uint (120*n).toUInt32]
+      | .width n =>
+        let size ← packet (← r.id "xdg_toplevel") 0 [.int,.int,.array] [.int n.toUInt32.toInt32,.int 60,.array {}]
+        pure (size ++ (← packet (← r.id "xdg_surface") 0 [.uint] [.uint 28]))
+      | .visible _ => throw "Wayland tells no such thing"
+    let before := holds r
+    r ← {r with k.now := clock now}.show bytes
+    if before && !holds r then ends := ends ++ [now]
+    taps := taps ++ r.k.log.filterMap fun a => a.toNat?.map (now,·)
+    r := {r with k.log := []}
+  return {taps,ends}
+
+private def heldButton (fonts : LayoutFonts lim) : IO Nat := do
+  let run := fun stories => Kit.HeldButton.checks "wayland" [.scale,.width] (Held.play fonts) stories
+  -- The compositor says that the pointer has left only when it is no longer ours. That ends the press.
+  let left := (Kit.HeldButton.ways.filter (·.needs.contains .capture)).map fun s => {s with taps := [],needs := []}
+  return (← run left) + (← run Kit.HeldButton.stories)
+
 /-! ### A published tree whose picture waits (docs/publications.md §8) -/
 
 /-- Each click puts another protected view of another color into the window. -/
@@ -1273,6 +1350,6 @@ def suite : Suite where
     for (name,result) in Clip.tests (.single small) ++ [("16 MiB",Clip.large (.single whole))] do
       if let .error why := result then IO.eprintln s!"{name}: {why}"
       g := g + (← expect s!"clipboard: {name}" result.isOk)
-    return a+b+c+d+e+f+g+(← Clip.backlog bytes)
+    return a+b+c+d+e+f+g+(← Clip.backlog bytes)+(← Clip.heldButton (.single small))
 
 end Tests.Wayland.Loop
