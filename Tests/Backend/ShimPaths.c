@@ -40,6 +40,7 @@ extern lean_obj_res lgtk_shm_write(b_lean_obj_arg, uint32_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_shm_send(b_lean_obj_arg, uint32_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_wl_lean_open(b_lean_obj_arg, uint32_t);
 extern lean_obj_res lgtk_wl_lean_close(b_lean_obj_arg);
+extern lean_obj_res lgtk_wl_lean_peer(b_lean_obj_arg);
 extern lean_obj_res lgtk_wl_lean_poll(b_lean_obj_arg, uint8_t, uint32_t, uint32_t);
 extern lean_obj_res lgtk_wl_lean_recv(b_lean_obj_arg, uint32_t);
 extern lean_obj_res lgtk_wl_lean_take(b_lean_obj_arg, uint32_t);
@@ -85,12 +86,16 @@ static lean_object *bytes(const void *s, size_t n) {
     return b;
 }
 
-/* Failures of the calls of the pipes, which only this program is linked for
+/* Failures of the calls of the pipes and of the peer, which only this program is linked for
    (scripts/sanitize.sh). Each is one errno for the next call, 0 for none. */
-static int pipe2_code, sigmask_code, write_code, wait_code;
+static int pipe2_code, sigmask_code, write_code, wait_code, option_code;
 static int planned(int *code) { errno = *code; *code = 0; return errno; }
 int __real_pipe2(int *, int);
 int __wrap_pipe2(int *fds, int flags) { return planned(&pipe2_code) ? -1 : __real_pipe2(fds, flags); }
+int __real_getsockopt(int, int, int, void *, socklen_t *);
+int __wrap_getsockopt(int fd, int level, int name, void *out, socklen_t *size) {
+    return planned(&option_code) ? -1 : __real_getsockopt(fd, level, name, out, size);
+}
 int __real_pthread_sigmask(int, const sigset_t *, sigset_t *);
 int __wrap_pthread_sigmask(int how, const sigset_t *set, sigset_t *old) {
     int code = planned(&sigmask_code);
@@ -445,6 +450,13 @@ static void endpoint(const char *dir) {
     CHECK(code(lgtk_wl_lean_poll(h, 0, 0, UINT32_MAX)) == ENOMEM);
     lgtk_fault("poll", 1, EINTR);
     CHECK(number(lgtk_wl_lean_poll(h, 1, 0, UINT32_MAX)) == 0);
+    /* A kernel that does not name the peer is no error. The next call has the answer. */
+    for (int i = 0; i < 2; i++) {
+        option_code = i ? 0 : ENOPROTOOPT;
+        lean_object *who = value(lgtk_wl_lean_peer(h));
+        CHECK(lean_unbox_uint64(who) == (i ? (uint64_t)getuid() << 32 | (uint32_t)getpid() : 0));
+        lean_dec(who);
+    }
     lgtk_fault("recvmsg", 1, EINTR);
     CHECK(number(lgtk_wl_lean_recv(h, 8)) == 0);
     lgtk_fault("sendmsg", 1, EAGAIN);

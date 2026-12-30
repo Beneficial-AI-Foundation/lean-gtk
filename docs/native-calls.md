@@ -147,6 +147,16 @@ revalidates a service write at offset zero under lock. Neither D-Bus, portal han
 IBus, AT-SPI nor a sound session is requested here. Wayland, AppKit and native sound
 shims were absent from the exported lgtk set of this artifact.
 
+## Calls for authentication, not linked by Hello
+
+Only `Driver.Wayland.run` with `authentication` makes them, see [authentication.md](authentication.md).
+
+| Symbol | Module, caller and accepted arguments | Native action, failure and cleanup |
+|---|---|---|
+| wl_lean_peer | [Wayland](../LeanGtk/Driver/Wayland.lean), once after connect, on the live endpoint | [getsockopt](../c/lgtk_wl_lean.c) with SO_PEERCRED on the borrowed descriptor. The answer is one number: the user of the process that listens in the upper half, the number of the process in the lower one. 0 if the kernel does not say. A closed endpoint throws. No new handle. |
+| connect, pair, wait, recv, send, euid, close | [Authentication](../LeanGtk/Driver/Authentication.lean) through Posix.withBus and withPair: the fixed `/run/user/N/bus` for the check, then `/run/dbus/system_bus_socket` only after a yes. N is the user of the compositor, and the check wants it to be ours. | As above. One thread owns the sockets. A failure ends the connection and gives `unavailable`. The end of `run` waits for the thread, which gives the last messages up to 0.5 s. |
+| IO.Process.getPID | Authentication, for the check that the bus counts processes as the kernel does | No handle. |
+
 ## Controls still required
 
 * 9b binds the display number and the authority path to an external grant, see above.

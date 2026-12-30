@@ -1,5 +1,6 @@
 import LeanGtk.Backend.Wayland.Loop
 import LeanGtk.View.Primitives
+import Tests.Backend.AuthElsewhere
 import Tests.Kit.Suite
 
 /-! # Late answers in the Wayland loop (Plan.md §3.4, §4.11 C-2, §4.14 S-7)
@@ -158,7 +159,11 @@ private def Ran.during (r : Ran) : List (Nat × UInt32) :=
     fun (t,n) => ((t-asked)/ms,n)
 
 private def go (fonts : LayoutFonts lim) (plan : List (Nat × Nat × Option Nat)) (questions : Nat := 1)
-    (keys : List Nat := []) (defers : Bool := true) (wakes : Bool := true) : Ran := Id.run do
+    (keys : List Nat := []) (defers : Bool := true) (wakes : Bool := true)
+    (door : Bool := false) : Ran := Id.run do
+  let ops := ops defers wakes
+  let ops := if door then
+    {ops with jobs := {ops.jobs with effect := Backend.AuthElsewhere.door.elsewhere ops.jobs.effect}} else ops
   let some first := opening | return ⟨.error "packets",{}⟩
   let some typed := (keys.zipIdx.mapM fun (t,i) => do
     return (epoch+t*ms,← press (3+2*i).toUInt32,(0 : UInt32))) | return ⟨.error "keys",{}⟩
@@ -172,7 +177,7 @@ private def go (fonts : LayoutFonts lim) (plan : List (Nat × Nat × Option Nat)
     | return ⟨.error "start",last⟩
   let mut s := s
   for _ in [:20000] do
-    match (perform (ops defers wakes) s).run last with
+    match (perform ops s).run last with
     | .error e w => return ⟨.error e,w⟩
     | .ok (.error e) w => return ⟨.error e.toMessage,w⟩
     | .ok (.ok (.inl stats)) w => return ⟨.ok stats,w⟩
@@ -184,6 +189,7 @@ private def checks (fonts : LayoutFonts lim) : List (String × Bool) :=
   let quiet := go fonts answer
   let asleep := go fonts answer (wakes := false)
   let plain := go fonts [] (defers := false)
+  let door := go fonts [] (defers := false) (door := true)
   let silent := go fonts [] (questions := 0)
   let typed := go fonts answer (keys := [150,200,250])
   let both := go fonts answer (keys := [300])
@@ -202,6 +208,7 @@ private def checks (fonts : LayoutFonts lim) : List (String × Bool) :=
     -- The control: the time above is that of the wake-up and not of a look at the clock.
     (s!"without the wake-up it does not come in time ({asleep.text})",asleep.told [7,9]),
     (s!"a host without late answers ({plain.text})",plain.told [7,9]),
+    (s!"a host without a grant for authentication ({door.text})",door.told Backend.AuthElsewhere.marks),
     -- Fails if the loop asks a host that could answer `.later` and has not.
     (s!"without a question the host is never asked ({silent.last.fetches})",
       silent.told [9] && silent.last.fetches == 0 && quiet.last.fetches > 0),

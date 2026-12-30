@@ -772,6 +772,10 @@ theorem State.plan_hears (s : State σ μ ε ρ τ δ lim) (t : Instant) {e : δ
   refine ⟨fun x => quiet (by rw [x]; rfl),fun x => ?_⟩
   simp [x]
 
+/-- The approved user actions of the window, with the start of the clock that dates them. For a host that
+decides about effects (`Backend.State.presses`). -/
+def State.presses (s : State σ μ ε ρ τ δ lim) : Option (Instant × Activation.State) := s.backend.presses
+
 /-- Bindings in c/lgtk_wl_lean.c, plus a monotone nanosecond clock
 and the shared application task and effect interpreter. -/
 structure Ops (m : Type → Type) (μ ε ρ τ δ : Type) where

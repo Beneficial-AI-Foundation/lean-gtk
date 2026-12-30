@@ -3,9 +3,9 @@
 This page specifies [requirement 5](../review/PLAN.md#5-trusted-authentication): an application asks a service of the
 operating system to authenticate the user, and gets one of five outcomes. The toolkit never sees the credential.
 
-**Status on 2026-12-30.** The pure protocol is written, proved and tested ([`App/Authentication`](../LeanGtk/App/Authentication.lean)).
-**No driver uses it.** No program can authenticate anybody with this toolkit yet, and no real service was asked. That is
-row 5c. Everything below about a service comes from its documentation and source, not from a run.
+**Status on 2026-12-30.** The protocol and the adapter for polkit are written, proved and tested, and the Wayland driver uses
+them if the host asks for it ([how](#how-to-use-it)). **The real polkit and GNOME Shell were never asked.** All tests use a mock that this
+project wrote. That is row 5c.live. Everything below about a service comes from its documentation and source, not from a run.
 
 **What it does not prevent.** A malicious application can draw a window that looks like the prompt and ask for the
 password there. Nothing in the toolkit or in the service stops that. The claim covers only what the user types into the prompt of the service.
@@ -39,10 +39,74 @@ What was read for the others:
   returns "the credential BLOB", which another call converts "to string representations of the credentials".
 * macOS: the pages of Apple could not be opened from here (HTTP 403), only extracts of a search. So nothing about it is claimed.
 
+## How to use it
+
+**The host** gives the Wayland driver a `Grant`: which effects of the program are requests, what an outcome is for the program,
+and the purposes that may be asked for. A purpose is the name of an action of polkit.
+
+```lean
+inductive Request where
+  | auth (e : Authentication.Effect)
+  | save
+
+inductive Reply where
+  | auth (o : Authentication.Outcome)
+  | saved
+
+def door : Authentication.Door Request Reply where
+  config := {patience := 120000000000, purposes := [⟨"org.example.app.pay"⟩]} -- two minutes
+  effect := fun | .auth e => some e | _ => none
+  outcome := .auth
+
+-- On Wayland. `handler` never sees a request.
+Driver.Wayland.run program config handler (authentication := some {door with})
+-- With every other driver: `unavailable` at once.
+Driver.run program {} (door.elsewhere handler)
+```
+
+**The program** asks with the press that it got: `.app (.auth (.ask ⟨purpose,token⟩))`, and hears the outcome in `onEffect`. It can take the request back
+with `.withdraw`. `scripts/authentication-fixtures/Client.lean` is a complete program.
+
+**The application installs** one file as root, `/usr/share/polkit-1/actions/org.example.app.policy`. Its package does that. The toolkit
+installs nothing, and without the file every request gives `unavailable`. This example was not installed or tried with polkit:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Example</vendor>
+  <action id="org.example.app.pay">
+    <description>Pay with Example</description>
+    <message>Authentication is required to pay with Example</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>
+```
+
+* `auth_self` asks for the password of the user, `auth_admin` for that of an administrator. **Not `yes`, and no form with `_keep`**: with them
+  polkit says yes without a prompt, and the adapter then answers `unavailable`.
+* `<message>` is the text of the prompt. The application cannot change it when it asks.
+* No service, no daemon, no set-user-ID program and no rule file is needed.
+
+**What to know before use:**
+
+* **Success is a hint for the program itself.** It protects what the program does next in its own process. It does not give the process any right, and a
+  service with rights must ask polkit itself.
+* **A press just after the start gets `unavailable`.** The check of the compositor and the connection need a moment after the window
+  opens. The program can offer the request again.
+* **One connection for each run.** If the system bus restarts, every later request gets `unavailable` until the program is started again.
+* **The host does not learn why** a request was unavailable. The protocol has a typed reason, but the driver does not hand it on yet.
+* `Grant.buses` can name two other buses. That is for tests: who made them decides about the answer.
+
 ## What polkit promises
 
 The sources are the `main` branches of [polkit](https://github.com/polkit-org/polkit) and [GNOME Shell](https://github.com/GNOME/gnome-shell)
-on 2026-12-30. The packages of Debian 13 are older (polkit 126, GNOME Shell 48): 5c must repeat the check on the versions that it pins.
+on 2026-12-30. The packages of Debian 13 are older (polkit 126, GNOME Shell 48): 5c.live must repeat the check on the versions that it pins.
 
 | Promise | Source |
 |---|---|
@@ -60,7 +124,7 @@ on 2026-12-30. The packages of Debian 13 are older (polkit 126, GNOME Shell 48):
    interaction and goes on only if the answer is "challenge possible". If it is "authorized" already, nobody was asked, and the outcome is
    `unavailable`. A rule that changes between the two calls is not noticed. The installed action should use `auth_self` or `auth_admin`, not a `_keep` form.
 2. *Any process of the same user can register an agent for our process*, and polkit prefers that one to the agent of the session.
-3. *The answer does not name the action.* It belongs to a call only through the D-Bus serial and the sender. See [the adapter](#what-5c-needs).
+3. *The answer does not name the action.* It belongs to a call only through the D-Bus serial and the sender. See [the adapter](#the-adapter-and-the-driver).
 
 `success` therefore means: polkit authorized this purpose for this process after a challenge. It does not say who the user is.
 
@@ -125,9 +189,10 @@ The claim rests on these, and no theorem covers them:
 * macOS, Windows, the headless and the embedded driver.
 * No system bus, no polkitd, no agent (polkit then answers "challenge possible" and shows nothing), an action that is not installed.
 * A process of user 0, because polkit authorizes it without asking.
-* A session where the check of 5c cannot show that the compositor is GNOME Shell.
+* A session where [the check](#the-check-of-the-session) cannot show that the compositor is GNOME Shell.
 
-The program gets the same `unavailable` in all these cases. The host sees a typed reason.
+The program gets the same `unavailable` in all these cases. The protocol has a typed reason for those that reach it, but the
+driver gives it to nobody yet.
 
 ## The protocol
 
@@ -136,7 +201,7 @@ The program gets the same `unavailable` in all these cases. The host sees a type
 * **Scope.** A request has a number that is never used again, its window (key and birth, so a window that was closed and
   opened again is another one), the purpose, the service, the address of the process behind it, our own address and a deadline.
 * **What is accepted.** A reply that agrees in all of them, while the window lives, before the deadline and on the same connection. The first one ends the request.
-* **What is rejected**, each with a typed reason for the host: `unsolicited`, `origin`, `service`, `application`, `purpose`, `replay`,
+* **What is rejected**, each with a typed reason (`Decision`): `unsolicited`, `origin`, `service`, `application`, `purpose`, `replay`,
   `duplicate`, `ownerGone`, `late`, `malformed`. A reply from a wrong origin changes nothing. A malformed reply from the right one
   ends the request as `unavailable`, because D-Bus gives no second one.
 * **What the program sees.** `Outcome`: `success`, `refused`, `cancelled`, `unavailable`, `expired`. No constructor has a field, so
@@ -150,7 +215,7 @@ The program gets the same `unavailable` in all these cases. The host sees a type
 * **No new command.** An `Effect` travels as an application effect, `Cmd.app`. So no statement about `Cmd`, `Privileged` or
   `Capability` changes. A program whose effect type has no place for `Authentication.Effect` cannot ask, by its type. A restricted profile without `appEffect` stops
   the effect before the host sees it. A host that lists no purpose in `Config.purposes`, the default, never sends anything. The price: `Capability` has no class of its own for authentication.
-* **A refused request is told at once** as `unavailable`, so a program never waits for nothing. Whether another request was open, or the press was too old, only the host learns.
+* **A refused request is told at once** as `unavailable`, so a program never waits for nothing. Whether another request was open, or the press was too old, only `Decision` says.
 * **Expired is an outcome of its own.** It carries nothing secret, and a program may want to say "try again".
 
 ### What is proved
@@ -164,24 +229,70 @@ The program gets the same `unavailable` in all these cases. The host sees a type
 | `auth_press_once` | One press opens at most one prompt, only for listed purposes |
 | `auth_request_served` | An ordinary request in any reachable free session is sent, and its approval succeeds |
 
-These are statements about the pure function `step`. They apply to a program only when a driver passes every request and reply through it (5c).
+These are statements about the pure function `step`. The next section says how they reach the driver.
 
-## What 5c needs
+## The adapter and the driver
 
-1. **Late replies in the Wayland driver.** Done: `Driver.Wayland.run` takes `late`, as the other drivers do. The prompt lasts for
-   seconds, and Wayland is the only place where this service is supported.
-2. **The system bus.** The D-Bus client takes an explicit address and authenticates with the user number, so the socket
-   `/run/dbus/system_bus_socket` needs no new protocol code. It has to be opened beside the session bus.
-3. **The adapter**, pure, in `Backend/Authentication`:
-   * resolve `org.freedesktop.PolicyKit1` to its unique name, and end the request when the owner changes;
-   * use our own unique name as the subject (`system-bus-name`), so no process number can be reused;
-   * ask twice as in trap 1, the second time with the request number as cancellation id, and call `CancelCheckAuthorization` for `Output.abort`;
-   * map: authorized → `approved`; `polkit.dismissed` → `dismissed`; not authorized → `refused`; challenge still possible → `unavailable`;
-     an error reply → `unavailable`; anything else → `malformed`. The texts of the details and errors stop here.
-   * fill `Reply` honestly. Origin is the sender that the bus wrote, `application` the destination of the message. **Purpose and number are not in the reply of polkit**: they come from the table of open
-     calls, by serial. The checks of the protocol then repeat what the client did, and the proof of 5c must cover that table.
-4. **The check of the session**: a Wayland connection whose peer (`SO_PEERCRED`) is the process that owns `org.gnome.Shell` on the session bus. Anything else is `unavailable`. This may need one small native call.
-5. **An installed action file**, owned by root. Without it polkit answers with an error, which gives `unavailable`.
+```text
+ Driver.Wayland.run ──effects, presses, closing──▶ Desk ─▶ Link ─▶ Polkit ─▶ Authentication.step
+        ▲                                           │      bytes    table of the open question
+        └── late answer ◀── Door.reply ◀── Told ◀───┘
+```
+
+* [`Polkit`](../LeanGtk/Backend/Authentication/Polkit.lean), pure. It finds the address of polkit, asks twice as in trap 1, and cancels
+  the prompt when the request ends in another way. The answer of polkit names neither action nor request, so both come from the **open question**, which
+  the adapter finds by the serial. The subject is our own address on the bus, so no process number can be reused.
+* [`Link`](../LeanGtk/Backend/Authentication/Link.lean) and [`Desk`](../LeanGtk/Backend/Authentication/Desk.lean), pure: the bytes of the
+  connection through the bounded D-Bus client, and the window, the presses and the time.
+* [`Driver/Authentication`](../LeanGtk/Driver/Authentication.lean): one thread, sockets and a mutex. It sleeps while a prompt is open.
+
+| polkit says | To the first question, without a prompt | To the second one |
+|---|---|---|
+| authorized | `unavailable`: nobody was asked | `success` |
+| not authorized, challenge possible | the second question follows | `unavailable`: no agent |
+| not authorized, with `polkit.dismissed` | as without it | `cancelled` |
+| not authorized | `refused` | `refused` |
+| an error | `unavailable` | `unavailable` |
+| another form, or authorized together with one of the other two | `unavailable` | `unavailable`, and the prompt is cancelled |
+
+The texts of details and errors stop in the adapter. A new owner of the name, the loss of the bus, a closed window and the deadline end the request.
+
+### The check of the session
+
+The driver compares two numbers of a process: the one behind the Wayland socket of this window (`SO_PEERCRED`, one new native call), and the one that the
+session bus gives for the owner of `org.gnome.Shell`. They must be equal, the user must be ours, and the bus must also give our own number
+correctly, because in a container it may count in another way. Before a yes the system bus is not even opened.
+
+**The check stops honest mistakes, not a hostile process of the same user.** It shows that one process has our window and the name of the shell. It
+does not show that the program in that process is GNOME Shell, or that polkit will ask this agent: such a process can take the name while no
+shell runs, or register an agent of its own. That is assumption 2 and 4. If the process that began to listen has
+ended and its number was given to another one, the comparison is with the wrong process; GNOME Shell listens itself and lives as long as the session.
+
+### What is proved for them
+
+[`Security/AuthAdapter`](../LeanGtk/Spec/Security/AuthAdapter.lean), for every finite session and any bytes:
+
+| Name | In short |
+|---|---|
+| `auth_adapter_evidence` | A success only at a well-formed "authorized" from the address that owns the name of polkit, addressed to us, on the serial of the second question of the open request, after a "challenge possible" to the first one. A session with a success exists |
+| `auth_adapter_protocol` | What a driver fetches from `Desk` is the beginning of the outcomes of one session of `Authentication.step`, in order. So the statements about the protocol hold for it |
+| `auth_adapter_question` | A question that permits a prompt waits only after that answer to the first one |
+| `auth_adapter_elsewhere` | Without a yes of the check nothing is asked and a request gets `unavailable`, and `Door.elsewhere` gives the same |
+| `auth_compositor_same` | What a yes of the check compared |
+
+**By type:** `Door.reply` needs a `Told`, and only `Desk.next` makes one. `Door.outcome` is a function that the host wrote itself, so the host could call it
+with any outcome: it is trusted. **Not proved:** the driver itself, that is, that its thread gives `Desk` the true time, the true presses and the bytes in order.
+
+### What was tested
+
+Everything against **mocks**, each fault beside the same session without it:
+
+* `backend.authentication`: about forty sessions as bytes, and the check of the compositor.
+* `scripts/test-authentication.sh`: the real driver, a private compositor and private buses of the real `dbus-daemon`, with a mock of polkit. Every row
+  of the table, a wrong sender, serial and form, the end and return of polkit, the end of the bus, the time-out, withdrawal, a closed
+  window, and four sessions where polkit must hear nothing.
+* `backend.auth-elsewhere` and one case in the loops of X11, macOS, Windows and Wayland: `unavailable` without a grant, and the handler of the program is not called.
+* `backend.auth-reach`: the compiled code of the adapter and the driver reaches no view, text field or login form, so there is no way to a password field in the process.
 
 ## Can it be tested here?
 

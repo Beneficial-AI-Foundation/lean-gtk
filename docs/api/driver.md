@@ -493,7 +493,9 @@ def Driver.Wayland.run {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε
     (cfg : Wayland.Loop.Config μ lim)
     (effect : ε → IO (Option ρ) := fun x => throw (IO.Error.userError "missing app effect handler"))
     (mode : Runtime.Mode μ := Runtime.Mode.ordinary)
-    (late : Option (Driver.LateEffects ε ρ) := none) : IO Wayland.Loop.Stats
+    (late : Option (Driver.LateEffects ε ρ) := none)
+    (authentication : Option (Driver.Authentication.Grant ε ρ) := none)
+    : IO Wayland.Loop.Stats
 ```
 
 Run one window using the supplied absolute socket path and shared memory
@@ -501,6 +503,9 @@ budget. Close the endpoint, mappings, pipes and queued descriptors on every exit
 
 With `late` the handler in it takes the effects in place of `effect`, and may leave one to be
 answered later from another thread (`Driver.Late`).
+
+With `authentication` the requests in the effects of the program go to the authentication service of the desktop
+(`Driver.Authentication`, docs/authentication.md), and not to `effect` or `late`.
 
 ## LeanGtk.Backend.Wayland.Loop
 

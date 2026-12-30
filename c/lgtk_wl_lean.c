@@ -16,6 +16,7 @@ private opaque Endpoint : Type
 @[extern "lgtk_wl_lean_sink"] private opaque sink (e : @& Endpoint) (key : UInt64) : IO (Except UInt32 UInt32)
 @[extern "lgtk_wl_lean_sink_write"] private opaque sinkWrite (e : @& Endpoint) (key : UInt64) (data : @& ByteArray) (offset length : UInt32) : IO (Except UInt32 UInt32)
 @[extern "lgtk_wl_lean_sink_close"] private opaque sinkClose (e : @& Endpoint) (key : UInt64) : IO Unit
+@[extern "lgtk_wl_lean_peer"] private opaque peer (e : @& Endpoint) : IO UInt64
 
 One driver owns a connected endpoint. Close in finally, including protocol
 failure and EOF. Calls serialize for lifetime safety. The finalizer is only
@@ -137,6 +138,19 @@ LEAN_EXPORT lean_obj_res lgtk_wl_lean_close(b_lean_obj_arg h) {
     endpoint *e = acquire(h, 1);
     if (!e) return failure("Wayland close", EBADF);
     return finish(e, "Wayland close", release_all(e), lean_box(0));
+}
+
+/* The process that listens on this socket: its user in the upper half, its number
+   in the lower one. The number is 0 if this process cannot name it, and
+   everything is 0 if the kernel does not say. */
+LEAN_EXPORT lean_obj_res lgtk_wl_lean_peer(b_lean_obj_arg h) {
+    LOCK(h);
+    struct ucred who = {0};
+    socklen_t size = sizeof(who);
+    uint64_t peer = 0;
+    if (!getsockopt(e->fd, SOL_SOCKET, SO_PEERCRED, &who, &size) && size == sizeof(who) && who.pid > 0)
+        peer = (uint64_t)who.uid << 32 | (uint32_t)who.pid;
+    return finish(e, "Wayland peer", 0, lean_box_uint64(peer));
 }
 
 /* Mask: readable 1, writable 2, hangup/error 4, all of the socket. The pipe has

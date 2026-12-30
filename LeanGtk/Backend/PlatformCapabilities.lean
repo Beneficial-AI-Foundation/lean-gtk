@@ -74,9 +74,10 @@ def availability : Target → PlatformCapability → Availability
   | .linuxWayland => fun
     | .startup | .displaySetup | .sharedMemory | .receivedDescriptors | .cleanup => .byDefault
     | .bundledFonts => .supplied
-    | .sound => .optional
+    -- The buses only for a host that grants authentication (docs/authentication.md).
+    | .sound | .desktopBus => .optional
     | .displayEnvironment | .authorityEnvironment | .authorityFile | .fontDirectory
-    | .settings | .desktopBus | .inputMethod | .accessibility => .unavailable
+    | .settings | .inputMethod | .accessibility => .unavailable
   | .appKit => fun
     | .startup | .displaySetup | .inputMethod | .cleanup => .byDefault
     | .bundledFonts => .supplied

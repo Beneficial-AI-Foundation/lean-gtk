@@ -498,35 +498,36 @@ def late(conn, proc):
     return took
 
 
-root = sys.argv[1]
-path = os.path.join(root, "display")
-with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-    listener.bind(path)
-    listener.listen(1)
-    listener.settimeout(6)
-    with subprocess.Popen([os.path.join(root, "client"), path], stdout=subprocess.PIPE) as proc:
-        try:
-            for corrupt in (True, False):
+if __name__ == "__main__":
+    root = sys.argv[1]
+    path = os.path.join(root, "display")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(path)
+        listener.listen(1)
+        listener.settimeout(6)
+        with subprocess.Popen([os.path.join(root, "client"), path], stdout=subprocess.PIPE) as proc:
+            try:
+                for corrupt in (True, False):
+                    conn, _ = listener.accept()
+                    with conn:
+                        exercise(conn, corrupt)
                 conn, _ = listener.accept()
                 with conn:
-                    exercise(conn, corrupt)
-            conn, _ = listener.accept()
-            with conn:
-                took = clipboard(conn, proc)
-            conn, _ = listener.accept()
-            with conn:
-                first, many = held(conn, proc)
-            conn, _ = listener.accept()
-            with conn:
-                answered = late(conn, proc)
-            assert proc.wait(timeout=6) == 0
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-print("Wayland driver: mapped frame, keymap, activation, maximize confirmation, pointer shapes and both cleanup paths OK")
-print(f"Wayland driver: copy and paste, readers and owners that stall or leave, every descriptor closed OK "
-      f"(3 MiB to itself in {took * 1000:.0f} ms)")
-print(f"Wayland driver: a held key repeats and stops with release, focus and window, Shift and rate 0 do not OK "
-      f"(delay 300 ms: first after {first * 1000:.0f} ms; 20 a second: ten after {many * 1000:.0f} ms, at least 750)")
-print(f"Wayland driver: late answers arrive and wake a sleeping loop, 4096 of a flood are taken, none after the end OK "
-      f"(300 ms: after {answered * 1000:.0f} ms)")
+                    took = clipboard(conn, proc)
+                conn, _ = listener.accept()
+                with conn:
+                    first, many = held(conn, proc)
+                conn, _ = listener.accept()
+                with conn:
+                    answered = late(conn, proc)
+                assert proc.wait(timeout=6) == 0
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+    print("Wayland driver: mapped frame, keymap, activation, maximize confirmation, pointer shapes and both cleanup paths OK")
+    print(f"Wayland driver: copy and paste, readers and owners that stall or leave, every descriptor closed OK "
+          f"(3 MiB to itself in {took * 1000:.0f} ms)")
+    print(f"Wayland driver: a held key repeats and stops with release, focus and window, Shift and rate 0 do not OK "
+          f"(delay 300 ms: first after {first * 1000:.0f} ms; 20 a second: ten after {many * 1000:.0f} ms, at least 750)")
+    print(f"Wayland driver: late answers arrive and wake a sleeping loop, 4096 of a flood are taken, none after the end OK "
+          f"(300 ms: after {answered * 1000:.0f} ms)")

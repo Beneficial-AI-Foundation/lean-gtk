@@ -12,11 +12,13 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 extern void lean_initialize_runtime_module(void);
 extern lean_obj_res lgtk_wl_lean_open(b_lean_obj_arg, uint32_t);
 extern lean_obj_res lgtk_wl_lean_close(b_lean_obj_arg);
+extern lean_obj_res lgtk_wl_lean_peer(b_lean_obj_arg);
 extern lean_obj_res lgtk_wl_lean_poll(b_lean_obj_arg, uint8_t, uint32_t, uint32_t);
 extern lean_obj_res lgtk_wl_lean_recv(b_lean_obj_arg, uint32_t);
 extern lean_obj_res lgtk_wl_lean_take(b_lean_obj_arg, uint32_t);
@@ -346,6 +348,38 @@ static void itself(lean_object *h, int peer) {
     lean_dec(data);
 }
 
+/* The answer names the process that listens, and not the one that made the socket. */
+static void peers(const char *path) {
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    snprintf(addr.sun_path, sizeof addr.sun_path, "%s-peer", path);
+    int listener = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0), ready[2];
+    assert(listener >= 0 && bind(listener, (struct sockaddr *)&addr, sizeof(addr)) == 0);
+    lean_object *name = bytes(addr.sun_path, strlen(addr.sun_path));
+    pid_t child = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        if (pass == 0) assert(listen(listener, 1) == 0);
+        else {
+            assert(pipe(ready) == 0 && (child = fork()) >= 0);
+            if (!child) {
+                if (listen(listener, 1) < 0 || write(ready[1], "", 1) != 1) _exit(1);
+                for (;;) pause();
+            }
+            char c;
+            assert(read(ready[0], &c, 1) == 1 && close(ready[0]) == 0 && close(ready[1]) == 0);
+        }
+        lean_object *h = unwrap(lgtk_wl_lean_open(name, 16)), *who = unwrap(lgtk_wl_lean_peer(h));
+        assert(lean_unbox_uint64(who) ==
+               ((uint64_t)getuid() << 32 | (uint32_t)(pass ? child : getpid())));
+        lean_dec(who);
+        assert(ok(lgtk_wl_lean_close(h)) && !ok(lgtk_wl_lean_peer(h)));
+        lean_dec(h);
+    }
+    assert(kill(child, SIGKILL) == 0 && waitpid(child, NULL, 0) == child);
+    lean_dec(name);
+    close(listener);
+    unlink(addr.sun_path);
+}
+
 /* Everything an endpoint can own, for the three ways it ends. */
 static void hold(lean_object *h, int peer, int fd) {
     int before = fd_count();
@@ -377,6 +411,8 @@ int main(int argc, char **argv) {
     assert(lgtk_wl_pool_create(&map, 3, 3) == 0);
     assert(lgtk_wl_pool_write(&map, 0, (const uint8_t *)"map", 3) == 0);
     int before = fd_count();
+    peers(argv[1]);
+    assert(fd_count() == before);
     for (int pass = 0; pass < 3; ++pass) {
         lean_object *h = unwrap(lgtk_wl_lean_open(path, 16));
         int peer = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
@@ -410,6 +446,6 @@ int main(int argc, char **argv) {
     assert(!ok(lgtk_wl_lean_open(path, 16)) && fd_count() == before - 1);
     lean_dec(path);
     assert(lgtk_wl_pool_destroy(&map) == 0);
-    puts("Wayland Lean ABI: endpoint, pools, FIFO, pipe, sinks and cleanup OK");
+    puts("Wayland Lean ABI: endpoint, peer, pools, FIFO, pipe, sinks and cleanup OK");
     return 0;
 }
