@@ -400,6 +400,8 @@ class Judge:
         for r in revisions:
             if x["revisions"].get(r) is False:
                 self.refuse(f"revision: {r} is not in the history of this source")
+            elif x["revisions"].get(r) is None:  # Not in `source`: the pages are the same in a shallow clone.
+                self.unknown(f"revision: this shallow clone cannot say whether {r} is in its history", self.build)
 
     def properties(self):
         c, x, out = self.claim, self.x, []
@@ -569,6 +571,8 @@ class Judge:
         parts = {"lean": self.lean(), "static": self.static(), "tests": self.tests(), "manual": self.manual(),
                  "deployment": self.deployment()}
         reviewed = self.review(now)
+        if all(group["status"] == "unknown" for group in self.evidence.values()):
+            self.unknown("evidence: the claim names nothing that a check could confirm")
         return {
             "question": c["question"], "sentence": c["answer"], "sentence_review": reviewed,
             "scope": {k: c[k] for k in ("application", "profile", "platform", "backend", "operation")},
@@ -594,6 +598,9 @@ def build(x):
         judge = Judge(key, claims[key], x)
         out[key] = judge.report()
         findings[key] = (judge.source, judge.build)
+    # A gap in what a claim depends on is a gap of the claim, so `gaps` follows the dependencies too.
+    gaps = {key: [f"{p['id']} is {SAID[p['verdict']]}" for p in r["properties"] if p["verdict"] != "PROVED"]
+            for key, r in out.items()}
     done = set()
     while len(done) < len(claims):  # The registry has no cycle, so each round finishes one.
         for key in sorted(set(claims) - done):
@@ -603,14 +610,15 @@ def build(x):
                         state = status_of(findings[d][part])
                         if state != "supported":
                             findings[key][part].append((False, f"dependency: {d} is {state}"))
+                    if gaps[d]:
+                        gaps[key].append(f"{d} is a part of promises that are not all proved")
                 done.add(key)
     for key, r in out.items():
         both = findings[key][0] + findings[key][1]
         status = status_of(both)
-        gaps = [f"{p['id']} is {SAID[p['verdict']]}" for p in r["properties"] if p["verdict"] != "PROVED"]
-        if status == "supported" and gaps:
+        if status == "supported" and gaps[key]:
             status = "supported in part"
-        r["status"], r["limits"] = status, gaps
+        r["status"], r["limits"] = status, gaps[key]
         r["answer"] = r["sentence"] if status.startswith("supported") else "unknown"
         for name, found in zip(("source", "build"), findings[key]):
             r[name] = {"status": status_of(found), "refused": sorted({t for bad, t in found if bad}),
@@ -761,7 +769,8 @@ def answer(c):
 def evidence_rows(c):
     e = c["evidence"]
     yield "lean", [link(t["proof"]["file"], f"`{t['proof']['name'].rsplit('.', 1)[-1]}`") + ", which says "
-                   + link(t["statement"]["file"], "this") for t in e["lean"]["found"]]
+                   + link(t["statement"]["file"], "this")
+                   + (" (a secondary statement, which only supports others)" if t["kind"] != "PRIMARY" else "") for t in e["lean"]["found"]]
     yield "static", [named(s["check"]) for s in e["static"]["found"]]
     yield "tests", [(named(s["suite"]) if s["suite"] in WHAT else link(s["file"], f"`{s['suite']}`"))
                     + ("; refusals tested: " + ", ".join(f"“{d}”" for d in s["denials"]) if s["denials"] else "") for s in e["tests"]["found"]]
@@ -787,6 +796,8 @@ def page(data, order):
             out.append(f"* **May still differ:** {' '.join(c['permitted_differences'])}\n")
         parts = [f"{p['id']}, “{p['promise']}”, {SAID[p['verdict']]}" for p in c["properties"]]
         out.append(f"* **Part of these promises** of the {link('docs/property-map.md', 'property map')}: {'; '.join(parts)}.\n")
+        if c["dependencies"]:
+            out.append(f"* **Holds only together with:** {', '.join(f'[{d}](#{d.replace(".", "")})' for d in c['dependencies'])}.\n")
         for reason in c["refused"]:
             out.append(f"* **Refused:** {reason}.\n")
         out.append("\n| Evidence | What there is |\n|---|---|\n")

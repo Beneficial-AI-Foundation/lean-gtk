@@ -48,7 +48,7 @@ beside it and links to what it rests on. [security.json](security.json) says the
 
 | Evidence | What there is |
 |---|---|
-| Proof | [`hello_launch_no_clipboard`](../LeanGtk/Proofs/Privacy/Capabilities.lean), which says [this](../LeanGtk/Spec/Privacy/Capabilities.lean)<br>[`hello_launch_witness`](../LeanGtk/Proofs/Privacy/Capabilities.lean), which says [this](../LeanGtk/Spec/Privacy/Capabilities.lean) |
+| Proof | [`hello_launch_no_clipboard`](../LeanGtk/Proofs/Privacy/Capabilities.lean), which says [this](../LeanGtk/Spec/Privacy/Capabilities.lean)<br>[`hello_launch_witness`](../LeanGtk/Proofs/Privacy/Capabilities.lean), which says [this](../LeanGtk/Spec/Privacy/Capabilities.lean) (a secondary statement, which only supports others) |
 | Automatic check of the code | [A scan of the source and of the compiled code for forbidden constructs](../scripts/check-hygiene.sh)<br>[A check that each statement has exactly one proof](../scripts/check-specs.sh)<br>[A check that every kind of request is on the reviewed list](../scripts/test-capability-coverage.py) |
 | Test | [`app.capabilities`](../Tests/App/Capabilities.lean); refusals tested: “render despite denied clipboard commands with and without serialization” |
 | Review by a person | None. |
