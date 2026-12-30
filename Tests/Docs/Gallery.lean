@@ -208,6 +208,7 @@ def suite : Suite where
   run := do
     let fonts ← Driver.startupFonts none
     let mut n ← Docs.check ("docs" / "gallery" / "README.md")
+    n := n + (← Docs.check ("docs" / "protected-buttons.md"))
     for (theme,t) in [(Theme.light,"light"),(.dark,"dark")] do
       for s in scenes do
         n := n + (← compare s!"{s.name}-{t}" (picture fonts s theme))

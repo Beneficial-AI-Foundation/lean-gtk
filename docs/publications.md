@@ -1,24 +1,23 @@
 # Publications, the routing tree and the secure gate
 
-This is the inventory for row 6a of the [verification plan, §6](../review/PLAN.md). It lists every write to the
-state that input is routed against and to the secure gate. It separates four events that are easy to confuse:
-publication, submission, acknowledgment and display. It then proposes the witness and the statements for rows
-6a.init to 6c.press.
+This page lists every write to the state that input is routed against and to the gate of protected buttons. It separates
+four events that are easy to confuse: publication, submission, acknowledgment and display. It says what is proved about them
+(§4), and in which runs the picture and the display disagree (§8). To protect a button in a program, read
+[protected-buttons.md](protected-buttons.md).
 
-It was read from commit `41e614a`. **Nothing here is a new proof.** A theorem is called proved only if it has a
-name in [LeanGtk/Spec](../LeanGtk/Spec) or in the named module. The Lean blocks in §5 are sketches. They have not been elaborated.
+The inventory in §2 and §3 was read from commit `41e614a`, before the proofs. A theorem is called proved only if it has a
+name in [LeanGtk/Spec](../LeanGtk/Spec) or in the named module.
 
 The main results:
 
 * One private function installs a tree: `installFrame` in [App/Runtime](../LeanGtk/App/Runtime.lean). One function
   removes it: `shutdown` in the same file. No other write found changes which tree is installed.
-* The gate is **not** one `SecureAction.run` over all samples of a window. Three places reset it to `{}`. The
-  statement in the plan needs reset events (§5.3).
+* The gate is **not** one `SecureAction.run` over all samples of a window. Three places reset it to `{}`, so
+  the statement has reset events (§5).
 * The stored scale and constraints of a window are not those of its last publication while a change is staged, or after
-  some failures. The witness must carry its own copies (§5.1).
+  some failures. So the statements carry the values of the publication (§5).
 * No backend receives an acknowledgment that a certain tree is visible. The theorems can only speak about the
   tree that the toolkit published (§3).
-* The rows need files that they do not own: `App/Route` and `App/Host` for 6a.step, and `App/Runtime` for 6a.init (§6).
 
 ## 1 · Terms
 
@@ -170,7 +169,7 @@ The dwell reduces this risk for secure buttons only. The start of the dwell is t
 | Real run relations | `Windows.History.Run` in [App/History](../LeanGtk/App/History.lean), `Runtime.History.Run` in [App/SingleHistory](../LeanGtk/App/SingleHistory.lean), `embed_history` in [App/EmbedHistory](../LeanGtk/App/EmbedHistory.lean), and the backend histories |
 | Which lifetime a stored window has | `Born`, `Selected.stored`, `Selected.departure`, `Selected.failed_paint`, `publication_history` in [App/HistoryOwners](../LeanGtk/App/HistoryOwners.lean) |
 
-### Closed since this inventory was written
+### Proved since the inventory was written
 
 Rows 6a.init to 6c.press are proved, in `Spec/Security/PresentedInput.lean`:
 
@@ -344,57 +343,16 @@ The proofs need that no input of the display waits **inside** the program betwee
 ### Open
 
 1. Physical display. This stays a trust boundary.
-2. The time that a press waits on macOS and Win32, and the rest of "What stays open" above.
+2. The list "What stays open" above. A press that waited while the program was busy is judged by the stamps of the display on
+   all four systems, so only the cases of that list are left.
 
-## 5 · Proposed witness and statements
+## 5 · What the statements say, and wordings that are false
 
-### 5.1 The witness
+The definitions are `Runtime.History.Last` and `Windows.History.Last` (the last published view), and `Watch` in
+[App/Samples](../LeanGtk/App/Samples.lean) (the samples and resets that the gate must have heard). They are functions of the entries of a run
+and do not read the final state. The statements are in [Spec/Security/PresentedInput.lean](../LeanGtk/Spec/Security/PresentedInput.lean).
 
-```lean
-/-- What the last successful publication of one window lifetime installed. -/
-structure Shown (μ : Type) (lim : Limits) where
-  root : LaidOut μ lim
-  scale : Scale
-  constraints : Constraints
-  session : Lifecycle.Session μ
-
-/-- Built from the entries of a run. It must not be read from the final state. -/
-inductive Last (o : WindowRoster.Owner) :
-    List (Windows.History.Entry σ μ ε ρ lim) → Option (Shown μ lim) → Prop
-  -- launch, or the window is not born yet      : none
-  -- the entry publishes a frame for `o`        : some, with the values of its `WindowFrame`
-  -- `o` is removed or shut down                : none
-  -- every other entry                          : the previous value
-```
-
-* **`Option` is necessary.** Before the first frame, and if the first render fails, an open window has no tree.
-* **The key is the full `WindowRoster.Owner`** (key and birth), not the `WindowKey`. A key can be reused.
-* **`scale` and `constraints` come from `WindowFrame.drawn.cfg.context`.** `session` is
-  `(Lifecycle.step before (some root.source)).1`, where `before` is the session just before this publication.
-* **A frame number already exists** in the running code: `Lifecycle.Session.frame` grows by one for each publication and for a close.
-  The accessibility code on macOS uses it. A second number is not needed.
-* `Windows.Output.frames` contains no tree and no scale. So the entry must be connected to its
-  `WindowFrame`. Reading the tree from the stored root would make the theorem circular.
-* `window_runtime_frame` is not enough as this connection. Its `Spec.WindowFrames` says that *some* window state was drawn. It does not
-  say that this state came from the prior window of the entry. `App/Publication` also cannot import `Spec`. Use
-  `publishWindow_frame` and the real posting (`Selected`, `publication_history`) directly.
-* `Runtime.History.Entry` needs the same relation for one window. Its evidence is `step_snapshot`, which already has the session.
-
-### 5.2 `route_last_publication`
-
-```lean
-def route_last_publication : Prop :=
-  ∀ … (run : Windows.History.Run profile p cfg mode serialize m entries) o w,
-    m.state.windows[o]? = some w →
-    ∃ last, Last o entries last ∧
-      w.host.route.root = last.map (·.root) ∧
-      ∀ shown, last = some shown → w.host.route.session = shown.session
-```
-
-Also needed: `Last` is functional (one value for each run and owner), a version for `Runtime.History.Run`, and its transfer to embedding
-through `embed_history`. The native drivers need their own rows in the coverage table.
-
-**Wordings that are false:**
+These shorter wordings are **false**, which is why the statements are longer:
 
 | Statement | Smallest counterexample |
 |---|---|
@@ -407,112 +365,20 @@ through `embed_history`. The native drivers need their own rows in the coverage 
 | Each Wayland event has its own time | Enter and press in one group have the same one, so the press is refused |
 | Published tree = displayed tree | Wayland replaces a waiting image before it is submitted |
 | Equal pixels mean equal trees | macOS, §3 |
+| The gate is `SecureAction.run` over all samples | The pointer rests on a button, and a published scale change leaves it there. The gate is reset, so the rest starts at that publication |
 
-The plan asks to associate scale and layout with the lifetime. The witness does this. The equation with the *stored* scale
-holds only if nothing is staged and no failed resize came after the publication, so it must be a separate statement with that condition.
+What the statements about a protected press do **not** say:
 
-### 5.3 `gate_from_presentations`
-
-```lean
-inductive Observation (μ : Type) (lim : Limits) where
-  | sample (x : SecureAction.Sample μ lim)
-  | reset
-
-def replay (xs : List (Observation μ lim)) : SecureAction.State :=
-  xs.foldl (fun s x => match x with
-    | .sample x => SecureAction.observe s x.ctx x.time x.point
-    | .reset => {}) {}
-
-def gate_from_presentations : Prop :=
-  ∀ … (run : Windows.History.Run profile p cfg mode serialize m entries) o w,
-    m.state.windows[o]? = some w →
-    w.host.route.gate = replay (observations entries o)
-```
-
-`observations` must be defined from inputs, publications and lifecycle, and must not mention a stored gate:
-
-| Event | Observations |
-|---|---|
-| Accepted pointer event, with a tree | One sample: last tree and session, clock of the budget, new position or `none` for `.leave` |
-| Accepted event that resets input, with a tree | One sample with no point |
-| Publication without a scale change | One sample: new tree and session, stored pointer |
-| Publication with a scale change | `reset`, then one sample at the scaled pointer |
-| Shutdown, with a tree | One sample with no point |
-| `Change.interrupt` | `reset` |
-| Any pointer event or reset without a tree | Nothing |
-
-"Accepted" means after `Validator.run`, which can add synthetic events. Each of them is also a sample.
-
-**`gate = SecureAction.run samples` is false.** Counterexample: the pointer rests on a button, and a published scale change leaves it
-on the same button. `Host.rescale` resets the gate, so the dwell starts at that publication. A replay without `reset` keeps the
-old start time. The gate follows **every** eligible target, not only secure ones, so an ordinary button is enough. An equal and
-useful form is `run` over the samples **after the last reset**. It lets `secure_press` be applied without change.
-
-### 5.4 `secure_press_reachable`
-
-```lean
-def secure_press_reachable : Prop :=
-  -- For a reachable machine and a button press on a secure target of window `o`
-  -- that `Route.allowed` accepts, with `xs` the samples of `o` after its last reset,
-  -- including the sample of this press:
-  ∃ owner pre first rest, target.id = owner.id ∧ xs = pre ++ first :: rest ∧
-    first.time + lim.secureDelay ≤ now ∧
-    ∀ x ∈ first :: rest, Spec.SecureAt x owner ∧ first.time ≤ x.time ∧ x.time ≤ now ∧
-      -- the tree of each sample is a publication of this lifetime
-      ∃ before shown, before <+: entries ∧ Last o before (some shown) ∧
-        x.ctx.root = shown.root ∧ x.ctx.session = shown.session
-```
-
-What the statement must say honestly:
-
-* **It is about the press.** `permit` runs on button down. The message of the button comes on button up and is guarded by
-  the stored approval. A second statement can connect the message to its approved press.
 * **"Uninterrupted" means at every observed sample.** On macOS merged positions are not observed, and for that reason the gate is reset.
-* **Time is the input clock, not real time.** Samples use `activation.now`. Counterexample for real time: an embedding host sends a move at
-  real time 600 ms without a new clock input, while the last clock was 0. It then sends clock 610 ms and a press. The press is permitted after
-  a real rest of 10 ms. The [embedding guide](embedding.md) must require a clock input before each pointer input, or the claim must exclude this.
+* **Time is the input clock, not real time.** An embedding host that brings no clock reading before a pointer input gets a rest that is too long
+  ([embedding.md](embedding.md#protected-buttons)). The stamps of the display correct the clock of the drivers (§4).
 * **The delay must be positive.** With `lim.secureDelay = 0` the claim is empty. `Limits.WellFormed` excludes it.
-* **It does not say that the button was visible on the screen** (§3).
-* **It needs an example that succeeds**, so that it is not vacuous. Keyboard and accessibility cannot activate a secure button:
-  `Route.keys` excludes it and `A11y` offers no `activate` for it. So the example must be a pointer press.
+* **The button need not have been visible on the screen** (§3).
+* **Only the pointer can press a protected button.** The keyboard and accessibility cannot.
 
-### 5.5 Acceptance traces with a disagreement
+## 6 · Removed
 
-Row 6c.test must record these cases. In each one toolkit publication and display disagree:
-
-1. Wayland: two publications while one frame callback is pending. The first is never submitted.
-2. macOS: a publication with a new lifetime and equal pixels. It is counted in `Stats.unchanged`.
-3. X11: the display connection stops after a publication and before its upload.
-4. Win32: `BitBlt` fails and `present` returns 0.
-
-## 6 · Which rows can go together
-
-| Group | Rows | Why |
-|---|---|---|
-| **A**, one worker | 6a.init, 6a.step, 6a.run, 6b | One induction. The invariant of 6a.init has no use before the step cases exist. 6b applies `hit_geometry` and `hit_topmost`, which hold for every tree, to the witnessed one |
-| **B**, one worker, after A | 6c, 6c.gate, 6c.press | One definition, one induction and one use of `secure_press`. A separate 6c would fix `observations` before anybody has tried to prove it |
-| **C**, separate, after A | 6b.grab | Another kind of proof: continuity or cancellation of a recipient. It starts from `State.Anchored`, `dispatch_repair` and `routing_present` |
-| **D**, separate | 6c.test | Tests only. Someone who did not write the proofs should write it. The traces can be prepared during B |
-| **E**, alone | 6.exit | Shared documents and the ledger |
-
-This is five tasks instead of ten, and B and C can run at the same time.
-
-**The `Owns` column must change first.** Group A needs `App/Route` (a public preservation theorem from `Tame`), `App/Host`, and
-`App/Runtime` (the session in `WindowFrame`, and root, session and gate in the failure theorems). Today 6b.grab owns `App/Route`, so A and C
-must not run at the same time. B should own `App/Publication` and `Security/PresentedInput`. C then needs its own specification group,
-because two tasks never share a group file.
-
-**What a merge must not lose:**
-
-* 6a.step names failures, scrolling, animation, scale rollback, local state, retries and incremental paths. The report of A must name one lemma for each.
-* The dependency of 6a.run on 3a.x is met: 3a.x is done.
-* 6c.press depends on 6b.grab in the ledger. The press itself does not need it. Only the later message does.
-  Keep the dependency if the final claim includes the message.
-* **The native drivers were in no row.** Row 6.native now covers the Wayland pointer path, the staging on macOS, Win32 and
-  Wayland, and the reset after merged input on macOS (§4).
-
-If group A turns out to be too large, split it between the single-window runtime and the window set. Do not split it between
-initialization and step.
+This section was the plan of the work. It is done, and the ledger ([review/progress.md](../review/progress.md)) has its record.
 
 ## 7 · How to check this inventory again
 
@@ -541,11 +407,11 @@ grep -rnE --include=*.lean 'Input\.(step|dispatch|stepAccessible)\b|Latency\.(st
 ```
 
 A text search cannot find a write through a whole-record value, such as `runtime := some rt`. For these, the callers were read by hand.
-The induction of group A is the real check: a missed write in a covered transition makes it fail.
+The proofs over whole runs are the real check: a missed write in a covered transition makes them fail.
 
 ## 8 · Runs in which the publication and the display disagree
 
-Row 6c.test. These are the cases of §5.5 and those found while testing. Each named test runs both sides: a protected press one
+Each named test runs both sides: a protected press one
 nanosecond (macOS: one millisecond) before the end of the rest, and one at its end. In every case the rest counts from the
 **publication**. So a press can be accepted on a button that nobody has seen for the whole rest, or at all.
 

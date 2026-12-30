@@ -272,6 +272,19 @@ def read_test_files(suites, names):
     return found
 
 
+def read_files(names):
+    """The files that the claims name under `files`, with their hashes, or None for one that this checkout does not have.
+    As for the tests, comments count in everything but Lean."""
+    known, found = tracked(), {}
+    for name in sorted(names):
+        path = ROOT / name
+        data = path.read_bytes() if name in known and path.is_file() else None
+        if data is not None and name.endswith(".lean"):
+            data = without_comments(data.decode("utf-8").replace("\r\n", "\n"))
+        found[name] = None if data is None else sha(data)
+    return found
+
+
 def outcome(name):
     """Runs one check of the table: its status, and what it says about single tests."""
     kind = next(k for k in CHECKS if name in CHECKS[k])
@@ -371,6 +384,7 @@ def collect(args):
         "registry": registry, "graph": graph, "source": before, "platform": args.platform, "toolchain": toolchain,
         "primary": primary, "map": read_map((ROOT / "docs/property-map.md").read_text(encoding="utf-8")),
         "suites": suites, "test_files": read_test_files(suites, names),
+        "files": read_files({f for c in claims.values() for f in c["files"]}),
         "results": read_results(args.results),
         "live": [{**c, **here} for c in checks], "installation": installation, "policies": policies,
         "revisions": {r: known_revision(r) for r in sorted({c["revision"] for c in claims.values()} | {
@@ -406,7 +420,7 @@ def by_proof(graph):
 def fingerprint(claim, x):
     """What a reviewer of the claim relied on. It changes with the words, the evidence that the claim names, the statements,
     their docstrings and labels, any definition of this project that a statement reaches, the axioms, the files of the
-    tests, the toolchain (which stands for Lean's own definitions) and the policy. It does not change with a proof, another
+    tests, the files that the claim lists (scripts of static checks, C code, the start of a program), the toolchain (which stands for Lean's own definitions) and the policy. It does not change with a proof, another
     comment in Lean, a bound name or a place in a file."""
     proofs, constants = by_proof(x["graph"]), x["graph"]["constants"]
     theorems, todo, roots = {}, [], set()
@@ -433,14 +447,15 @@ def fingerprint(claim, x):
     parts = {"claim": sha({k: v for k, v in claim.items() if k != "text_review"}), "toolchain": x["toolchain"],
              "theorems": theorems, "definitions": full,
              "tests": {f: h for s in claim["evidence"]["tests"]["suites"] for f, h in x["test_files"].get(s, {}).items()},
+             "files": {f: x["files"].get(f) or "" for f in claim["files"]},
              "policy": x["policies"].get(policy, {}).get("sha256") if policy else None}
     # The short hashes only tell a reader where to look. `total` decides.
-    return {"total": sha(parts), **parts, **{k: {n: h[:16] for n, h in parts[k].items()} for k in ("definitions", "tests")}}
+    return {"total": sha(parts), **parts, **{k: {n: h[:16] for n, h in parts[k].items()} for k in ("definitions", "tests", "files")}}
 
 
 def changes(old, new):
     """Where two fingerprints differ: (refused?, words). What a statement or the claim says is refused until somebody reads
-    it again. A test or a description that somebody edited only leaves the claim without its review, so it is unknown."""
+    it again. A test, a listed file or a description that somebody edited only leaves the claim without its review, so it is unknown."""
     for what in hard_changes(old, new):
         yield True, what
     for t in sorted(old["theorems"].keys() & new["theorems"].keys()):
@@ -450,6 +465,9 @@ def changes(old, new):
     for f in sorted(old["tests"].keys() | new["tests"].keys()):
         if old["tests"].get(f) != new["tests"].get(f):
             yield False, f"the test file {f}"
+    for f in sorted(old["files"].keys() | new["files"].keys()):
+        if old["files"].get(f) != new["files"].get(f):
+            yield False, f"the file {f}"
 
 
 def hard_changes(old, new):
@@ -506,6 +524,9 @@ class Judge:
 
     def scope(self):
         c, x = self.claim, self.x
+        for f in c["files"]:
+            if not x["files"].get(f):
+                self.refuse(f"files: there is no file {f}")
         if (c["platform"], c["backend"]) not in TARGETS.get((c["application"], c["profile"]), ()):
             self.refuse(f"scope: {c['application']} with the profile {c['profile']} does not exist for "
                         f"{c['platform']} and {c['backend']}")
@@ -696,7 +717,7 @@ class Judge:
             "question": c["question"], "sentence": c["answer"], "sentence_review": reviewed,
             "scope": {k: c[k] for k in ("application", "profile", "platform", "backend", "operation")},
             "stated_at": c["revision"], "permitted_differences": c["permitted_differences"], "exclusions": c["exclusions"],
-            "dependencies": sorted(c["dependencies"]), "capabilities": c["capabilities"], "properties": self.properties(),
+            "dependencies": sorted(c["dependencies"]), "files": sorted(c["files"]), "capabilities": c["capabilities"], "properties": self.properties(),
             "evidence": {k: {"status": c["evidence"][k]["status"], "found": v, "open": sorted(
                 c["evidence"][k][NAMES[k]] if c["evidence"][k]["status"] == "unknown" else [])} for k, v in parts.items()},
             # Never to be read as the fingerprint of a review: that one is in the registry.
@@ -843,8 +864,9 @@ beside it and links to what it rests on. [security.json](security.json) says the
   no more than its evidence is the judgment of a person. Each answer says who made it and when. Without that person the
   answer is "unknown", and the sentence is only a proposal.
 * **A review is about what the person saw.** That is the sentence with its exceptions, the statements with their
-  descriptions, the definitions that they use, and the files of the tests that are named. When one of these changes, the
-  answer is gone until a person looks again. A changed proof or a comment in Lean code is no such change.
+  descriptions, the definitions that they use, the files of the tests that are named, and the files that the answer lists:
+  the scripts that check the code and, for a program, the file that starts it and its C code. When one of these changes,
+  the answer is gone until a person looks again. A changed proof or a comment in Lean code is no such change.
 * **Some things cannot be detected here.** A computer program that calls itself a person in a review looks like a person.
   Results of checks and reviews carry no signature, so somebody who invents them with care is not found out. They are worth
   as much as the people and the way by which they came.
@@ -853,7 +875,7 @@ beside it and links to what it rests on. [security.json](security.json) says the
 |---|---|
 | supported | Everything that the answer names is there, and a person reviewed the sentence. |
 | supported in part | The same. But the sentence is a part of a larger promise, and the whole promise is not proved. |
-| unknown | Something is missing: the review, a test, or what only your own installation can show. Or a test or a description changed after the review. |
+| unknown | Something is missing: the review, a test, or what only your own installation can show. Or a test, a listed file or a description changed after the review. |
 | refused | The evidence does not fit the sentence, or the sentence, a statement or a definition changed after the review. Do not rely on it. |
 
 """
@@ -938,6 +960,8 @@ def page(data, order):
         if c["dependencies"]:
             others = ", ".join(f"[{d}](#{d.replace('.', '')})" for d in c["dependencies"])
             out.append(f"* **Holds only together with:** {others}.\n")
+        if c["files"]:
+            out.append(f"* **A review also ends when one of these changes:** {', '.join(link(f, f'`{f}`') for f in c['files'])}.\n")
         for reason in c["refused"]:
             out.append(f"* **Refused:** {reason}.\n")
         for reason in c["missing"]:
@@ -1054,6 +1078,7 @@ def review(x, key, by, kind):
     for reason in r["source"]["refused"]:
         print(f"  refused now: {reason}")
     print("  Files of its tests:" + "".join(f"\n    {f}" for f in sorted(now["tests"])))
+    print("  Other files that it rests on:" + "".join(f"\n    {f}" for f in sorted(now["files"])))
     files = {t["proof"]["name"]: t["statement"]["file"] for t in r["evidence"]["lean"]["found"]}
     if old == "pending":
         print("  Changed since the last review: there was none")

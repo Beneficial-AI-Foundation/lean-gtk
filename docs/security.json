@@ -44,6 +44,12 @@
     "The command list cannot establish device isolation.",
     "Receiving a supplied picture is a separate operation."
    ],
+   "files": [
+    "apps/DemoHello.lean",
+    "c/lgtk_posix.c",
+    "c/lgtk_posix_common.h",
+    "c/lgtk_shm.c"
+   ],
    "limits": [
     "C-0 is only partly proved",
     "C-5 is only partly proved"
@@ -176,6 +182,19 @@
    "exclusions": [
     "Incoming selection events and protocol replies remain possible.",
     "Native code and the display server are outside the pure proof."
+   ],
+   "files": [
+    "apps/RestrictedHello.lean",
+    "c/lgtk_posix.c",
+    "c/lgtk_posix_common.h",
+    "c/lgtk_shm.c",
+    "scripts/check-hygiene.sh",
+    "scripts/check-specs.sh",
+    "scripts/envscan.lean",
+    "scripts/hygiene.py",
+    "scripts/make_specs_csv.py",
+    "scripts/specgraph.lean",
+    "scripts/test-capability-coverage.py"
    ],
    "limits": [
     "C-0 is only partly proved",
@@ -310,6 +329,15 @@
     "An application that knows the text can request a separate write.",
     "Paste can request a read."
    ],
+   "files": [
+    "scripts/check-hygiene.sh",
+    "scripts/check-specs.sh",
+    "scripts/envscan.lean",
+    "scripts/hygiene.py",
+    "scripts/make_specs_csv.py",
+    "scripts/specgraph.lean",
+    "scripts/test-capability-coverage.py"
+   ],
    "limits": [],
    "missing": [
     "review: nobody has reviewed the sentence"
@@ -404,6 +432,14 @@
    },
    "exclusions": [
     "Other APIs, processes and the sound server are outside the encoder proof."
+   ],
+   "files": [
+    "scripts/check-hygiene.sh",
+    "scripts/check-specs.sh",
+    "scripts/envscan.lean",
+    "scripts/hygiene.py",
+    "scripts/make_specs_csv.py",
+    "scripts/specgraph.lean"
    ],
    "limits": [],
    "missing": [
@@ -521,6 +557,21 @@
     "Receiving a supplied picture is a separate operation.",
     "The kernel, launcher, loader, C library, Lean runtime, root and other processes of the user are trusted.",
     "The evidence file has no signature."
+   ],
+   "files": [
+    "apps/SealedHello.lean",
+    "c/lgtk_launch.c",
+    "c/lgtk_posix.c",
+    "c/lgtk_posix_common.h",
+    "c/lgtk_seal.c",
+    "c/lgtk_seal.h",
+    "c/lgtk_shm.c",
+    "scripts/check-hygiene.sh",
+    "scripts/envscan.lean",
+    "scripts/hygiene.py",
+    "scripts/profile-evidence.py",
+    "scripts/restricted-hello.sh",
+    "scripts/sandbox-pins.py"
    ],
    "limits": [
     "C-0 is only partly proved",

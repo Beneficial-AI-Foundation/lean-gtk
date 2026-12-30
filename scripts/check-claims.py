@@ -8,6 +8,11 @@ results: scripts/security-report.py joins them. This file checks the form only.
 text_review is "pending" or the record of one review, which a person pastes from
 `security-report.py review CLAIM`. manual_reviews holds the records of the reviews
 that a claim names under evidence.manual. A reviewer is a role, never a name.
+
+files lists what a claim rests on beside its statements and tests: the scripts of its
+static checks and, for a claim about a program, the file that starts it and its C code.
+A review ends when one of them changes. `needed` gives the files that must be in the
+list. A claim can name more.
 """
 
 import argparse
@@ -17,14 +22,15 @@ import json
 from pathlib import Path
 import re
 
-REGISTRY = Path(__file__).resolve().parents[1] / "docs" / "security-claims.json"
+ROOT = Path(__file__).resolve().parents[1]
+REGISTRY = ROOT / "docs" / "security-claims.json"
 ID = r"[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*"
 REFERENCE = r"[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-]*)*"
 SCOPE = {"application", "platform", "profile", "backend"}
 PROSE = {"operation", "question", "answer"}
 FIELDS = SCOPE | PROSE | {
     "revision", "permitted_differences", "exclusions", "dependencies",
-    "properties", "capabilities", "text_review", "evidence",
+    "properties", "capabilities", "text_review", "evidence", "files",
 }
 REVIEWER = {"by", "kind", "date"}
 SHA = r"[0-9a-f]{64}"
@@ -36,6 +42,38 @@ EVIDENCE = {
     "manual": ("reviews", REFERENCE),
     "deployment": ("controls", REFERENCE),
 }
+FILE = r"(?:apps|c|docs|scripts)/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+(?:\.[a-z]+)+"
+# The files that decide what each static check says. test-claims.py compares this with the scripts themselves.
+STATIC_FILES = {
+    "check-hygiene": {"scripts/check-hygiene.sh", "scripts/hygiene.py", "scripts/envscan.lean"},
+    "envscan": {"scripts/check-hygiene.sh", "scripts/hygiene.py", "scripts/envscan.lean"},
+    "check-specs": {"scripts/check-specs.sh", "scripts/make_specs_csv.py", "scripts/specgraph.lean"},
+    "capability-coverage": {"scripts/test-capability-coverage.py"},
+    "profile-evidence-policy": {"scripts/profile-evidence.py"},
+}
+# The C code between a program and an X11 display, and what else starts the sealed program.
+X11_FILES = {"c/lgtk_posix.c", "c/lgtk_posix_common.h", "c/lgtk_shm.c"}
+SEALED_FILES = {"c/lgtk_launch.c", "c/lgtk_seal.c", "c/lgtk_seal.h", "scripts/restricted-hello.sh", "scripts/sandbox-pins.py"}
+
+
+def launch_file(application):
+    """The file with `main` of a program, as lakefile.lean names it. None for the library."""
+    found = re.search(rf'^lean_exe «?{re.escape(application)}»? where\n  srcDir := "(\w+)"\n  root := `(\w+)$',
+                      (ROOT / "lakefile.lean").read_text(encoding="utf-8"), re.M)
+    return f"{found[1]}/{found[2]}.lean" if found else None
+
+
+def needed(claim):
+    """The files that the list of a claim cannot leave out."""
+    wanted = set().union(*(STATIC_FILES.get(n, ()) for n in claim["evidence"]["static"]["checks"]))
+    start = launch_file(claim["application"])
+    if start:
+        wanted.add(start)
+        if claim["backend"] == "x11":
+            wanted |= X11_FILES
+        if claim["application"] == "sealed-hello":
+            wanted |= SEALED_FILES
+    return wanted
 
 
 def unique_object(pairs):
@@ -84,13 +122,13 @@ def validate_review(path, review):
     validate_reviewer(path, review)
     string(f"{path}.revision", review["revision"], r"[0-9a-f]{40}")
     f = review["fingerprint"]
-    fields(f"{path}.fingerprint", f, {"total", "claim", "toolchain", "theorems", "definitions", "tests", "policy"})
+    fields(f"{path}.fingerprint", f, {"total", "claim", "toolchain", "theorems", "definitions", "tests", "files", "policy"})
     for name in ("total", "claim"):
         string(f"{path}.fingerprint.{name}", f[name], SHA)
     string(f"{path}.fingerprint.toolchain", f["toolchain"])
     if f["policy"] is not None:
         string(f"{path}.fingerprint.policy", f["policy"], SHA)
-    for name in ("theorems", "definitions", "tests"):
+    for name in ("theorems", "definitions", "tests", "files"):
         if not isinstance(f[name], dict):
             raise ValueError(f"{path}.fingerprint.{name} must be an object")
     for name, theorem in f["theorems"].items():
@@ -100,7 +138,7 @@ def validate_review(path, review):
         string(f"{path}.fingerprint.theorems.{name}.docstring", theorem["docstring"], SHA)
         string(f"{path}.fingerprint.theorems.{name}.statement", theorem["statement"], SHA)
         strings(f"{path}.fingerprint.theorems.{name}.axioms", theorem["axioms"])
-    for part in ("definitions", "tests"):
+    for part in ("definitions", "tests", "files"):
         for name, digest in f[part].items():
             string(f"{path}.fingerprint.{part}.{name}", digest, r"[0-9a-f]{16}")
 
@@ -139,6 +177,10 @@ def validate_claim(key, claim):
         raise ValueError(f"{key}.evidence.deployment needs a policy")
     if claim["capabilities"] and "capability-coverage" not in claim["evidence"]["static"]["checks"]:
         raise ValueError(f"{key} names capabilities without the check capability-coverage")
+    strings(f"{key}.files", claim["files"], FILE)
+    missing = needed(claim) - set(claim["files"])
+    if missing:
+        raise ValueError(f"{key}.files lacks {', '.join(sorted(missing))}")
 
 
 def load_registry(path=REGISTRY):

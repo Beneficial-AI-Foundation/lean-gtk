@@ -10,6 +10,7 @@ of the toolkit are proved in Lean and checked with every build.
 * **Learn it:** the [tutorial](docs/tutorial.md) builds the program in the picture, from an empty
   window to a test and a proof.
 * **See it:** the [gallery](docs/gallery/README.md) shows the common controls with their code.
+* **Protect a button** for a payment or a deletion: [how to](docs/protected-buttons.md).
 * **Look it up:** the [API reference](docs/api/README.md), and [sound](docs/sound.md).
 
 **Status:** 1.0.0-rc1, a preview of 1.0. The [changelog](CHANGELOG.md) says what is in it
