@@ -271,6 +271,16 @@ theorem HitTarget.Every.of_mem {P : Handlers μ → Prop} {root : LaidOut μ lim
   rw [frontToBack_eq,List.mem_reverse] at mem
   exact .of_route from_ (route_of_mem root root [] t mem .self)
 
+/-- Every target of a tree has a nature of the tree. -/
+theorem HitTarget.nature_of_mem {R : Nature μ → Prop} {root : LaidOut μ lim} (from_ : root.Each R)
+    {t : HitTarget μ lim} (mem : t ∈ frontToBack root) : R t.node.source.nature := by
+  rw [frontToBack_eq,List.mem_reverse] at mem
+  have go {n : LaidOut μ lim} {as : List (LaidOut μ lim)} (r : Route root n as) : Nested.Part root n := by
+    induction r with
+    | self => exact .self
+    | child _ mem ih => exact ih.kid (Array.mem_toList_iff.mpr mem)
+  exact (from_ _ (go (route_of_mem root root [] t mem .self))).own
+
 /-! ## A private text hits nothing (review/PLAN.md §4b) -/
 
 /-- A view with those around it, with the private texts changed by `g`. -/

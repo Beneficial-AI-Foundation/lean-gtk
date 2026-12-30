@@ -1,5 +1,6 @@
 import LeanGtk.App.LoginObserver
 import LeanGtk.App.LoginRelation
+import LeanGtk.App.LoginRoute.Present
 import Tests.Kit.Suite
 
 /-! # Two runs of the sign-in program stay related (Plan.md §4.9 X-6, review/PLAN.md §4b)
@@ -101,7 +102,7 @@ private def pair (face : Face lim) (u v : User) : Result Bool := do
   let b ← run face (fun s => if s == "nothing" then .refused else .accepted) v.acts
   return a.length == b.length && (a.zip b).all fun (m,n) => agree m n
 
-/-- `Route.State.Seated`, which is no theorem yet: an editor is there only while a view has the keyboard. -/
+/-- `Route.State.Seated`, which `single_line_seated` proves: an editor is there only while a view has the keyboard. -/
 private def seated {α : Type} (s : Route.State Login.Msg lim α) : Bool :=
   s.editor.isNone || ((Route.focused s).bind fun t => Lifecycle.owner? s.session t.id).isSome
 
@@ -112,6 +113,28 @@ private def allSeated (face : Face lim) (u : User) : Result Bool := do
   return routes.all seated && routes.any (·.editor.isSome) && routes.any (·.editor.isNone) &&
     -- The test is no constant: an editor without a focus fails it.
     routes.any fun s => !seated {s with focus := none}
+
+/-- The view with the keyboard has a handler for taps. -/
+private def tappable {α : Type} (s : Route.State Login.Msg lim α) : Bool :=
+  (Route.focused s).any (·.handlers.onTap.isSome)
+
+/-- `Route.State.Fielded`, which `login_route_keys` asks for and `login_route_run` proves. -/
+private def fielded {α : Type} (s : Route.State Login.Msg lim α) : Bool :=
+  (s.editor.isNone || (Route.activeEditor s).isNone) && (s.secretField.isNone || !tappable s)
+
+/-- The same route, and its view with the keyboard has an editor of several lines too. -/
+private def doubled {α : Type} (s : Route.State Login.Msg lim α) : Route.State Login.Msg lim α :=
+  match s.editor with
+  | some ed => {s with multiline := s.multiline.set ed.owner (.start ed.input.buffer)}
+  | none => s
+
+/-- Every window of every machine of the run is fielded. In some the password field has the keyboard. -/
+private def allFielded (face : Face lim) (u : User) : Result Bool := do
+  let a ← run face (fun _ => .accepted) u.acts
+  let routes := a.flatMap fun m => [main,session].filterMap fun o => m.state.windows[o]?.map (·.host.route)
+  return routes.all fielded && routes.any (·.secretField.isSome) &&
+    -- The test is no constant: a second editor fails it, and a button with the keyboard has a handler for taps.
+    routes.any (fun s => !fielded (doubled s)) && routes.any tappable
 
 /-- The two runs are no trivial ones: the editor has a history, and the user is signed in at the end. -/
 private def full (face : Face lim) (u : User) : Result Bool := do
@@ -125,6 +148,53 @@ private def answered (face : Face lim) : Result Bool := do
   let a ← run face (fun _ => .accepted) ada.acts
   let b ← run face (fun _ => .refused) bob.acts
   return !((a.zip b).all fun (m,n) => agree m n)
+
+/-! ## The editor and the next view
+
+`login_route_present` asks for `Route.State.keepsText`: the text of the editor is that of the new view in both runs or in
+neither. -/
+
+/-- The route of the main window as the next view finds it, for each event and each paste of the run, and that view. -/
+private def presented (face : Face lim) (u : User) : Result (List (Route.State Login.Msg lim SecureAction.State ×
+    LaidOut Login.Msg lim)) := do
+  let p := Login.program "ada" fun _ => .refused
+  let cfg := Host.routing (μ := Login.Msg) (lim := lim) {} []
+  let mut m := (← run face (fun _ => .refused) []).getLastD (← History.launch (some Login.profile) p
+    {context := {fonts := .single face,constraints := .tight ⟨280,220⟩},target := {w := 280,h := 220}} .ordinary true).1
+  let mut all := []
+  for act in u.acts do
+    let before := m.state.windows[main]?.map (·.host)
+    let found := match act,before with
+      | .input (.native _ e),some h => some (Route.native cfg h.route h.clock.now e).state
+      | .paste text,some h => (m.clipboard.bind (·.2.request.ticket?)).map fun k => (Route.pasted cfg h.route k text).state
+      | _,_ => none
+    match act with
+    | .input i => m := (← History.advance (some Login.profile) p m i .ordinary).1
+    | .paste text =>
+      let some (o,_) := m.clipboard | throw (.notFound "open paste")
+      m ← m.completePaste o (some text)
+    for _ in [:50] do
+      if !m.busy then break
+      m := (History.proceed (some Login.profile) p m .ordinary).1
+    match found,m.state.windows[main]?.bind (·.host.route.root) with
+    | some s,some root => all := all ++ [(s,root)]
+    | _,_ => pure ()
+  return all
+
+/-- In both runs the editor stays at the same views. It stays at many, and at some there is none. -/
+private def keeps (face : Face lim) (u v : User) : Result Bool := do
+  let a := (← presented face u).map fun (s,x) => s.keepsText x
+  let b := (← presented face v).map fun (s,x) => s.keepsText x
+  return a == b && a.countP (· == some true) > 20 && a.contains none
+
+/-- `keepsText` is needed. The views of the two users are alike. If one route gets the view of the other user, its editor is
+made anew and the caret goes to the end, which is seen. With his own view it stays. -/
+private def swapped (face : Face lim) (u v : User) : Result Bool := do
+  let cfg := Host.routing (μ := Login.Msg) (lim := lim) {} []
+  let caret (s : Route.State Login.Msg lim SecureAction.State) x :=
+    (Route.present cfg s 0 x).state.editor.map (·.input.buffer.caret)
+  return ((← presented face u).zip (← presented face v)).any fun ((s,x),(t,y)) =>
+    s.keepsText x == some true && s.keepsText y == some false && caret s x == caret t y && caret s y != caret t y
 
 /-! ## No picture while a message waits
 
@@ -257,6 +327,11 @@ def suite : Suite where
       ((late face "qqq" "abc" "xyz").toOption == some (true,false,true,false))
     let x14 ← expect "an editor is there only while a view has the keyboard"
       (good (allSeated face ada) && good (allSeated face bob))
-    return x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11+x12+x13+x14
+    let x15 ← expect "the view with the keyboard edits one text, and the password field takes no tap"
+      (good (allFielded face ada) && good (allFielded face bob))
+    let x16 ← expect "a new view keeps the editor of the password in both runs or in neither" (good (keeps face ada bob))
+    let x17 ← expect "control: with the view of the other user the editor is made anew and the caret moves"
+      (good (swapped face ada bob))
+    return x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11+x12+x13+x14+x15+x16+x17
 
 end Tests.App.LoginRelation

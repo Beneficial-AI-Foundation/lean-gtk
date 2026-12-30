@@ -1,4 +1,5 @@
 import LeanGtk.App.LoginFrame
+import LeanGtk.App.Natures
 import LeanGtk.App.Origin
 
 /-! # Only the password field speaks about the password (Plan.md §4.9 X-6, §4.11 C-5, review/PLAN.md §4b.inv)
@@ -94,6 +95,34 @@ private theorem status_held (s : Public) (k : Nat) (o : Owner) : ∀ n ∈ (stat
   all_goals first
     | exact silent _ _
     | exact tap _ _ (fun _ _ h => by cases h)
+
+/-- What each view of the program is: none edits a text of several lines, and a field has no handler for taps. -/
+def Simple (u : Nature Msg) : Prop := u.editor = none ∧ (u.kind = .textField → u.handlers.onTap = none)
+
+private theorem simple (account : String) (m : Model) :
+    (∀ n ∈ (main account m).nodes.toList, n.Each Simple) ∧ ∀ n ∈ (status m.shown).nodes.toList, n.Each Simple := by
+  obtain ⟨⟨phase,failed,number⟩,s⟩ := m
+  constructor <;> cases phase
+  all_goals
+    repeat' first
+      | exact List.forall_mem_nil _
+      | refine List.forall_mem_cons.mpr ⟨?_,?_⟩
+      | refine Nested.Every.node (α := Node Msg) ?_ ?_
+  all_goals exact ⟨rfl,fun h => by first | rfl | cases h⟩
+
+/-- **Every view on the screen is simple**, in each window of each machine that a run of the program reaches. -/
+theorem simple_run {account : String} {check : String → Outcome} {profile : Option Windows.Restricted.Profile}
+    {cfg : Runtime.Config Msg lim} {serialize : Bool} {m : Machine lim}
+    {entries : List (Windows.History.Entry Model Msg Empty Unit lim)}
+    (run : Windows.History.Run profile (program account check) cfg .ordinary serialize m entries) {o : Owner}
+    {w : Windows.WindowState Msg lim} (here : m.state.windows[o]? = some w) {r : LaidOut Msg lim}
+    (root : w.host.route.root = some r) : r.Each Simple := by
+  refine run.natures ⟨rfl,fun h => by cases h⟩ (fun s scale ws ok w mem n here => ?_) here root
+  rw [Scene.checked_windows ok] at mem
+  rcases List.mem_cons.mp mem with rfl | mem
+  · exact (simple account s).1 n (Array.mem_toList_iff.mpr here)
+  · cases List.mem_singleton.mp mem
+    exact (simple account s).2 n (Array.mem_toList_iff.mpr here)
 
 /-- The number of the field never gets smaller. -/
 theorem field_grows (check : String → Outcome) (msg : Msg) (m : Model) : m.shown.field ≤ (step check msg m).shown.field := by

@@ -339,29 +339,43 @@ private theorem visit_replies {h k : Slot μ lim → Reply μ} (f : Slot μ lim 
     · simp only [List.map_reverse,List.map_cons,old]
     · exact ih _ _ (by simp only [List.map_cons,old])
 
-/-- **The ordinary answers do not depend on a private text.** Each view on the way answers as it does with the text. -/
-theorem run_cover (g : String → String) (t : HitTarget μ lim) (sig : Signal) :
-    (run (t.cover g) sig).map Call.reply = (run t sig).map Call.reply := by
+private theorem emissions_replies (cs : List (Call μ lim)) :
+    emissions cs = (cs.map Call.reply).filterMap Reply.emission := by
+  simp [emissions,List.filterMap_map,Function.comp_def]
+
+private theorem run_blind (g : String → String) {h : Handler μ lim}
+    (blind : ∀ id sig (v : Slot μ lim), h id sig ⟨v.phase,v.node.cover g⟩ = h id sig v) (t : HitTarget μ lim) (sig : Signal) :
+    (run (t.cover g) sig h).map Call.reply = (run t sig h).map Call.reply := by
   have slots : plan (t.cover g) = (plan t).map fun v => ⟨v.phase,v.node.cover g⟩ := by
     simp [plan,HitTarget.path,HitTarget.cover,Function.comp_def,List.map_reverse]
   have name : (t.cover g).id = t.id := LaidOut.cover_id ..
-  have reply (v : Slot μ lim) : controls t.id sig ⟨v.phase,v.node.cover g⟩ = controls t.id sig v := by
-    obtain ⟨phase,node⟩ := v
-    have one : adjust (node.cover g) = adjust node := funext fun a => by
-      simp only [adjust,LaidOut.cover_source,Retained.cover_handlers,Handlers.cover]
-    simp only [controls,adjustPoint,adjustKey,one,LaidOut.cover_id,LaidOut.cover_source,LaidOut.cover_origin,
-      LaidOut.cover_box,Retained.cover_props,Retained.cover_handlers,Handlers.cover]
   simp only [run,soundPath_cover,slots,name]
   split
-  · exact visit_replies _ reply _ _ _ rfl
+  · exact visit_replies _ (blind t.id sig) _ _ _ rfl
   · rfl
+
+/-- A handler that does not depend on a private text says the same about a covered view. -/
+theorem emissions_same {g : String → String} {h : Handler μ lim}
+    (blind : ∀ id sig (v : Slot μ lim), h id sig ⟨v.phase,v.node.cover g⟩ = h id sig v) (t : HitTarget μ lim) (sig : Signal) :
+    emissions (run (t.cover g) sig h) = emissions (run t sig h) := by
+  rw [emissions_replies,emissions_replies (run t sig h),run_blind g blind]
+
+/-- The ordinary handler does not depend on a private text. -/
+theorem controls_cover (g : String → String) (id : NodeId) (sig : Signal) (v : Slot μ lim) :
+    controls id sig ⟨v.phase,v.node.cover g⟩ = controls id sig v := by
+  obtain ⟨phase,node⟩ := v
+  have one : adjust (node.cover g) = adjust node := funext fun a => by
+    simp only [adjust,LaidOut.cover_source,Retained.cover_handlers,Handlers.cover]
+  simp only [controls,adjustPoint,adjustKey,one,LaidOut.cover_id,LaidOut.cover_source,LaidOut.cover_origin,
+    LaidOut.cover_box,Retained.cover_props,Retained.cover_handlers,Handlers.cover]
+
+/-- **The ordinary answers do not depend on a private text.** Each view on the way answers as it does with the text. -/
+theorem run_cover (g : String → String) (t : HitTarget μ lim) (sig : Signal) :
+    (run (t.cover g) sig).map Call.reply = (run t sig).map Call.reply := run_blind g (controls_cover g) t sig
 
 /-- The messages of a covered view. -/
 theorem emissions_cover (g : String → String) (t : HitTarget μ lim) (sig : Signal) :
-    emissions (run (t.cover g) sig) = emissions (run t sig) := by
-  have one (cs : List (Call μ lim)) : emissions cs = (cs.map Call.reply).filterMap Reply.emission := by
-    simp [emissions,List.filterMap_map,Function.comp_def]
-  rw [one,one (run t sig),run_cover]
+    emissions (run (t.cover g) sig) = emissions (run t sig) := emissions_same (controls_cover g) t sig
 
 /-- The answer to a key. -/
 theorem widgetReply_cover (g : String → String) (t : HitTarget μ lim) (k : KeyEvent) :
@@ -370,6 +384,37 @@ theorem widgetReply_cover (g : String → String) (t : HitTarget μ lim) (k : Ke
       ((run t (.input ⟨.key k,false⟩)).map Call.reply).find? (·.consumed) := by
     simp only [widgetReply,List.find?_map]; rfl
   rw [one,one t,run_cover]
+
+/-- **A key that types is not for the view**: it adjusts nothing, and only the press of Space sends a tap, if the view has
+a handler for one. -/
+theorem widgetReply_typed (t : HitTarget μ lim) (k : KeyEvent) (types : keyAdjustment k.logical = none ∧ k.logical ≠ .enter)
+    (quiet : k.down = false ∨ t.handlers.onTap = none) : widgetReply t k = none := by
+  unfold widgetReply
+  rw [Option.map_eq_none_iff,List.find?_eq_none]
+  intro c called
+  unfold run at called
+  split at called
+  · rename_i sound
+    obtain ⟨cs,eq,runs⟩ := visit_runs (controls t.id (.input ⟨.key k,false⟩)) [] (plan t)
+    rw [eq] at called
+    obtain ⟨here,reply⟩ := runs_reply runs c called
+    rw [reply]
+    unfold controls
+    split
+    · simp
+    · rename_i up
+      simp only [adjustKey,types.1,Option.map_none,Option.getD_none,ite_self]
+      by_cases own : (c.slot.node.id == t.id) = true
+      · have bubble : c.slot.phase = .bubble := by cases h : c.slot.phase <;> simp_all
+        have node : c.slot = ⟨.bubble,t.node⟩ := one_key Slot.key (of_decide_eq_true sound) here
+          (by simp [plan,HitTarget.path]) (by simp only [Slot.key,bubble,beq_iff_eq.mp own]; rfl)
+        rcases quiet with up | none_
+        · simp [up]
+        · have : c.slot.node.source.handlers.onTap = none := by rw [node]; exact none_
+          simp only [this]
+          split <;> simp
+      · simp [own]
+  · cases called
 
 /-- An edit is told to its own view alone, and at most once. -/
 theorem changed_emissions (t : HitTarget μ lim) (value : String) : emissions (run t (.changed value)) =

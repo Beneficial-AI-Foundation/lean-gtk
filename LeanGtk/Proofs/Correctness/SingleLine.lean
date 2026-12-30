@@ -23,6 +23,10 @@ theorem single_line_editor : Spec.single_line_editor := fun _ _ _ _ _ _ run _ _ 
   have own := steps (run.lined here editor) b mem
   ⟨own,own.singleLine⟩
 
+theorem single_line_seated : Spec.single_line_seated := fun _ _ _ _ _ _ run _ _ here there =>
+  have := Unicode.lineEndsAlone
+  (run.seated here).1 there
+
 theorem single_line_password : Spec.single_line_password := fun _ _ _ _ _ _ _ run _ _ _ here editor b mem => by
   have := Unicode.lineEndsAlone
   have own := steps (run.lined here editor) b mem

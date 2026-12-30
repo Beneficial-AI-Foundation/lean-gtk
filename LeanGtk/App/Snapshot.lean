@@ -143,31 +143,38 @@ theorem buildWith_ok (prepare : Prepare μ) (cfg : Context lim) (p : Program σ 
 
 /-! ## Where the handlers of a frame come from (review/PLAN.md §4b.inv) -/
 
-/-- The root of a block of views. A block with several gets a group around them, which has no handlers. -/
-theorem _root_.LeanGtk.ViewM.one_every {P : Handlers μ → Prop} {v : View μ} (silent : P {}) (h : ∀ n ∈ v.nodes, n.Every P) : v.one.Every P := by
+/-- The root of a block of views. A block with several gets a group around them, which has the plain nature of a group. -/
+theorem _root_.LeanGtk.ViewM.one_each {R : Nature μ → Prop} {v : View μ} (silent : R {kind := .group})
+    (h : ∀ n ∈ v.nodes, n.Each R) : v.one.Each R := by
   unfold ViewM.one
   dsimp only
   split
   · exact h _ (Array.getElem_mem _)
-  · refine .node (P := fun u : Node μ => P u.handlers) silent fun c mem => h c ?_
+  · refine .node (P := fun u : Node μ => R u.nature) silent fun c mem => h c ?_
     exact Node.mem_kids.mp mem
 
-/-- **The views of a frame have the handlers of the views that the program declares.** The old tree gives them
+/-- **The views of a frame have the natures of the views that the program declares.** The old tree gives them
 only identities and state. -/
-theorem buildWith_every {P : Handlers μ → Prop} (silent : P {}) (cfg : Context lim) (p : Program σ μ ε ρ)
+theorem buildWith_each {R : Nature μ → Prop} (silent : R {kind := .group}) (cfg : Context lim) (p : Program σ μ ε ρ)
     (old : Option (Retained μ)) (b : Batch σ μ ε) (f : Frame σ μ ε lim)
-    (scene : ∀ n ∈ (p.scene b.model).content.nodes, n.Every P) (h : buildWith keyed cfg p old b = .ok f) :
-    f.tree.Every P ∧ f.layout.root.Every P := by
+    (scene : ∀ n ∈ (p.scene b.model).content.nodes, n.Each R) (h : buildWith keyed cfg p old b = .ok f) :
+    f.tree.Each R ∧ f.layout.root.Each R := by
   obtain ⟨_,_,made,_,_,measured,placed,_,_⟩ := buildWith_ok _ _ _ _ _ _ h
-  have tree : f.tree.Every P := by
+  have tree : f.tree.Each R := by
     simp only [keyed,ViewM.checked,bind,Except.bind,pure,Except.pure] at made
     split at made <;> try contradiction
     rename_i n checked
     split at checked <;> try contradiction
     cases checked
     rw [← Except.ok.inj made]
-    exact Reconcile.atPath_every _ _ _ (ViewM.one_every silent scene)
-  exact ⟨tree,Retained.toLayout_every tree measured placed⟩
+    exact Reconcile.atPath_each _ _ _ (ViewM.one_each silent scene)
+  exact ⟨tree,Retained.toLayout_each tree measured placed⟩
+
+/-- The same for the handlers alone. -/
+theorem buildWith_every {P : Handlers μ → Prop} (silent : P {}) (cfg : Context lim) (p : Program σ μ ε ρ)
+    (old : Option (Retained μ)) (b : Batch σ μ ε) (f : Frame σ μ ε lim)
+    (scene : ∀ n ∈ (p.scene b.model).content.nodes, n.Every P) (h : buildWith keyed cfg p old b = .ok f) :
+    f.tree.Every P ∧ f.layout.root.Every P := buildWith_each (R := fun f => P f.handlers) silent cfg p old b f scene h
 
 /-! ## No picture depends on a private text (review/PLAN.md §4b) -/
 

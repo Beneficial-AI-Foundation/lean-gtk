@@ -502,12 +502,14 @@ def focused (s : State μ lim α) : Option (HitTarget μ lim) := do
   let root ← s.root
   (HitTarget.frontToBack root).find? (fun t => t.id == id && EventDispatch.soundPath t)
 
-private def cursor (t : HitTarget μ lim) (input : TextInput lim) (p : Point) : Option Nat := do
+/-- The place in the text of a field under a point of the window. -/
+def cursor (t : HitTarget μ lim) (input : TextInput lim) (p : Point) : Option Nat := do
   let para ← t.node.paragraph
   let b := input.buffer
   return Field.hit para t.node.frame t.node.textOrigin (some (b.anchor,b.caret)) p
 
-private def dragSelection (s : State μ lim α) (r : Grab.Recipient μ lim) (p : Point) :
+/-- A drag of the pointer moves the caret of the field of one line that was pressed. -/
+def dragSelection (s : State μ lim α) (r : Grab.Recipient μ lim) (p : Point) :
     State μ lim α := Id.run do
   let some ed := s.editor | return s
   if ed.owner != r.owner then return s
@@ -516,7 +518,9 @@ private def dragSelection (s : State μ lim α) (r : Grab.Recipient μ lim) (p :
   let history := {ed.input.history with current := b.select b.anchor i}
   return {s with editor := some {ed with input := {history, secret := ed.input.secret},compose := .idle}}
 
-private def syncEditor (s : State μ lim α) (checkModel : Bool)
+/-- The editor for the view with the keyboard: the one that is there, if it belongs to this view and is of the same kind,
+or a new one with the text of the view. `checkModel` asks that the text is that of the view, too. -/
+def syncEditor (s : State μ lim α) (checkModel : Bool)
     (point : Option Point) : Result (Option (Editor lim)) := do
   let some t := focused s | return none
   if t.node.source.kind != .textField then return none
@@ -542,7 +546,8 @@ def visual (ed : EditorInput.State lim) : EditorVisual :=
   ⟨ed.buffer.text,ed.buffer.anchor,ed.buffer.caret,ed.edits.position.affinity,
    ed.scroll,ed.preedit.map (fun p => (p.text,p.cursor))⟩
 
-private def layoutOf (t : HitTarget μ lim) : Option (EditorLayout lim) := do
+/-- The layout of a field of several lines that takes text. -/
+def layoutOf (t : HitTarget μ lim) : Option (EditorLayout lim) := do
   guard t.handlers.onChange.isSome
   let control ← t.node.source.props.editor
   control.layout lim
@@ -561,14 +566,15 @@ theorem editorBinding_eq (t : HitTarget μ lim) :
   simp only [EditorControl.route_eq]
   cases t.handlers.onChange.isSome <;> cases t.node.source.props.editor <;> rfl
 
-private def mount (e : EditorLayout lim) : EditorInput.State lim :=
+/-- A new editor of several lines. -/
+def mount (e : EditorLayout lim) : EditorInput.State lim :=
   let b := e.buffer
   let edits := (EditCommands.State.start b).select ⟨b.anchor,b.caret,e.affinity,none⟩
   {edits,scroll := e.scroll}
 
--- Revalidate the exact generation and text on publication. A stale owner
--- is never reattached by matching only its path or its document contents.
-private def syncMultiline (s : State μ lim α) (checkModel : Bool) : Editors lim := Id.run do
+/-- Revalidate the exact generation and text on publication. A stale owner
+is never reattached by matching only its path or its document contents. -/
+def syncMultiline (s : State μ lim α) (checkModel : Bool) : Editors lim := Id.run do
   let some root := s.root | return .empty
   if s.multiline.isEmpty && s.focus.isNone then return .empty
   let targets := HitTarget.frontToBack root
@@ -600,7 +606,8 @@ def activeEditor (s : State μ lim α) : Option (EditorInput.State lim) := do
   let owner ← Lifecycle.owner? s.session id
   s.multiline.lookup owner
 
-private def focusAt (s : State μ lim α) (choice : Focus.State) (checkModel : Bool)
+/-- Give the focus to this view, if it may have it, and make the editor for it. -/
+def focusAt (s : State μ lim α) (choice : Focus.State) (checkModel : Bool)
     (p : Option Point := none) : Output μ lim α :=
   let owner := s.scope.repair choice
   let held := s.keyboard.filter fun pair => owner == some pair.1
@@ -735,13 +742,14 @@ def scopes (target : Option (HitTarget μ lim)) : List Shortcut.Scope :=
   | none => [.window]
   | some t => ((t.node :: t.ancestors).map fun a => .subtree a.id) ++ [.window]
 
-private def tab (s : State μ lim α) (k : KeyEvent) : Bool :=
+/-- The key moves the focus. -/
+def tab (s : State μ lim α) (k : KeyEvent) : Bool :=
   k.down && k.logical == .tab && (!k.modifiers.control || (activeEditor s).isSome) &&
     !k.modifiers.alt && !k.modifiers.meta
 
--- Nearest scrollable ancestor gets the first opportunity. A saturated
--- viewport can pass the remaining motion to an enclosing viewport.
-private def scroll (s : State μ lim α) (target : HitTarget μ lim)
+/-- Nearest scrollable ancestor gets the first opportunity. A saturated
+viewport can pass the remaining motion to an enclosing viewport. -/
+def scroll (s : State μ lim α) (target : HitTarget μ lim)
     (change : Scroll.State → Option Scroll.State) : State μ lim α := Id.run do
   for t in target.node :: target.ancestors do
     if t.source.kind == .scrollView && !t.style.disabled then
@@ -754,7 +762,8 @@ private def scroll (s : State μ lim α) (target : HitTarget μ lim)
           return {s with scrollTo := some (t.id,moved.offset)}
   return s
 
-private def keys (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) : Output μ lim α :=
+/-- A key that is no part of a dead-key sequence: first the text, then the shortcuts, then the view, then scrolling. -/
+def keys (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) : Output μ lim α :=
   let s := if k.down then s else
     {s with keyboard := s.keyboard.filter fun pair => pair.2 != k.physical}
   let t := focused s
@@ -791,14 +800,16 @@ private def keys (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
         { state := {s with keyboard := held}, emissions := (reply.get.bind (·.emission)).toList }
     | .shortcut _ => { state := s, emissions := plain d.message.toList }
 
-private def hoverStep (cfg : Config μ lim α) (r : Grab.Recipient μ lim)
+/-- One step of the recognizers for hovering, with what they tell the program. -/
+def hoverStep (cfg : Config μ lim α) (r : Grab.Recipient μ lim)
     (arena : Arena.State) (time : Instant) (point : Point) (action : PointerAction)
     (synthetic : Bool) : Arena.State × List μ :=
   let event := Event.mk (.pointer { action, position := point }) synthetic
   let (next,out) := Arena.step arena (.event time event)
   (next,(out.bind (cfg.onGesture r.target)).toList)
 
-private def hover (cfg : Config μ lim α) (s : State μ lim α)
+/-- The pointer is over this view now, or over none. Both the old and the new view hear of it. -/
+def hover (cfg : Config μ lim α) (s : State μ lim α)
     (next : Option (Grab.Recipient μ lim)) (move synthetic : Bool := false)
     (sample : Option Point := none) : Output μ lim α :=
   let changes := Grab.hoverChange s.hover next
@@ -828,12 +839,13 @@ private def hover (cfg : Config μ lim α) (s : State μ lim α)
     { state := { s with hover := next, hoverArena := arena }
       emissions := messages ++ plain (leave ++ enter) }
 
--- The parts of the router that are joined here have no `clips`. Only `answer` makes them.
-private def merge (a b : Output μ lim α) : Output μ lim α :=
+/-- The parts of the router that are joined here have no `clips`. Only `answer` makes them. -/
+def merge (a b : Output μ lim α) : Output μ lim α :=
   { state := b.state, emissions := a.emissions ++ b.emissions, errors := a.errors ++ b.errors
     events := a.events ++ b.events }
 
-private def track (cfg : Config μ lim α) (s : State μ lim α)
+/-- The pointer is at this place now, or gone. `move` says that it moved, `synthetic` that the host made the event. -/
+def track (cfg : Config μ lim α) (s : State μ lim α)
     (point : Option Point) (move synthetic : Bool := false)
     (sample : Option Point := none) : Output μ lim α :=
   match context cfg s with
@@ -843,25 +855,28 @@ private def track (cfg : Config μ lim α) (s : State μ lim α)
     let next := point.bind (Grab.hoverAt ctx s.grab)
     hover cfg { s with pointer := point, gate } next move synthetic sample
 
-private def authorized (cfg : Config μ lim α) (s : State μ lim α)
+/-- This view may get a gesture: it needs no protection, or its press was approved. -/
+def authorized (cfg : Config μ lim α) (s : State μ lim α)
     (r : Grab.Recipient μ lim) : Bool :=
   !r.target.ancestors.any (fun a => cfg.secure a.id) &&
     (!cfg.secure r.target.id || s.approved == some r.owner)
 
--- Whether the holder keeps the pointer when this tree is presented.
-private def stays (cfg : Config μ lim α) (s : State μ lim α) (root : LaidOut μ lim)
+/-- Whether the holder keeps the pointer when this tree is presented. -/
+def stays (cfg : Config μ lim α) (s : State μ lim α) (root : LaidOut μ lim)
     (r : Grab.Recipient μ lim) : Bool :=
   authorized cfg s r && (!cfg.secure r.target.id || cfg.clear root r.target.id)
 
--- The deepest accepted declaration wins. Never switch to a different
--- ancestor or a new birth during repair, even at an identical address.
-private def declared (cfg : Config μ lim α) (s : State μ lim α) (t : HitTarget μ lim) :
+/-- The deepest accepted declaration wins. Never switch to a different
+ancestor or a new birth during repair, even at an identical address. -/
+def declared (cfg : Config μ lim α) (s : State μ lim α) (t : HitTarget μ lim) :
     Option (Lifecycle.Owner × DragGesture μ) := do
   let n ← (t.node :: t.ancestors).find? fun n =>
     n.source.handlers.drag.isSome && cfg.accept n.source
   return (← Lifecycle.owner? s.session n.id, ← n.source.handlers.drag)
 
-private def dragMessage (cfg : Config μ lim α) (s : State μ lim α)
+/-- What a recognized gesture tells the program. A drag that a view declares goes to that view, everything else to the host's
+setting. -/
+def dragMessage (cfg : Config μ lim α) (s : State μ lim α)
     (c : Contest μ lim) (i : Arena.Input) (d : Arena.Delivery) : Option μ := do
   let some drag := c.drag | cfg.onGesture c.recipient.target d
   if d.slot != drag.slot then return ← cfg.onGesture c.recipient.target d
@@ -875,7 +890,8 @@ private def dragMessage (cfg : Config μ lim α) (s : State μ lim α)
   | .drag _ (.ended _) => g.ended.map (· offset)
   | _ => none
 
-private def advance (cfg : Config μ lim α) (s : State μ lim α) (input : Arena.Input) :
+/-- One input for the running recognizers. -/
+def advance (cfg : Config μ lim α) (s : State μ lim α) (input : Arena.Input) :
     Output μ lim α :=
   match s.contest with
   | none => { state := s }
@@ -884,19 +900,21 @@ private def advance (cfg : Config μ lim α) (s : State μ lim α) (input : Aren
     let messages := (out.bind (dragMessage cfg s c input)).toList
     { state := { s with contest := some { c with arena } }, emissions := plain messages }
 
-private def cancelContest (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
+/-- End the running recognizers. -/
+def cancelContest (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
   let out := advance cfg s .cancel
   { out with state := { out.state with contest := none } }
 
-private def awaitingSecond : Arena.State → Bool
+/-- The recognizers wait for the second press of a double tap. -/
+def awaitingSecond : Arena.State → Bool
   | .racing ms => ms.any fun
     | .press _ (.between _) => true
     | _ => false
   | _ => false
 
--- On the second press of a possible double tap, keep the host's running
--- machines and replace only the previous press's finished drag contender.
-private def attachDrag (cfg : Config μ lim α) (s : State μ lim α)
+/-- On the second press of a possible double tap, keep the host's running
+machines and replace only the previous press's finished drag contender. -/
+def attachDrag (cfg : Config μ lim α) (s : State μ lim α)
     (origin : Option Point) (c : Contest μ lim) : Contest μ lim := Id.run do
   let .racing ms := c.arena | return c
   let custom := match c.drag with
@@ -908,7 +926,8 @@ private def attachDrag (cfg : Config μ lim α) (s : State μ lim α)
   let contender := Arena.Machine.drag g.minimumDistance.units.toNat {}
   return {c with arena := .racing (custom ++ [contender]),drag := some ⟨custom.length,owner,point⟩}
 
-private def beginContest (cfg : Config μ lim α) (s : State μ lim α)
+/-- Start the recognizers of a view that was pressed, or go on with those of its first press. -/
+def beginContest (cfg : Config μ lim α) (s : State μ lim α)
     (r : Grab.Recipient μ lim) (origin : Option Point) : Output μ lim α :=
   match s.contest with
   | some c =>
@@ -924,9 +943,9 @@ where
     if custom.isEmpty && next.drag.isNone then o else
       { o with state := { o.state with contest := some next } }
 
--- Removing the modifier withdraws a pending bid. A recognized drag stays
--- claimed so releasing after cancellation cannot accidentally click.
-private def repairDrag (cfg : Config μ lim α) (s : State μ lim α)
+/-- Removing the modifier withdraws a pending bid. A recognized drag stays
+claimed so releasing after cancellation cannot accidentally click. -/
+def repairDrag (cfg : Config μ lim α) (s : State μ lim α)
     (c : Contest μ lim) : Contest μ lim := Id.run do
   let some drag := c.drag | return c
   if (declared cfg s c.recipient.target).map Prod.fst == some drag.owner then return c
@@ -937,7 +956,8 @@ private def repairDrag (cfg : Config μ lim α) (s : State μ lim α)
     | a => a
   return {c with arena,drag := none}
 
-private def refreshContest (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+/-- The recognizers go on with the view of the new tree, or end if it is gone. -/
+def refreshContest (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     (s : State μ lim α) : Output μ lim α :=
   match s.contest with
   | none => { state := s }
@@ -946,7 +966,8 @@ private def refreshContest (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     | none => cancelContest cfg s
     | some r => { state := { s with contest := some (repairDrag cfg s { c with recipient := r }) } }
 
-private def buttonPoint (d : Grab.Delivery μ lim) : Option Point :=
+/-- The place of a press. -/
+def buttonPoint (d : Grab.Delivery μ lim) : Option Point :=
   match d.signal with
   | .down _ p => some p.position
   | _ => none
@@ -958,7 +979,8 @@ def allowed (cfg : Config μ lim α) (ctx : Grab.Context μ lim) (s : State μ l
   !t.ancestors.any (fun a => cfg.secure a.id) &&
     (!cfg.secure t.id || cfg.permit s.gate ctx s.activation.now t p)
 
-private def notify (cfg : Config μ lim α) (s : State μ lim α)
+/-- Tell a view of what happened to it. A field of several lines also moves its caret. -/
+def notify (cfg : Config μ lim α) (s : State μ lim α)
     (d : Grab.Delivery μ lim) : Output μ lim α :=
   let out : Output μ lim α :=
     { state := s, emissions := EventDispatch.emissions (d.calls cfg.handler) }
@@ -975,7 +997,8 @@ private def notify (cfg : Config μ lim α) (s : State μ lim α)
       else out
     | _ => out
 
-private def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+/-- What the router does with one delivery of the grab: the recognizers, the focus, the scroll bar, the messages. -/
+def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     (s : State μ lim α) (d : Grab.Delivery μ lim) : Output μ lim α :=
   let r := d.recipient
   let now := s.activation.now
@@ -1029,13 +1052,15 @@ private def delivery (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     else out
   | _ => notify cfg s d
 
-private def dispatch (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
+/-- All deliveries of one step of the grab, in order. -/
+def dispatch (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     (s : State μ lim α) {start : Option Grab.Token} (batch : Grab.Batch μ lim start) :
     Output μ lim α :=
   batch.deliveries.foldl (fun out d => merge out (delivery cfg ctx out.state d))
     { state := { s with grab := batch.state } }
 
-private def pointer (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
+/-- A pointer or scroll event. -/
+def pointer (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
     Output μ lim α :=
   let point := match e.raw with
     | .pointer p => if p.action == .leave then none else some p.position
@@ -1062,17 +1087,18 @@ def magnifyTarget (cfg : Config μ lim α) (s : State μ lim α) (p : Point) :
     Option (Grab.Recipient μ lim) :=
   if s.grab.isSome then none else (context cfg s).bind (Magnify.pick · p)
 
--- A pinch changes nothing but its own field: no focus, no hover, no scroll position.
-private def magnify (cfg : Config μ lim α) (s : State μ lim α) (e : MagnifyEvent) :
+/-- A pinch changes nothing but its own field: no focus, no hover, no scroll position. -/
+def magnify (cfg : Config μ lim α) (s : State μ lim α) (e : MagnifyEvent) :
     Output μ lim α :=
   let (pinch,told) := Magnify.step (magnifyTarget cfg s) s.pinch e
   { state := {s with pinch}, emissions := plain (Magnify.messages told) }
 
--- Tell the view that follows a pinch that no more events come.
-private def endPinch (s : State μ lim α) : Output μ lim α :=
+/-- Tell the view that follows a pinch that no more events come. -/
+def endPinch (s : State μ lim α) : Output μ lim α :=
   { state := {s with pinch := none}, emissions := plain (Magnify.messages (Magnify.finish s.pinch)) }
 
-private def lose (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
+/-- The window lost the input: every grab, gesture and focus ends. -/
+def lose (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
   let cancelled := match context cfg s with
     | none => { state := s }
     | some ctx => dispatch cfg ctx s (Grab.finish s.grab)
@@ -1082,13 +1108,14 @@ private def lose (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim 
     keyboard := none, editor := none, multiline := a.state.multiline.filterMap fun _ ed => some ed.reset } none false true
   merge cancelled (merge a b)
 
-private def reset (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
+/-- The same, and the view that follows a pinch is told first. -/
+def reset (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim α :=
   let told := endPinch s
   merge told (lose cfg told.state)
 
--- Keep the final physical event and its commit in one dispatch. Raw-key
--- observers still participate in the same message queue and retry policy.
-private def physical (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
+/-- Keep the final physical event and its commit in one dispatch. Raw-key
+observers still participate in the same message queue and retry policy. -/
+def physical (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
     Output μ lim α :=
   if !k.down then keys cfg s k
   else if k.composition == .plain then
@@ -1288,8 +1315,8 @@ def State.ask (s : State μ lim α) (owner : Lifecycle.Owner) : State μ lim α 
 def fieldChord (k : KeyEvent) : Option TextField.Action :=
   if k.composition == .plain then TextField.shortcut k else none
 
--- What the field does with one of its keys, `held` if the key repeats. Every case consumes the key.
-private def fieldAnswer (cfg : Config μ lim α) (token : Option UserActivation) (held : Bool) (s : State μ lim α)
+/-- What the field does with one of its keys, `held` if the key repeats. Every case consumes the key. -/
+def fieldAnswer (cfg : Config μ lim α) (token : Option UserActivation) (held : Bool) (s : State μ lim α)
     (f : LiveField μ lim) (action : TextField.Action) : Output μ lim α :=
   if f.text.composing then
     {state := if f.text.dead then s.setField f.owner f.text.endLocal else s}
@@ -1350,8 +1377,8 @@ def answer (cfg : Config μ lim α) (token : Option UserActivation) (s : State �
   | some out => out
   | none => receive cfg s e
 
--- Either the event is a clipboard key of a live field, or it goes the ordinary way.
-private theorem answer_cases (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
+/-- Either the event is a clipboard key of a live field, or it goes the ordinary way. -/
+theorem answer_cases (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
     (e : Event) : answer cfg token s e = receive cfg s e ∨
       ∃ k action f, e = ⟨.key k,false⟩ ∧ fieldChord k = some action ∧ s.liveField = some f ∧
         answer cfg token s e = fieldAnswer cfg token k.repeat s f action := by
@@ -2377,19 +2404,167 @@ theorem cancelPointer_ends (cfg : Config μ lim α) (s : State μ lim α) (now :
     exact Grab.repair_leave ..
   · exact g
 
+/-! ## An editor needs the keyboard (Plan.md §4.6 H-5, H-10, review/PLAN.md §4b.seat) -/
+
+/-- **Each editor has its view.** An editor of one line is there only while a view of the kind of a text field has the
+keyboard, and this view is alive. Editors of several lines are there only while the presented tree has a view for one.
+`focusAt` makes the editors for the views and takes them away otherwise, and every operation of this module keeps this. -/
+def State.Seated (s : State μ lim α) : Prop :=
+  (s.editor.isSome = true → ∃ t, focused s = some t ∧ t.node.source.kind = .textField ∧
+    (Lifecycle.owner? s.session t.id).isSome = true) ∧
+  (s.multiline.isEmpty = false → ∃ r, s.root = some r ∧ ∃ t ∈ HitTarget.frontToBack r, (editorBinding t).isSome = true)
+
+private theorem syncEditor_seat {s : State μ lim α} {m : Bool} {p : Option Point} {ed : Editor lim}
+    (ok : syncEditor s m p = .ok (some ed)) : ∃ t, focused s = some t ∧ t.node.source.kind = .textField ∧
+      (Lifecycle.owner? s.session t.id).isSome = true := by
+  unfold syncEditor at ok
+  cases found : focused s with
+  | none => rw [found] at ok; cases ok
+  | some t =>
+    rw [found] at ok
+    dsimp only at ok
+    split at ok
+    · cases ok
+    rename_i kind
+    cases owner : Lifecycle.owner? s.session t.id with
+    | none => rw [owner] at ok; cases ok
+    | some o => exact ⟨t,rfl,by simpa using kind,by rw [owner]; rfl⟩
+
+private theorem Editors.filterMap_nonempty {f : Lifecycle.Owner → EditorInput.State lim → Option (EditorInput.State lim)}
+    {m : Editors lim} (some_ : (m.filterMap f).isEmpty = false) : ∃ o ed, (f o ed).isSome = true ∧ m.isEmpty = false := by
+  simp only [Editors.isEmpty,Editors.filterMap,List.isEmpty_eq_false_iff_exists_mem,List.mem_filterMap,
+    Option.map_eq_some_iff] at some_ ⊢
+  obtain ⟨_,⟨o,ed⟩,mem,x,eq,_⟩ := some_
+  exact ⟨o,ed,by rw [eq]; rfl,_,mem⟩
+
+/-- An editor that is found is one. -/
+theorem Editors.lookup_nonempty {m : Editors lim} {o : Lifecycle.Owner} {ed : EditorInput.State lim}
+    (found : m.lookup o = some ed) : m.isEmpty = false := by
+  cases eq : m.entries with
+  | nil => simp [Editors.lookup,eq] at found
+  | cons => simp [Editors.isEmpty,eq]
+
+private theorem syncMultiline_seat (s : State μ lim α) (m : Bool) (some_ : (syncMultiline s m).isEmpty = false) :
+    ∃ r, s.root = some r ∧ ∃ t ∈ HitTarget.frontToBack r, (editorBinding t).isSome = true := by
+  simp only [syncMultiline,Id.run,pure] at some_
+  cases tree : s.root with
+  | none => simp [tree,Editors.isEmpty,Editors.empty] at some_
+  | some r =>
+    refine ⟨r,rfl,?_⟩
+    simp only [tree] at some_
+    split at some_
+    · simp [Editors.isEmpty,Editors.empty] at some_
+    have old {f : Lifecycle.Owner → EditorInput.State lim → Option (EditorInput.State lim)} {m : Editors lim}
+        (each : ∀ o ed, (f o ed).isSome = true → ∃ t ∈ HitTarget.frontToBack r, (editorBinding t).isSome = true)
+        (some_ : (m.filterMap f).isEmpty = false) :
+        ∃ t ∈ HitTarget.frontToBack r, (editorBinding t).isSome = true := by
+      obtain ⟨o,ed,has,_⟩ := Editors.filterMap_nonempty some_
+      exact each o ed has
+    have view : ∀ (o : Lifecycle.Owner) (ed : EditorInput.State lim) (g : HitTarget μ lim → EditorBinding lim →
+        Option (EditorInput.State lim)), (do
+          guard (Lifecycle.owner? s.session o.id == some o)
+          let t ← (HitTarget.frontToBack r).find? fun t : HitTarget μ lim => t.id == o.id
+          let binding ← editorBinding t
+          g t binding).isSome = true → ∃ t ∈ HitTarget.frontToBack r, (editorBinding t).isSome = true := by
+      intro o ed g has
+      obtain ⟨x,has⟩ := Option.isSome_iff_exists.mp has
+      simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at has
+      obtain ⟨_,_,t,found,b,binding,_⟩ := has
+      exact ⟨t,List.mem_of_find?_eq_some found,by rw [binding]; rfl⟩
+    repeat' split at some_
+    all_goals first
+      | exact old (fun o ed has => view o ed _ has) some_
+      | (have found := ‹List.find? _ _ = some _›
+         have layout := ‹layoutOf _ = some _›
+         exact ⟨_,List.mem_of_find?_eq_some found,by rw [editorBinding_eq,layout]; rfl⟩)
+
+/-- After a choice of the focus the editors belong to their views, whatever was there before. -/
+private theorem focusAt_seated (s : State μ lim α) (f : Focus.State) (m : Bool) (p : Option Point) :
+    (focusAt s f m p).state.Seated := by
+  dsimp only [focusAt]
+  split
+  · rename_i editor ok
+    refine ⟨fun there => ?_,syncMultiline_seat _ m⟩
+    obtain ⟨ed,rfl⟩ := Option.isSome_iff_exists.mp there
+    have seat := syncEditor_seat ok
+    exact seat
+  · exact ⟨fun no => (nomatch no),syncMultiline_seat _ m⟩
+
+private theorem Except.map_ok {β γ : Type} {x : Result β} {f : β → γ} {z : γ} (ok : x.map f = .ok z) :
+    ∃ y, x = .ok y ∧ f y = z := by
+  cases x with
+  | error => cases ok
+  | ok y => cases ok; exact ⟨y,rfl,rfl⟩
+
+/-- A field of one line. -/
+private def FieldText.single : FieldText lim → Bool
+  | .line _ => true
+  | .area _ => false
+
+private theorem FieldText.endLocal_single (f : FieldText lim) : f.endLocal.single = f.single := by
+  cases f with
+  | line => rfl
+  | area => unfold FieldText.endLocal; dsimp only; try split
+            all_goals rfl
+
+private theorem FieldText.cut_single {f g : FieldText lim} (ok : f.cut = .ok g) : g.single = f.single := by
+  cases f <;> obtain ⟨_,_,rfl⟩ := Except.map_ok ok <;> rfl
+
+private theorem FieldText.paste_single {f g : FieldText lim} {c : Result Unit} {text : String}
+    (ok : f.guarded (do c; f.paste text) = .ok g) : g.single = f.single := by
+  have ok : f.paste text = .ok g := by
+    cases c with
+    | error e => unfold FieldText.guarded at ok; split at ok <;> cases ok
+    | ok =>
+      change f.guarded (f.paste text) = _ at ok
+      unfold FieldText.guarded at ok
+      split at ok
+      · split at ok <;> try contradiction
+        split at ok <;> cases ok
+        assumption
+      · exact ok
+  cases f <;> obtain ⟨_,_,rfl⟩ := Except.map_ok ok <;> rfl
+
+-- The text of a live field is that of the editor of the same kind.
+private theorem State.liveField_editor {s : State μ lim α} {f : LiveField μ lim} (live : s.liveField = some f) :
+    if f.text.single then s.editor.isSome = true else s.multiline.isEmpty = false := by
+  unfold State.liveField at live
+  simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at live
+  obtain ⟨t,view,o,owner,live⟩ := live
+  split at live
+  · rename_i ed found
+    cases live
+    exact Editors.lookup_nonempty found
+  · obtain ⟨ed,here,eq⟩ := Option.bind_eq_some_iff.mp live
+    cases eq
+    simp [FieldText.single,here]
+
 /-! ## The owner of a grab stays in the presented tree (Plan.md §4.6 H-4, §4.7 V-5) -/
 
 -- A reaction to an event keeps the tree and the view that follows a pinch. It can end a grab, but not
 -- hand it to another view.
 private def Tame (a b : State μ lim α) : Prop :=
   a.root = b.root ∧ (a.grab = b.grab ∨ a.grab = none) ∧ a.pinch = b.pinch ∧
-    a.stream = b.stream
+    a.stream = b.stream ∧ a.session = b.session ∧ (b.Seated → a.Seated)
 
-private theorem Tame.rfl {a : State μ lim α} : Tame a a := ⟨Eq.refl _,.inl (Eq.refl _),Eq.refl _,Eq.refl _⟩
+private theorem Tame.rfl {a : State μ lim α} : Tame a a :=
+  ⟨Eq.refl _,.inl (Eq.refl _),Eq.refl _,Eq.refl _,Eq.refl _,id⟩
+
+private theorem Tame.seated {a b : State μ lim α} (h : Tame a b) : b.Seated → a.Seated := h.2.2.2.2.2
+
+-- Only the editor is new, and there was one before.
+private theorem Tame.edit {s : State μ lim α} {e : Option (Editor lim)} (old : e.isSome = true → s.editor.isSome = true) :
+    Tame {s with editor := e} s :=
+  ⟨Eq.refl _,.inl (Eq.refl _),Eq.refl _,Eq.refl _,Eq.refl _,fun seated => ⟨fun there => seated.1 (old there),seated.2⟩⟩
+
+-- Only the editors of several lines are new, and there was one before.
+private theorem Tame.many {s : State μ lim α} {m : Editors lim} (old : m.isEmpty = false → s.multiline.isEmpty = false) :
+    Tame {s with multiline := m} s :=
+  ⟨Eq.refl _,.inl (Eq.refl _),Eq.refl _,Eq.refl _,Eq.refl _,fun seated => ⟨seated.1,fun some_ => seated.2 (old some_)⟩⟩
 
 private theorem Tame.trans {a b c : State μ lim α} (x : Tame a b) (y : Tame b c) : Tame a c :=
   ⟨x.1.trans y.1,x.2.1.elim (fun e => y.2.1.imp e.trans e.trans) .inr,
-    x.2.2.1.trans y.2.2.1,x.2.2.2.trans y.2.2.2⟩
+    x.2.2.1.trans y.2.2.1,x.2.2.2.1.trans y.2.2.2.1,x.2.2.2.2.1.trans y.2.2.2.2.1,x.2.2.2.2.2 ∘ y.2.2.2.2.2⟩
 
 private theorem Tame.pinch {a b : State μ lim α} (x : Tame a b) : a.pinch = b.pinch := x.2.2.1
 
@@ -2401,8 +2576,10 @@ private theorem Tame.anchored {a b : State μ lim α} (x : Tame a b) (h : b.Anch
 
 private theorem focusAt_tame (s : State μ lim α) (f : Focus.State) (m : Bool) (p : Option Point) :
     Tame (focusAt s f m p).state s := by
-  dsimp only [focusAt]
-  split <;> exact .rfl
+  have seated := focusAt_seated s f m p
+  dsimp only [focusAt] at seated ⊢
+  split <;> rename_i eq <;> rw [eq] at seated <;>
+    exact ⟨rfl,.inl rfl,rfl,rfl,rfl,fun _ => seated⟩
 
 private theorem advance_tame (cfg : Config μ lim α) (s : State μ lim α) (i : Arena.Input) :
     Tame (advance cfg s i).state s := by
@@ -2430,7 +2607,9 @@ private theorem multiline_tame (cfg : Config μ lim α) (s : State μ lim α) (e
     (r : Option Lifecycle.Owner) : Tame (multilineInput cfg s e r).2.state s := by
   simp only [multilineInput,Id.run,pure]
   repeat' split
-  all_goals exact .rfl
+  all_goals first
+    | exact .rfl
+    | exact .many fun _ => Editors.lookup_nonempty (by assumption)
 
 private theorem notify_tame (cfg : Config μ lim α) (s : State μ lim α)
     (d : Grab.Delivery μ lim) : Tame (notify cfg s d).state s := by
@@ -2440,6 +2619,7 @@ private theorem notify_tame (cfg : Config μ lim α) (s : State μ lim α)
   all_goals first
     | exact .rfl
     | exact multiline_tame ..
+    | exact .many fun some_ => (Editors.filterMap_nonempty some_).elim fun _ h => h.elim fun _ h => h.2
 
 private theorem hover_tame (cfg : Config μ lim α) (s : State μ lim α)
     (n : Option (Grab.Recipient μ lim)) (m y : Bool) (p : Option Point) :
@@ -2475,7 +2655,9 @@ private theorem dragSelection_tame (s : State μ lim α) (r : Grab.Recipient μ 
     Tame (dragSelection s r p) s := by
   simp only [dragSelection,Id.run,pure]
   repeat' split
-  all_goals exact .rfl
+  all_goals first
+    | exact .rfl
+    | exact .edit fun _ => by simp_all
 
 private theorem delivery_tame (cfg : Config μ lim α) (ctx : Grab.Context μ lim)
     (s : State μ lim α) (d : Grab.Delivery μ lim) : Tame (delivery cfg ctx s d).state s := by
@@ -2485,7 +2667,7 @@ private theorem delivery_tame (cfg : Config μ lim α) (ctx : Grab.Context μ li
   · simp only [merge]
     exact (notify_tame ..).trans ((cancel_tame ..).trans .rfl)
   · split
-    · exact (cancel_tame ..).trans ⟨rfl,.inr rfl,rfl,rfl⟩
+    · exact (cancel_tame ..).trans ⟨rfl,.inr rfl,rfl,rfl,rfl,id⟩
     · simp only [merge]
       refine (notify_tame ..).trans ((advance_tame ..).trans ((begin_tame ..).trans ?_))
       split
@@ -2560,7 +2742,11 @@ private theorem reset_anchored (cfg : Config μ lim α) (s : State μ lim α) :
 private theorem changed_tame (cfg : Config μ lim α) (s : State μ lim α)
     (a : TextInput.Act) (r : Result (TextInput lim)) : Tame (changed cfg s a r).state s := by
   unfold changed
-  split <;> exact .rfl
+  split
+  · exact .rfl
+  · rename_i here _
+    exact .edit fun _ => by rw [here]; rfl
+  · exact .rfl
 
 private theorem keys_tame (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
     Tame (keys cfg s k).state s := by
@@ -2579,6 +2765,16 @@ private theorem keys_tame (cfg : Config μ lim α) (s : State μ lim α) (k : Ke
     | exact changed_tame ..
     | exact focusAt_tame ..
 
+private theorem physical_tame (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
+    Tame (physical cfg s k).state s := by
+  unfold physical
+  repeat' split
+  all_goals first
+    | exact .rfl
+    | exact keys_tame ..
+    | exact (keys_tame ..).trans (.edit fun some => by simpa using some)
+    | exact (changed_tame ..).trans (.edit fun _ => by simp_all)
+
 private theorem routeEvent_anchored (cfg : Config μ lim α) (s : State μ lim α) (e : Event)
     (h : s.Anchored) : (routeEvent cfg s e).state.Anchored := by
   unfold routeEvent
@@ -2594,30 +2790,32 @@ private theorem routeEvent_anchored (cfg : Config μ lim α) (s : State μ lim �
       dsimp only
       split
       · exact multi.anchored h
-      · refine Tame.anchored ?_ (multi.anchored h)
-        unfold physical
-        repeat' split
-        all_goals first
-          | exact .rfl
-          | exact keys_tame ..
-          | exact (keys_tame ..).trans .rfl
-          | exact (changed_tame ..).trans .rfl
+      · exact (physical_tame ..).anchored (multi.anchored h)
   · repeat' split
     all_goals first
       | exact h
       | exact (multiline_tame ..).anchored h
-      | exact ((changed_tame ..).trans .rfl).anchored h
+      | exact ((changed_tame ..).trans (.edit fun _ => by simp_all)).anchored h
   · exact h
 
+private theorem setField_tame {s : State μ lim α} {f : LiveField μ lim} (live : s.liveField = some f)
+    (text : FieldText lim) (same : text.single = f.text.single) : Tame (s.setField f.owner text) s := by
+  have editor := State.liveField_editor live
+  rw [← same] at editor
+  cases text with
+  | line => exact .edit fun _ => editor
+  | area => exact .many fun _ => editor
+
 private theorem fieldAnswer_tame (cfg : Config μ lim α) (token : Option UserActivation) (held : Bool)
-    (s : State μ lim α) (f : LiveField μ lim) (action : TextField.Action) :
+    (s : State μ lim α) (f : LiveField μ lim) (action : TextField.Action) (live : s.liveField = some f) :
     Tame (fieldAnswer cfg token held s f action).state s := by
-  have set (text : FieldText lim) : Tame (s.setField f.owner text) s := by cases text <;> exact .rfl
+  have set := setField_tame live
   unfold fieldAnswer
   repeat' split
   all_goals first
     | exact .rfl
-    | exact set _
+    | exact set _ f.text.endLocal_single
+    | exact set _ (FieldText.cut_single (by assumption))
 
 private theorem deliver_anchored (cfg : Config μ lim α) (es : List Event) (o : Output μ lim α)
     (h : o.state.Anchored) : (es.foldl (deliver cfg) o).state.Anchored := by
@@ -2628,13 +2826,13 @@ private theorem deliver_anchored (cfg : Config μ lim α) (es : List Event) (o :
     have one : (answer (cfg.during (o.state.activation.observe e).2) (o.state.activation.observe e).2
         o.state e).state.Anchored := by
       rcases answer_cases (cfg.during (o.state.activation.observe e).2) (o.state.activation.observe e).2
-        o.state e with eq | ⟨_,_,_,_,_,_,eq⟩
+        o.state e with eq | ⟨_,_,_,_,_,live,eq⟩
       · rw [eq]
         simp only [receive,Id.run,pure]
         repeat' split
         all_goals exact routeEvent_anchored _ _ e h
       · rw [eq]
-        exact (fieldAnswer_tame ..).anchored h
+        exact (fieldAnswer_tame _ _ _ _ _ _ live).anchored h
     exact one
 
 /-- Input keeps the owner of the grab in the presented tree. -/
@@ -2857,16 +3055,16 @@ private theorem receive_open (cfg : Config μ lim α) (s : State μ lim α) (e :
 
 private theorem answer_follows (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
     (e : Event) : Follows s (answer cfg token s e) := by
-  rcases answer_cases cfg token s e with eq | ⟨_,_,_,_,_,_,eq⟩
+  rcases answer_cases cfg token s e with eq | ⟨_,_,_,_,_,live,eq⟩
   · rw [eq]; exact receive_follows cfg s e
-  · rw [eq]; exact .same (fieldAnswer_tame ..).pinch
+  · rw [eq]; exact .same (fieldAnswer_tame _ _ _ _ _ _ live).pinch
 
 private theorem answer_open (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
     (e : Event) (v : Validator.State) (h : s.pinch.isSome = true → v.pinch.isSome = true) :
     (answer cfg token s e).state.pinch.isSome = true → (v.advance e).pinch.isSome = true := by
-  rcases answer_cases cfg token s e with eq | ⟨_,_,_,rfl,_,_,eq⟩
+  rcases answer_cases cfg token s e with eq | ⟨_,_,_,rfl,_,live,eq⟩
   · rw [eq]; exact receive_open cfg s e v h
-  · rw [eq,(fieldAnswer_tame ..).pinch]; exact h
+  · rw [eq,(fieldAnswer_tame _ _ _ _ _ _ live).pinch]; exact h
 
 private theorem deliver_follows (cfg : Config μ lim α) (es : List Event) (o : Output μ lim α) :
     let out := es.foldl (deliver cfg) o
@@ -2936,16 +3134,16 @@ theorem present_follows (cfg : Config μ lim α) (s : State μ lim α) (now : In
   refine ⟨rfl,?_,_,Magnify.repair_told _ s.pinch,?_⟩
   · have shown (t : State μ lim α) (p : Option Point) (f : Focus.State) (sc : Focus.Scope) :
         (focusAt {(track cfg t p).state with scope := sc} f true).state.stream = t.stream :=
-      (focusAt_tame ..).2.2.2.trans (track_tame cfg t p false false none).2.2.2
+      (focusAt_tame ..).2.2.2.1.trans (track_tame cfg t p false false none).2.2.2.1
     have fresh (t : State μ lim α) (ctx : Grab.Context μ lim) :
         (refreshContest cfg ctx t).state.stream = t.stream := by
       unfold refreshContest
       split
       · rfl
       · split
-        · exact (cancel_tame ..).2.2.2
+        · exact (cancel_tame ..).2.2.2.1
         · rfl
-    exact (shown ..).trans ((fresh ..).trans (dispatch_tame ..).2.2.2)
+    exact (shown ..).trans ((fresh ..).trans (dispatch_tame ..).2.2.2.1)
   · simp only [Output.messages,present,List.map_append,plain_messages]
     exact (List.sublist_append_left ..).trans (List.sublist_append_left ..)
 
@@ -3752,13 +3950,13 @@ theorem native_field_idle (cfg : Config μ lim α) (s : State μ lim α) (now : 
   rw [same]
   rfl
 
--- Both fields have one line, or both have several.
-private def alike : FieldText lim → FieldText lim → Prop
+/-- Both fields have one line, or both have several. -/
+def alike : FieldText lim → FieldText lim → Prop
   | .line _,.line _ | .area _,.area _ => True
   | _,_ => False
 
--- The field after another text of the same kind was put into it.
-private theorem setField_live (s : State μ lim α) (f : LiveField μ lim) (live : s.liveField = some f)
+/-- The field after another text of the same kind was put into it. -/
+theorem setField_live (s : State μ lim α) (f : LiveField μ lim) (live : s.liveField = some f)
     (g : FieldText lim) (kind : alike f.text g) : (s.setField f.owner g).liveField = some {f with text := g} := by
   have here (ed : FieldText lim) : focused (s.setField f.owner ed) = focused s ∧
       (s.setField f.owner ed).session = s.session := by cases ed <;> exact ⟨rfl,rfl⟩
@@ -4241,19 +4439,197 @@ theorem pasted_activation (cfg : Config μ lim α) (s : State μ lim α) (ticket
     | exact ⟨rfl,rfl⟩
     | exact ⟨set _ _ _,rfl⟩
 
-/-- The text of the clipboard moves no pointer, no grab and no pinch. -/
-theorem pasted_anchored (cfg : Config μ lim α) (s : State μ lim α) (ticket : Nat) (text : String)
-    (h : s.Anchored) : (pasted cfg s ticket text).state.Anchored := by
-  have set (s : State μ lim α) o (f : FieldText lim) : Tame (s.setField o f) s := by cases f <;> exact .rfl
+private theorem pasted_tame (cfg : Config μ lim α) (s : State μ lim α) (ticket : Nat) (text : String) :
+    Tame (pasted cfg s ticket text).state s := by
   have closed : Tame s.answered s := .rfl
-  refine Tame.anchored (b := s) ?_ h
   unfold pasted
   dsimp only
-  repeat' split
-  all_goals first
-    | exact .rfl
-    | exact closed
-    | exact (set _ _ _).trans closed
+  split
+  · exact .rfl
+  split
+  · exact .rfl
+  split
+  · exact closed
+  · rename_i f live
+    repeat' split
+    all_goals first
+      | exact closed
+      | exact (setField_tame (s := s.answered) live _ (FieldText.paste_single (by assumption))).trans closed
+
+/-- The text of the clipboard moves no pointer, no grab and no pinch. -/
+theorem pasted_anchored (cfg : Config μ lim α) (s : State μ lim α) (ticket : Nat) (text : String)
+    (h : s.Anchored) : (pasted cfg s ticket text).state.Anchored := (pasted_tame ..).anchored h
+
+/-! ## Every operation keeps the seat of an editor (Plan.md §4.6 H-5, review/PLAN.md §4b.seat) -/
+
+/-- A pasted text comes into a field with the keyboard. -/
+theorem pasted_seated (cfg : Config μ lim α) (s : State μ lim α) (ticket : Nat) (text : String)
+    (h : s.Seated) : (pasted cfg s ticket text).state.Seated := (pasted_tame ..).seated h
+
+-- The lifetimes are the same and an editor keeps its seat.
+private def Sits (a b : State μ lim α) : Prop := a.session = b.session ∧ (b.Seated → a.Seated)
+
+private theorem Tame.sits {a b : State μ lim α} (h : Tame a b) : Sits a b := h.2.2.2.2
+
+private theorem Sits.trans {a b c : State μ lim α} (x : Sits a b) (y : Sits b c) : Sits a c :=
+  ⟨x.1.trans y.1,x.2 ∘ y.2⟩
+
+private theorem pointer_sits (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
+    Sits (pointer cfg s e).state s := by
+  unfold pointer
+  dsimp only
+  have start := (track_tame cfg s
+    (match e.raw with
+      | .pointer p => if p.action == .leave then none else some p.position
+      | .scroll p => some p.position
+      | _ => none)
+    (match e.raw with | .pointer p => p.action == .move | _ => false) e.synthetic
+    (match e.raw with | .pointer p => some p.position | _ => none)).sits
+  split
+  · exact start
+  · simp only [merge]
+    refine (hover_tame ..).sits.trans ?_
+    have either (c : Prop) [Decidable c] (a b : Output μ lim α) {z : State μ lim α} (l : Sits a.state z)
+        (r : Sits b.state z) : Sits (if c then a else b).state z := by split <;> assumption
+    refine either _ _ _ ((focusAt_tame ..).sits.trans start) (Sits.trans ?_ start)
+    exact (dispatch_tame ..).sits
+
+private theorem reset_sits (cfg : Config μ lim α) (s : State μ lim α) : Sits (reset cfg s).state s := by
+  unfold reset lose
+  simp only [merge]
+  refine Sits.trans (track_tame ..).sits ?_
+  have before : Sits (cancelContest cfg (match context cfg (endPinch s).state with
+      | none => ({state := (endPinch s).state} : Output μ lim α)
+      | some ctx => dispatch cfg ctx (endPinch s).state (Grab.finish (endPinch s).state.grab)).state).state s := by
+    refine (cancel_tame ..).sits.trans ?_
+    split
+    · exact ⟨rfl,id⟩
+    · exact (dispatch_tame ..).sits
+  refine ⟨before.1,fun h => ⟨fun no => (nomatch no),fun some_ => ?_⟩⟩
+  exact (before.2 h).2 ((Editors.filterMap_nonempty some_).elim fun _ h => h.elim fun _ h => h.2)
+
+private theorem routeEvent_sits (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
+    Sits (routeEvent cfg s e).state s := by
+  have same : Sits s s := ⟨rfl,id⟩
+  unfold routeEvent
+  split
+  · exact reset_sits cfg s
+  split
+  · exact pointer_sits cfg s e
+  · exact pointer_sits cfg s e
+  · exact same
+  · split
+    · exact same
+    · have multi := (multiline_tame cfg s e none).sits
+      dsimp only
+      split
+      · exact multi
+      · exact (physical_tame ..).sits.trans multi
+  · repeat' split
+    all_goals first
+      | exact same
+      | exact (multiline_tame ..).sits
+      | exact ((changed_tame ..).trans (.edit fun _ => by simp_all)).sits
+  · exact same
+
+private theorem deliver_seated (cfg : Config μ lim α) (es : List Event) (o : Output μ lim α)
+    (h : o.state.Seated) : (es.foldl (deliver cfg) o).state.Seated := by
+  induction es generalizing o with
+  | nil => exact h
+  | cons e es ih =>
+    refine ih _ ?_
+    have one : Sits (answer (cfg.during (o.state.activation.observe e).2) (o.state.activation.observe e).2
+        o.state e).state o.state := by
+      rcases answer_cases (cfg.during (o.state.activation.observe e).2) (o.state.activation.observe e).2
+        o.state e with eq | ⟨_,_,_,_,_,live,eq⟩
+      · rw [eq]
+        simp only [receive,Id.run,pure]
+        repeat' split
+        all_goals exact routeEvent_sits _ _ e
+      · rw [eq]
+        exact (fieldAnswer_tame _ _ _ _ _ _ live).sits
+    have seat := one.2 h
+    unfold State.Seated at seat
+    rw [one.1] at seat
+    exact seat
+
+/-- An editor has its seat after a batch of native events. -/
+theorem batch_seated (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : List RawEvent)
+    (h : s.Seated) : (batch cfg s now raw).state.Seated :=
+  deliver_seated cfg _ {state := {s with activation := s.activation.tick lim now}} h
+
+/-- The same after one native event. -/
+theorem native_seated (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (raw : RawEvent)
+    (h : s.Seated) : (native cfg s now raw).state.Seated := batch_seated cfg s now [raw] h
+
+/-- The same after the loss of a pointing device. -/
+theorem cancelPointer_seated (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
+    (h : s.Seated) : (cancelPointer cfg s now).state.Seated :=
+  deliver_seated cfg _ {state := {s with activation := s.activation.tick lim now}} h
+
+/-- The same after some time. -/
+theorem clock_seated (cfg : Config μ lim α) (s : State μ lim α) (now : Instant)
+    (h : s.Seated) : (clock cfg s now).state.Seated := (clock_tame cfg s now).seated h
+
+/-- The same after a request for the focus, whatever was there before. -/
+theorem requestFocus_seated (cfg : Config μ lim α) (s : State μ lim α) (id : NodeId) :
+    (requestFocus cfg s id).state.Seated := focusAt_seated _ _ _ _
+
+/-- The same after a new scale. -/
+theorem rescale_seated (cfg : Config μ lim α) (s : State μ lim α) (ratio : Rat)
+    (h : s.Seated) : (rescale cfg s ratio).state.Seated := by
+  unfold rescale
+  extract_lets told s' cancelled result edge point
+  have ended : Tame cancelled.state {s' with grab := cancelled.state.grab} := by
+    dsimp only [cancelled]
+    split
+    · exact .rfl
+    · rename_i ctx _
+      have t := dispatch_tame cfg ctx s' (Grab.finish s'.grab)
+      exact ⟨t.1,.inl rfl,t.2.2⟩
+  have all : Tame result.state {s' with grab := cancelled.state.grab} := (cancel_tame ..).trans ended
+  have life : result.state.session = s'.session := all.2.2.2.2.1
+  have seat := all.seated h
+  unfold State.Seated at seat
+  rw [life] at seat
+  exact seat
+
+/-- A closed window has no editors. -/
+theorem close_seated (cfg : Config μ lim α) (s : State μ lim α) : (close cfg s).state.Seated :=
+  ⟨fun no => (nomatch no),fun no => (nomatch no)⟩
+
+/-- After a presentation each editor belongs to a view of the new tree, whatever was there before. -/
+theorem present_seated (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) :
+    (present cfg s now root).state.Seated := by
+  let session := (Lifecycle.step s.session (some root.source)).1
+  let ctx : Grab.Context μ lim := { root, session, accept := cfg.accept }
+  have done (next : State μ lim α) (shown : next.root = some root) (life : next.session = session)
+      (scope : Focus.Scope) (result : Grab.Batch μ lim (Grab.token s.grab)) :
+      let a := dispatch cfg ctx next result
+      let b := refreshContest cfg ctx a.state
+      let c := track cfg b.state s.pointer
+      let f := (focusAt {c.state with scope} s.focus true).state
+      ∀ out : State μ lim α, out.editor = f.editor → out.multiline = f.multiline → out.focus = f.focus →
+        out.root = some root → out.session = session → out.Seated := by
+    intro a b c f out editor many focus tree lives
+    have one : Tame a.state {next with grab := result.state} := dispatch_tame ..
+    have two : Tame b.state a.state := by
+      dsimp only [b,refreshContest]
+      repeat' split
+      all_goals first
+        | exact .rfl
+        | exact cancel_tame ..
+    have three : Tame c.state {next with grab := result.state} := (track_tame ..).trans (two.trans one)
+    have four : Tame f {c.state with scope} := focusAt_tame ..
+    have seat := focusAt_seated {c.state with scope} s.focus true none
+    unfold State.Seated focused at seat ⊢
+    rw [show (focusAt {c.state with scope} s.focus true).state.root = some root from
+        four.1.trans (three.1.trans shown),
+      show (focusAt {c.state with scope} s.focus true).state.session = session from
+        four.2.2.2.2.1.trans (three.2.2.2.2.1.trans life)] at seat
+    rw [editor,many,focus,tree,lives]
+    exact seat
+  refine done _ ?_ ?_ _ _ _ rfl rfl rfl rfl rfl <;> rfl
 
 /-- Finished text for a field that edits a secret. If the new text is within the public limits, the field
 holds it and the program is told, whatever the old text was. Otherwise the field stays as it is, and the
@@ -4543,11 +4919,11 @@ theorem State.arm_liveField (s : State μ lim α) (drag : DragDrop.State lim) :
 
 /-- Focus and its notifications leave validation to actual input. -/
 theorem requestFocus_stream (cfg : Config μ lim α) (s : State μ lim α) (id : NodeId) :
-    (requestFocus cfg s id).state.stream = s.stream := (focusAt_tame ..).2.2.2
+    (requestFocus cfg s id).state.stream = s.stream := (focusAt_tame ..).2.2.2.1
 
 /-- A timer can settle a gesture without changing the validated stream. -/
 theorem clock_stream (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) :
-    (clock cfg s now).state.stream = s.stream := (clock_tame cfg s now).2.2.2
+    (clock cfg s now).state.stream = s.stream := (clock_tame cfg s now).2.2.2.1
 
 /-- Accepting or refusing a field reply leaves the validated stream intact. -/
 theorem pasted_stream (cfg : Config μ lim α) (s : State μ lim α) (ticket : Nat) (text : String) :
@@ -4650,13 +5026,13 @@ private theorem deliver_root (cfg : Config μ lim α) (es : List Event) (o : Out
     show (answer (cfg.during (o.state.activation.observe e).2) (o.state.activation.observe e).2
       o.state e).state.root = _
     rcases answer_cases (cfg.during (o.state.activation.observe e).2) (o.state.activation.observe e).2
-      o.state e with eq | ⟨_,_,_,_,_,_,eq⟩
+      o.state e with eq | ⟨_,_,_,_,_,live,eq⟩
     · rw [eq]
       simp only [receive,Id.run,pure]
       repeat' split
       all_goals exact routeEvent_root ..
     · rw [eq]
-      exact (fieldAnswer_tame ..).1
+      exact (fieldAnswer_tame _ _ _ _ _ _ live).1
 
 /-- No input from the display replaces the tree or registers a lifetime. This covers the wheel, a
 drag, typing and a loss of the input. -/
@@ -8191,7 +8567,8 @@ private theorem says_run (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q
 private theorem _root_.LeanGtk.HitTarget.Every.weak (gives : ∀ h, P h → h.Gives Q) {t : HitTarget μ lim} (own : t.Every P) :
     t.Every (Handlers.Gives Q) := fun a mem => gives _ (own a mem)
 
-private theorem focused_every {s : State μ lim α} (h : s.Every P) {t : HitTarget μ lim} (found : focused s = some t) :
+/-- What holds for all views of the tree holds for the one with the keyboard. -/
+theorem focused_every {s : State μ lim α} (h : s.Every P) {t : HitTarget μ lim} (found : focused s = some t) :
     t.Every P := by
   unfold focused at found
   simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at found
@@ -8222,7 +8599,8 @@ private theorem guarded_ok {ed : Option (Editor lim)} {act : TextInput.Act} {res
         · exact ok
     · exact ok
 
-private theorem editKey_lined {input next : TextInput lim} (own : input.history.Lined) {k : KeyEvent}
+/-- A key leaves the text of a field of one line without a line end. -/
+theorem editKey_lined {input next : TextInput lim} (own : input.history.Lined) {k : KeyEvent}
     (does : editKey input k = some (.ok next)) : next.history.Lined := by
   have edit {e : Edit} (ok : some (input.edit e) = some (.ok next)) (plain : ∀ t, e ≠ .insert t) : next.history.Lined :=
     TextInput.edit_lined own (fun t eq => absurd eq (plain t)) (Option.some.inj ok)
@@ -8332,6 +8710,19 @@ private theorem keys_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives :
         · obtain ⟨_,_,rfl⟩ := Option.map_eq_some_iff.mp routed
           cases eq
 
+/-- A step of a dead-key sequence leaves one line. -/
+theorem Editor.composition_lined [Unicode.LineEndsAlone] {ed : Editor lim} (own : ed.input.history.Lined) (k : KeyEvent)
+    {input : TextInput lim} (ok : (ed.composition k).apply ed.input = .ok input) : input.history.Lined := by
+  unfold Editor.composition at ok
+  split at ok
+  · cases ok; exact own
+  · split at ok
+    · cases ok; exact own
+    · exact Compose.State.feed_lined _ _ own ok
+  · split at ok
+    · cases ok; exact own
+    · exact Compose.State.feed_lined _ _ own ok
+
 private theorem physical_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α}
     (h : s.Every P) (k : KeyEvent) : (physical cfg s k).Says P Q := by
   unfold physical
@@ -8352,15 +8743,7 @@ private theorem physical_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (giv
       split
       · rw [ed.endLocal_history]; exact own
       · exact own
-    · unfold Editor.composition at ok
-      split at ok
-      · cases ok; exact own
-      · split at ok
-        · cases ok; exact own
-        · exact Compose.State.feed_lined _ _ own ok
-      · split at ok
-        · cases ok; exact own
-        · exact Compose.State.feed_lined _ _ own ok
+    · exact ed.composition_lined own k ok
 
 /-- The views of the field with the keyboard. -/
 theorem live_every {s : State μ lim α} (h : s.Every P) {f : LiveField μ lim} (live : s.liveField = some f) :
@@ -8402,7 +8785,8 @@ private theorem FieldText.Lined.endLocal {t : FieldText lim} (own : t.Lined) : t
   | line ed => exact (ed.endLocal_history ▸ own : ed.endLocal.input.history.Lined)
   | area ed => simp only [FieldText.endLocal]; split <;> trivial
 
-private theorem FieldText.Lined.cut {t next : FieldText lim} (own : t.Lined) (ok : t.cut = .ok next) : next.Lined := by
+/-- A cut leaves one line. -/
+theorem FieldText.Lined.cut {t next : FieldText lim} (own : t.Lined) (ok : t.cut = .ok next) : next.Lined := by
   cases t with
   | line ed =>
     simp only [FieldText.cut] at ok

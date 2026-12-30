@@ -988,9 +988,10 @@ theorem close_route (cfg : Config μ lim) (s : State μ lim) :
 The same as in the router, for one run alone: `P` holds for every kept handler and `Q` for every message
 that waits, in the queue, in a timer or in what goes back to the producer. -/
 
-/-- What the host keeps: views with `P`, and waiting messages with `Q`. -/
+/-- What the host keeps: views with `P`, and waiting messages with `Q`. An editor of one line has a view with the
+keyboard, which is about no handler and holds for every program. -/
 def State.Every (P : Handlers μ → Prop) (Q : μ → Prop) (s : State μ lim) : Prop :=
-  s.route.Every P ∧ (∀ x ∈ s.queue.items, Q x.message) ∧ ∀ t ∈ s.commands.timers.entries, Q t.message
+  (s.route.Every P ∧ s.route.Seated) ∧ (∀ x ∈ s.queue.items, Q x.message) ∧ ∀ t ∈ s.commands.timers.entries, Q t.message
 
 /-- What the host keeps and what it gives back to the producer. -/
 def Output.Says (P : Handlers μ → Prop) (Q : μ → Prop) (o : Output μ lim) : Prop :=
@@ -1007,12 +1008,12 @@ variable {P : Handlers μ → Prop} {Q : μ → Prop} {cfg : Config μ lim} {sub
 
 /-- A new host keeps nothing. -/
 theorem State.Every.initial : ({} : State μ lim).Every P Q :=
-  ⟨.initial P _,by simp,by simp⟩
+  ⟨⟨.initial P _,⟨fun no => (nomatch no),fun no => (nomatch no)⟩⟩,by simp,by simp⟩
 
 /-- Weaker properties. -/
 theorem State.Every.mono {P' : Handlers μ → Prop} {Q' : μ → Prop} (views : ∀ h, P h → P' h)
     (says : ∀ m, Q m → Q' m) {s : State μ lim} (h : s.Every P Q) : s.Every P' Q' :=
-  ⟨h.1.mono views,fun x mem => says _ (h.2.1 x mem),fun t mem => says _ (h.2.2 t mem)⟩
+  ⟨⟨h.1.1.mono views,h.1.2⟩,fun x mem => says _ (h.2.1 x mem),fun t mem => says _ (h.2.2 t mem)⟩
 
 /-- Weaker properties. -/
 theorem _root_.LeanGtk.HostInput.Gives.mono {Q' : μ → Prop} (says : ∀ m, Q m → Q' m) {i : HostInput μ ρ}
@@ -1054,23 +1055,26 @@ theorem drain_says {s : State μ lim} (h : s.Every P Q) :
   exact all x (List.mem_append_left _ here)
 
 private theorem routed_says {s : State μ lim} (h : s.Every P Q) {r : Route.Output μ lim SecureAction.State}
-    (out : r.Says P Q) : (routed s r).Says P Q :=
-  enqueueTransactions_says (s := {s with route := r.state}) ⟨out.1,h.2⟩ fun x mem =>
+    (out : r.Says P Q) (seat : r.state.Seated) : (routed s r).Says P Q :=
+  enqueueTransactions_says (s := {s with route := r.state}) ⟨⟨out.1,seat⟩,h.2⟩ fun x mem =>
     out.2 x.1 (List.mem_map_of_mem mem)
 
 theorem native_says [Unicode.LineEndsAlone] (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) (gives : ∀ h, P h → h.Gives Q)
     {s : State μ lim} (h : s.Every P Q) (e : RawEvent) : (native cfg subs s e).Says P Q :=
-  routed_says h (Route.native_says (routing_gives given heard) gives h.1 _ e)
+  routed_says h (Route.native_says (routing_gives given heard) gives h.1.1 _ e) (Route.native_seated _ _ _ _ h.1.2)
 
 theorem pasted_says [Unicode.LineEndsAlone] (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) (gives : ∀ h, P h → h.Gives Q)
     {s : State μ lim} (h : s.Every P Q) (ticket : Nat) (text : String) : (pasted cfg subs s ticket text).Says P Q :=
-  routed_says h (Route.pasted_says (routing_gives given heard) gives h.1 ticket text)
+  routed_says h (Route.pasted_says (routing_gives given heard) gives h.1.1 ticket text)
+    (Route.pasted_seated _ _ _ _ h.1.2)
 
 theorem rescale_says [Unicode.LineEndsAlone] (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) (gives : ∀ h, P h → h.Gives Q)
     {s : State μ lim} (h : s.Every P Q) (ratio : Option Rat) : (rescale cfg subs s ratio).Says P Q := by
   cases ratio with
   | none => exact ⟨h,by simp [rescale]⟩
-  | some k => exact routed_says h (Route.rescale_says (routing_gives given heard) gives h.1 k)
+  | some k =>
+    exact routed_says h (Route.rescale_says (routing_gives given heard) gives h.1.1 k)
+      (Route.rescale_seated _ _ k h.1.2)
 
 private theorem timers_offer {q : Scheduler.Timers lim μ} (h : ∀ t ∈ q.entries, Q t.message)
     {t : Scheduler.Timer μ} (new : Q t.message) : ∀ t' ∈ (q.offer t).1.entries, Q t'.message := by
@@ -1179,12 +1183,12 @@ theorem clock_says [Unicode.LineEndsAlone] (given : cfg.routing.Gives Q) (heard 
     (clock cfg subs s time drive).Says P Q := by
   unfold clock
   extract_lets c route
-  have routed : route.Says P Q := Route.clock_says (routing_gives given heard) gives h.1 _
+  have routed : route.Says P Q := Route.clock_says (routing_gives given heard) gives h.1.1 _
   have ticks := due_gives (reconcile_gives heard h.2.2 c.now) c.now
   dsimp only
   have armed := register_every heard (s := {s with
     route := route.state, clock := c
-    commands.timers := (due (reconcile s.commands.timers c.now subs).1 c.now).1}) ⟨routed.1,h.2.1,ticks.1⟩
+    commands.timers := (due (reconcile s.commands.timers c.now subs).1 c.now).1}) ⟨⟨routed.1,Route.clock_seated _ _ _ h.1.2⟩,h.2.1,ticks.1⟩
   have ready := sampleFrame_says (cfg := cfg) heard armed drive
   refine report_says (o := {enqueueTransactions _ _ with errors := _}) ?_ _
   refine enqueueTransactions_says ready.1 fun x mem => ?_
@@ -1198,10 +1202,10 @@ theorem clock_says [Unicode.LineEndsAlone] (given : cfg.routing.Gives Q) (heard 
 theorem present_says [Unicode.LineEndsAlone] (given : cfg.routing.Gives Q) (heard : ∀ s ∈ subs, s.Gives Q) (gives : ∀ h, P h → h.Gives Q)
     {s : State μ lim} (h : s.Every P Q) {root : LaidOut μ lim} (new : root.Every P) :
     (present cfg subs s root).Says P Q := by
-  have out := Route.present_says (routing_gives given heard) gives h.1 s.clock.now new
+  have out := Route.present_says (routing_gives given heard) gives h.1.1 s.clock.now new
   have kept := routed_says (register_every heard
     (s := {s with commands := (Commands.cancelDead (Route.present (routing cfg subs) s.route s.clock.now root).state.session
-      s.commands).1}) h) out
+      s.commands).1}) h) out (Route.present_seated _ _ _ _)
   unfold present
   exact report_says (by exact kept) _
 
@@ -1210,7 +1214,8 @@ theorem close_says [Unicode.LineEndsAlone] (given : cfg.routing.Gives Q) (gives 
   have kept := arm_every (subs := []) (P := P) (Q := Q)
     (s := {s with commands := {(Commands.cancelAll s.commands).1 with timers := {}, effects := [], effectsBound := by simp}})
     ⟨h.1,h.2.1,by simp⟩
-  have out := routed_says kept (Route.close_says (routing_gives (subs := []) given (by simp)) gives h.1)
+  have out := routed_says kept (Route.close_says (routing_gives (subs := []) given (by simp)) gives h.1.1)
+    (Route.close_seated _ _)
   unfold close
   exact out
 

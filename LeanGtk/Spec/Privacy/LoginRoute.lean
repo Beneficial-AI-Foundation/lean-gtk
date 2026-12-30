@@ -9,8 +9,8 @@ the same requests for the clipboard, and it sends equally many messages, which d
 Both routes keep only views of the sign-in program (`Login.Held`), and the texts of their editors have no line end.
 `login_origin` says that this is so in every run with quiet settings.
 
-**Not said.** Keys, the pointer, the clock, a new view and the end of a window: these functions of the router are open.
-That the runtime above the router keeps the relation is open too.
+**Not said.** The pointer: scroll, pinch and window events and the loss of a pointing device belong to it. It is open. That
+the runtime above the router keeps the relation is open too.
 -/
 
 namespace LeanGtk.Spec
@@ -32,20 +32,114 @@ X-6, C-5. **A text event**, from the keyboard or an input method. If the passwor
 take each other's place there (`Route.TextAlike`), and otherwise they are equal. Then nobody can tell the two routes apart
 after it, nor what the router has sent.
 
-One condition is **not proved for all runs yet**: the first route has an editor of one line only while a view has the
-keyboard (`State.Seated`). Without it an editor could stay behind that no view shows, and the same text could be too long for one
-of the two. -/
+The first route has an editor of one line only while a view has the keyboard (`State.Seated`). This is so in every run
+(`single_line_seated`). Without it an editor could stay behind that no view shows, and the same text could be too long for
+one of the two. -/
 def login_route_text : Prop :=
   ∀ {lim : Limits} {α : Type} (cfg : Config Login.Msg lim α) (s t : State Login.Msg lim α) (k : Nat)
     (o : WindowRoster.Owner) (now : Instant) (x y : TextEvent), cfg.Blind → s.Alike t →
     s.Every (Login.Held k o) → t.Every (Login.Held k o) → s.Seated → TextsAlike s t x y →
       (native cfg s now (.text x)).Alike (Login.Msg.Alike lim) (native cfg t now (.text y))
 
+/-- PRIMARY SPEC
+X-6, C-5. **A key**: a character, a correction, a movement, a dead key, a key of the clipboard, Tab, Enter, a shortcut. If
+the password field has the keyboard, the two keys may take each other's place there, and otherwise they are equal
+(`Route.EventAlike`). Then nobody can tell the two routes apart after it, nor what the router has sent.
+
+The settings have no shortcut on a key that types, and the program does not listen to keys (`Config.Deaf`).
+
+**Two conditions on the first route**, and every run of the sign-in program with quiet settings has both
+(`login_route_run`). An editor of one line is there only while a text field has the keyboard (`State.Seated`). And the view
+with the keyboard edits one text, and has no handler for taps if it is a password field (`State.Fielded`). Without that,
+Space would press the field and a letter would not. -/
+def login_route_keys : Prop :=
+  ∀ {lim : Limits} {α : Type} (cfg : Config Login.Msg lim α) (s t : State Login.Msg lim α) (n : Nat)
+    (o : WindowRoster.Owner) (now : Instant) (k l : KeyEvent), cfg.Blind → cfg.Deaf → s.Alike t →
+    s.Every (Login.Held n o) → t.Every (Login.Held n o) → s.Seated → s.Fielded → EventAlike s t (.key k) (.key l) →
+      (native cfg s now (.key k)).Alike (Login.Msg.Alike lim) (native cfg t now (.key l))
+
+/-- PRIMARY SPEC
+X-6, C-5. **What the statements here ask of a route is so in every run.** Take any run of the sign-in program, with quiet
+settings of the host, any profile, inputs and answers, where the host itself brings no edit of the password for a window
+or a field that never had one. In each window at the end, the views have the handlers of the program, an editor of one line
+belongs to the text field with the keyboard, this view has no editor of several lines, and a password field has no handler
+for taps. -/
+def login_route_run : Prop :=
+  ∀ {lim : Limits} (account : String) (check : String → Login.Outcome) (profile : Option Windows.Restricted.Profile)
+    (cfg : Runtime.Config Login.Msg lim) (serialize : Bool) (m : Login.Machine lim)
+    (entries : List (Windows.History.Entry Login.Model Login.Msg Empty Unit lim)), Login.Quiet lim cfg.host →
+    Windows.History.Run profile (Login.program account check) cfg .ordinary serialize m entries →
+    (∀ e ∈ entries, e.Brings fun model => Login.Sent model.shown.field) →
+    ∀ (o : WindowRoster.Owner) (w : Windows.WindowState Login.Msg lim), m.state.windows[o]? = some w →
+      w.host.route.Every (Login.Held m.state.model.shown.field o) ∧ w.host.route.Seated ∧ w.host.route.Fielded
+
+/-- PRIMARY SPEC
+X-6, C-5. **A cut that the clipboard refuses.** Both routes have a text to cut or neither has, and it is never that of the
+password field. Then nobody can tell the two routes apart after the refusal, nor what the router has sent. -/
+def login_route_refused_cut : Prop :=
+  ∀ {lim : Limits} {α : Type} (cfg : Config Login.Msg lim α) (s t : State Login.Msg lim α) (now : Instant)
+    (k : KeyEvent), s.Alike t →
+    (cutTarget? s k).isSome = (cutTarget? t k).isSome ∧
+    ∀ f g (hit : cutTarget? s k = some f) (hit' : cutTarget? t k = some g),
+      (refusedCut cfg s now k f hit).Alike (Login.Msg.Alike lim) (refusedCut cfg t now k g hit')
+
+/-- PRIMARY SPEC
+X-6, C-5. **A request for the focus** by the program or an assistive tool. Nobody can tell the two routes apart after it,
+and the router sends nothing that differs. -/
+def login_route_request_focus : Prop :=
+  ∀ {lim : Limits} {α : Type} (cfg : Config Login.Msg lim α) (s t : State Login.Msg lim α) (id : NodeId), s.Alike t →
+    (requestFocus cfg s id).Alike (Login.Msg.Alike lim) (requestFocus cfg t id)
+
+/-- PRIMARY SPEC
+X-6, C-5. **The window gets another scale.** The press, the gesture and the pinch that go on are broken off, and the views
+hear of it. Nobody can tell the two routes apart after it, nor what the router has sent. -/
+def login_route_rescale : Prop :=
+  ∀ {lim : Limits} {α : Type} (cfg : Config Login.Msg lim α) (s t : State Login.Msg lim α) (ratio : Rat), cfg.Blind →
+    cfg.Unread → s.Alike t → (rescale cfg s ratio).Alike (Login.Msg.Alike lim) (rescale cfg t ratio)
+
+/-- PRIMARY SPEC
+X-6, C-5. **The window ends.** Everything that goes on is broken off, the editor is gone, and each view hears that it has
+left. Nobody can tell the two routes apart after it, nor what the router has sent. -/
+def login_route_close : Prop :=
+  ∀ {lim : Limits} {α : Type} (cfg : Config Login.Msg lim α) (s t : State Login.Msg lim α), cfg.Blind → cfg.Unread →
+    s.Alike t → (close cfg s).Alike (Login.Msg.Alike lim) (close cfg t)
+
 /-- SECONDARY SPEC
-X-6. Quiet settings of the host are blind for the router, whatever the program listens to. So the two statements above
-apply to them. -/
+X-6. Quiet settings of the host are blind for the router, whatever the program listens to, and they decide about the
+pointer and about the keyboard without a look at a private text (`Config.Unread`, `Config.FocusBlind`). So the statements
+here about such settings apply to them. And nothing hears a key that types, because the sign-in program listens to nothing. -/
 def login_route_settings : Prop :=
   ∀ {lim : Limits} (cfg : Host.Config Login.Msg lim), Login.Quiet lim cfg →
-    ∀ subs : List (Sub Login.Msg), (Host.routing cfg subs).Blind
+    (∀ subs : List (Sub Login.Msg), (Host.routing cfg subs).Blind ∧ (Host.routing cfg subs).Unread ∧
+        (Host.routing cfg subs).FocusBlind) ∧
+      (Host.routing cfg []).Deaf
+
+/-- PRIMARY SPEC
+X-6, C-5. **The clock.** Both routes ask to be woken at the same time, or neither does (`Route.deadline`). So the time at
+which the program wakes up tells nothing. And when the clock is read, a long press is recognized, the wait for a second
+press ends, and a press on a protected view that lasts too long is broken off, in both routes or in neither. Then nobody can
+tell the two routes apart, nor what the router has sent. -/
+def login_route_time : Prop :=
+  ∀ {lim : Limits} {α : Type} (cfg : Config Login.Msg lim α) (s t : State Login.Msg lim α), s.Alike t →
+    deadline s = deadline t ∧ (cfg.Blind → cfg.Unread →
+      (expired cfg s).Alike (Login.Msg.Alike lim) (expired cfg t) ∧
+      ∀ now : Instant, (clock cfg s now).Alike (Login.Msg.Alike lim) (clock cfg t now))
+
+/-- PRIMARY SPEC
+X-6, C-5. **A new view of the program** reaches the router. The two views differ in the private text alone. Then both routes
+keep the same press, gesture, pinch, place of the pointer and focus, or break them off. The same views are told that they
+came or went. An editor for a password is made in both or in neither, with equally many characters. So nobody can tell the
+two routes apart after it, nor what the router has sent.
+
+**One condition.** The router keeps the editor of the password, with its caret and its undo history, if its text is that of
+the view, and makes a new one otherwise. This has to be so in both routes or in neither (`State.keepsText`). Without it, one
+caret could stay where it is and the other go to the end. **It is not proved here that two alike runs have this.**
+`Login.Related.settled` says it about the text that the program has, and the step from there to the view belongs to the
+runtime. A test compares it in two real runs. -/
+def login_route_present : Prop :=
+  ∀ {lim : Limits} {α : Type} (cfg : Config Login.Msg lim α) (s t : State Login.Msg lim α) (now : Instant)
+    (x y : LaidOut Login.Msg lim), cfg.Blind → cfg.Unread → cfg.FocusBlind → s.Alike t → x.veil = y.veil →
+    s.keepsText x = t.keepsText y →
+      (present cfg s now x).Alike (Login.Msg.Alike lim) (present cfg t now y)
 
 end LeanGtk.Spec
