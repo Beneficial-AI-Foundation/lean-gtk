@@ -195,7 +195,7 @@ the reader, not a boundary.
 | The observer | `observe`, `login_observer_complete`, `login_observer_trusted` | – |
 | One update | `Login.step_public`, `forgets`, `signOut_forgets` | – |
 | Two runs | `login_relation_start`, `login_relation_focus`, `login_relation_reflexive`, `login_relation_plain`, `login_answers` | – |
-| The editor in two runs | – | equal caret, count and success for related edits (4b.edit) |
+| The editor in two runs | `secret_pair_edits`, `secret_pair_messages`: equal caret, count, success and number of messages, for every step of the undo history | – |
 | One turn of the runtime | – | `login_public_step` |
 | A whole run | `Windows.History.Run` gives the runs | `login_public_trace` |
 
