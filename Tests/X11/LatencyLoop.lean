@@ -582,7 +582,8 @@ private def run (fonts : LayoutFonts .default) (mode : Guarded.Mode) (story : St
     (more : List (Nat × List (World .default → ByteArray)) := []) : Option (World .default × Played) := do
   let cfg : X11.Backend.Config Nat .default := {
     startup := {title := "Test",size := ⟨80,60⟩},fonts,quantum := mode.quantum,controlMotion := false
-    host.routing.secure := secure}
+    host.routing.secure := secure,host.routing.recognizers := recognizers story
+    host.routing.onGesture := fun _ _ => recognized id story}
   let profile ← (Windows.Restricted.profile ⟨[.display,.scheduling,.shutdown]⟩).toOption
   let (s,_) ← (if mode.limited then X11.Multi.startProfile profile (.scoped (.standard profile)) (program story) cfg
     else X11.Multi.start (program story) cfg).toOption

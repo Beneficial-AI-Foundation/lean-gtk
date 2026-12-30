@@ -1062,7 +1062,9 @@ private def Held.program (s : Kit.HeldButton.Story) : Program Model Msg String U
     | _ => (n,[])
 
 private def Held.play (fonts : LayoutFonts lim) (story : Kit.HeldButton.Story) : Check Kit.HeldButton.Played := do
-  let host : Host.Config Msg lim := {routing := {secure := Kit.HeldButton.secure}}
+  let host : Host.Config Msg lim := {routing := {
+    secure := Kit.HeldButton.secure,recognizers := Kit.HeldButton.recognizers story
+    onGesture := fun _ _ => Kit.HeldButton.recognized (fun n => .heard (toString n)) story}}
   let mut r ← boot fonts (p := Held.program story) (host := host) (devices := 3) (width := 80) (height := 60)
     (more := [(46,"wp_viewporter"),(47,"wp_fractional_scale_manager_v1")])
   -- A window that gets the keyboard later does not have it at first.
