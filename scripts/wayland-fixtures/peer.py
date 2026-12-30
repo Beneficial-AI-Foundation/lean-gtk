@@ -150,7 +150,7 @@ def string(text):
 
 
 class Clipboard:
-    """The compositor of the third and fourth session: a seat, a data device, and the programs on the other side."""
+    """The compositor of the third, fourth and fifth session: a seat, a data device, and the programs on the other side."""
 
     def __init__(self, conn, proc):
         self.conn, self.proc = conn, proc
@@ -455,6 +455,49 @@ def held(conn, proc):
     return first, many
 
 
+def late(conn, proc):
+    """Threads of the program answer its effects."""
+    c = Clipboard(conn, proc)
+    c.start(NUMBERS)
+    # Nothing else happens, so the thread of the loop sleeps until the answer.
+    c.key(47)
+    assert c.line() == "asked"
+    begin = time.monotonic()
+    count = c.line()
+    assert count == "pauses 0", count
+    assert c.line() == "got 42"
+    took = time.monotonic() - begin
+    assert 0.25 < took < 3, took
+    c.silent(0.2)  # The second answer and the stranger bring nothing.
+    # Input goes on beside a question.
+    c.key(47)
+    assert c.line() == "asked"
+    c.key(48)
+    assert c.line() == "key"
+    assert c.line() == "got 43"
+    # The queue takes 4096 answers and no more, and the window works after that.
+    c.key(48)
+    line = c.line()
+    assert line == "taken 4096, full 904", line
+    c.key(48)
+    assert c.line() == "key"
+    # This answer is behind those of the flood, so they are all counted.
+    c.key(47)
+    assert c.line() == "asked"
+    assert c.line() == "got 44"
+    # The window closes while a question waits.
+    c.key(47)
+    assert c.line() == "asked"
+    c.event("xdg_toplevel", 1)
+    while c.request()[:2] != ("xdg_wm_base", 0):
+        pass
+    assert conn.recv(1) == b""
+    # Two beside the first question, and the strangers of the flood.
+    line = c.line()
+    assert line == "refused 4098, code 0, dropped true, one run true", line
+    return took
+
+
 root = sys.argv[1]
 path = os.path.join(root, "display")
 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
@@ -473,6 +516,9 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
             conn, _ = listener.accept()
             with conn:
                 first, many = held(conn, proc)
+            conn, _ = listener.accept()
+            with conn:
+                answered = late(conn, proc)
             assert proc.wait(timeout=6) == 0
         finally:
             if proc.poll() is None:
@@ -482,3 +528,5 @@ print(f"Wayland driver: copy and paste, readers and owners that stall or leave, 
       f"(3 MiB to itself in {took * 1000:.0f} ms)")
 print(f"Wayland driver: a held key repeats and stops with release, focus and window, Shift and rate 0 do not OK "
       f"(delay 300 ms: first after {first * 1000:.0f} ms; 20 a second: ten after {many * 1000:.0f} ms, at least 750)")
+print(f"Wayland driver: late answers arrive and wake a sleeping loop, 4096 of a flood are taken, none after the end OK "
+      f"(300 ms: after {answered * 1000:.0f} ms)")

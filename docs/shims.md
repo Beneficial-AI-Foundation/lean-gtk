@@ -73,7 +73,7 @@ sanitizer runtime; `macos-lean.sh` refuses the variable for a native build. The 
 | `c/lgtk_launch.c` | 217 | none given | `Seal.c`; `scripts/test-sealed-hello.sh`, without sanitizers | 83 of 127 |
 | `c/lgtk_shm.c` | 106 | "small" | `Shm.c`, `ShimPaths.c` | all but `visit`; also the refusals for other systems |
 | `c/lgtk_wl.c`, `.h` | 241, 68 | "small" | `WaylandTransport.c`, `ShimPaths.c` | all |
-| `c/lgtk_wl_lean.c` | 353 | none given | `WaylandLean.c`, `ShimPaths.c` | all but `visit` |
+| `c/lgtk_wl_lean.c` | 357 | none given | `WaylandLean.c`, `ShimPaths.c` | all but `visit` |
 | `c/lgtk_assets.c` | 20 | none given | `Assets.c` | all |
 | `c/macos/lgtk_audio.c`, `.h` | 263, 77 | 300 for the `.c` | `MacAudio.c`, on a fake AudioToolbox; `scripts/macos-fixtures/Offline.c`, on the real one | all; TSan in `scripts/test-macos-driver.sh` |
 | `c/macos/lgtk_audio_lean.c` | 121 | none given | `MacAudioLean.c`, same fake | all but `visit` |

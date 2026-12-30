@@ -168,8 +168,8 @@ These are statements about the pure function `step`. They apply to a program onl
 
 ## What 5c needs
 
-1. **Late replies in the Wayland driver.** The prompt lasts for seconds. `Driver.Late` works on X11, Windows and macOS, but
-   [not on Wayland](safety.md), and Wayland is the only place where this service is supported. **This comes first.**
+1. **Late replies in the Wayland driver.** Done: `Driver.Wayland.run` takes `late`, as the other drivers do. The prompt lasts for
+   seconds, and Wayland is the only place where this service is supported.
 2. **The system bus.** The D-Bus client takes an explicit address and authenticates with the user number, so the socket
    `/run/dbus/system_bus_socket` needs no new protocol code. It has to be opened beside the session bus.
 3. **The adapter**, pure, in `Backend/Authentication`:

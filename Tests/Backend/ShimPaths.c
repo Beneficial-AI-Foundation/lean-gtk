@@ -40,7 +40,7 @@ extern lean_obj_res lgtk_shm_write(b_lean_obj_arg, uint32_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_shm_send(b_lean_obj_arg, uint32_t, b_lean_obj_arg);
 extern lean_obj_res lgtk_wl_lean_open(b_lean_obj_arg, uint32_t);
 extern lean_obj_res lgtk_wl_lean_close(b_lean_obj_arg);
-extern lean_obj_res lgtk_wl_lean_poll(b_lean_obj_arg, uint8_t, uint32_t);
+extern lean_obj_res lgtk_wl_lean_poll(b_lean_obj_arg, uint8_t, uint32_t, uint32_t);
 extern lean_obj_res lgtk_wl_lean_recv(b_lean_obj_arg, uint32_t);
 extern lean_obj_res lgtk_wl_lean_take(b_lean_obj_arg, uint32_t);
 extern lean_obj_res lgtk_wl_lean_alloc(b_lean_obj_arg, uint64_t, uint32_t);
@@ -442,9 +442,9 @@ static void endpoint(const char *dir) {
     }
     lean_dec(other);
     lgtk_fault("poll", 1, ENOMEM);
-    CHECK(code(lgtk_wl_lean_poll(h, 0, 0)) == ENOMEM);
+    CHECK(code(lgtk_wl_lean_poll(h, 0, 0, UINT32_MAX)) == ENOMEM);
     lgtk_fault("poll", 1, EINTR);
-    CHECK(number(lgtk_wl_lean_poll(h, 1, 0)) == 0);
+    CHECK(number(lgtk_wl_lean_poll(h, 1, 0, UINT32_MAX)) == 0);
     lgtk_fault("recvmsg", 1, EINTR);
     CHECK(number(lgtk_wl_lean_recv(h, 8)) == 0);
     lgtk_fault("sendmsg", 1, EAGAIN);

@@ -128,8 +128,8 @@ These contradict no statement above. All were measured in this version.
   first view with it, so that view still has images for the old scale. On X11 a change of the scale alone also
   changes the logical size; `.resized` tells it before that view is made. On macOS, Windows and Wayland, if a
   view with a new size fails, the window keeps its old geometry, but the program is not told the old size again.
-* **Late answers to effects** (`Driver.Late`) work on X11, Windows and macOS. The Wayland driver does not take them
-  yet.
+* **Late answers to effects** (`Driver.Late`) work on X11, Windows, macOS and Wayland. On Wayland the loop first asks for one
+  after the first `.later` of the run, and an answer waits while bytes for the compositor or a descriptor from it are on their way.
 * **File dialogs** (`Cmd.openDialog`) exist on macOS and Windows, if the program gives the driver a message
   for the answer (`panel` and `dialog`), and on X11 with `Driver.runWithPortals` and a desktop portal. Without
   it, and on Wayland, the command is counted as refused. Without a portal the answer is `.failed`, and the
@@ -1058,7 +1058,7 @@ reproduced after `lake build` from the repository root.
 | `LeanGtk/Driver/Shm.lean` | 36 | Memory shared with a local X server |
 | `LeanGtk/Driver/Mac.lean` | 67 | Native AppKit bindings |
 | `LeanGtk/Driver/Worker.lean` | 26 | Worker loop, cleanup and task handles |
-| `LeanGtk/Driver/Wayland.lean` | 50 | Wayland socket, pool and pipe bindings |
+| `LeanGtk/Driver/Wayland.lean` | 56 | Wayland socket, pool and pipe bindings, wake-up for late answers |
 | `LeanGtk/Driver/AudioSession.lean` | 58 | Session type, worker thread on a socket pair |
 | `LeanGtk/Driver/Audio.lean` | 136 | Sound session on Linux: mutex, cookie reads; budget 150 |
 | `LeanGtk/Driver/DeviceAudio.lean` | 156 | Sound session on macOS and Windows: mutex, native streams, shutdown |
@@ -1072,7 +1072,7 @@ reproduced after `lake build` from the repository root.
 | `c/macos/lgtk_posix.c` | 71 | Darwin connection and unsupported directory grant, 240 lines including the shared header |
 | `c/lgtk_wl.c` | 241 | Wayland transport, descriptor, pool and pipe operations |
 | `c/lgtk_wl.h` | 68 | Transport interface and limits |
-| `c/lgtk_wl_lean.c` | 353 | Wayland endpoint ownership and Lean value conversion |
+| `c/lgtk_wl_lean.c` | 357 | Wayland endpoint ownership and Lean value conversion |
 | `c/macos/lgtk_appkit.m` | 1058 | Main thread, window, event queue and layer access |
 | `c/macos/lgtk_ax.inc` | 198 | Native accessibility elements |
 | `c/macos/lgtk_menu.inc` | 110 | Menu bar and application menu |

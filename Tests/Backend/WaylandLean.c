@@ -17,7 +17,7 @@
 extern void lean_initialize_runtime_module(void);
 extern lean_obj_res lgtk_wl_lean_open(b_lean_obj_arg, uint32_t);
 extern lean_obj_res lgtk_wl_lean_close(b_lean_obj_arg);
-extern lean_obj_res lgtk_wl_lean_poll(b_lean_obj_arg, uint8_t, uint32_t);
+extern lean_obj_res lgtk_wl_lean_poll(b_lean_obj_arg, uint8_t, uint32_t, uint32_t);
 extern lean_obj_res lgtk_wl_lean_recv(b_lean_obj_arg, uint32_t);
 extern lean_obj_res lgtk_wl_lean_take(b_lean_obj_arg, uint32_t);
 extern lean_obj_res lgtk_wl_lean_alloc(b_lean_obj_arg, uint64_t, uint32_t);
@@ -72,7 +72,7 @@ static void check_bytes(lean_object *b, const char *s, size_t n) {
 }
 
 static void receive(lean_object *h, const char *s, uint32_t depth) {
-    assert(number(lgtk_wl_lean_poll(h, 0, 100)) & 5);
+    assert(number(lgtk_wl_lean_poll(h, 0, 100, UINT32_MAX)) & 5);
     lean_object *v = unwrap(lgtk_wl_lean_recv(h, 64));
     assert(!lean_is_scalar(v) && lean_obj_tag(v) == 1);
     lean_object *pair = lean_ctor_get(v, 0);
@@ -127,9 +127,21 @@ static void queue(lean_object *h, int peer, int fd) {
     assert(!ok(lgtk_wl_lean_recv(h, 0)));
     assert(!ok(lgtk_wl_lean_recv(h, LGTK_WL_CHUNK + 1)));
     assert(unwrap(lgtk_wl_lean_recv(h, 1)) == lean_box(0));
-    assert(number(lgtk_wl_lean_poll(h, 0, 0)) == 0);
-    assert(number(lgtk_wl_lean_poll(h, 1, 0)) == 2);
-    assert(!ok(lgtk_wl_lean_poll(h, 0, UINT32_MAX)));
+    assert(number(lgtk_wl_lean_poll(h, 0, 0, UINT32_MAX)) == 0);
+    assert(number(lgtk_wl_lean_poll(h, 1, 0, UINT32_MAX)) == 2);
+    assert(!ok(lgtk_wl_lean_poll(h, 0, UINT32_MAX, UINT32_MAX)));
+    /* The ear of the caller: silent, rung, and beside a writable socket. The shim does not read it. */
+    int ear[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, ear) == 0);
+    assert(number(lgtk_wl_lean_poll(h, 0, 0, (uint32_t)ear[0])) == 0);
+    assert(write(ear[1], "x", 1) == 1);
+    assert(number(lgtk_wl_lean_poll(h, 0, 60000, (uint32_t)ear[0])) == 4096);
+    assert(number(lgtk_wl_lean_poll(h, 1, 0, (uint32_t)ear[0])) == (4096 | 2));
+    char rung[2];
+    assert(read(ear[0], rung, 2) == 1);
+    assert(number(lgtk_wl_lean_poll(h, 0, 0, (uint32_t)ear[0])) == 0);
+    close(ear[0]);
+    close(ear[1]);
     offer(peer, peer, 1);
     receive(h, "!", 1);
     offer(peer, fd, 3);
@@ -155,7 +167,7 @@ static long outcome(lean_obj_arg r) {
     return n;
 }
 
-static uint32_t ready(lean_object *h) { return number(lgtk_wl_lean_poll(h, 0, 0)); }
+static uint32_t ready(lean_object *h) { return number(lgtk_wl_lean_poll(h, 0, 0, UINT32_MAX)); }
 
 /* Send one descriptor to the endpoint, and close it here. */
 static void give(lean_object *h, int peer, int fd) {
@@ -288,7 +300,7 @@ static void outgoing(lean_object *h, int peer) {
     assert(!ok(lgtk_wl_lean_sink(h, 18)) && fd_count() == before + 16 && ready(h) == 0xff0);
     while (outcome(lgtk_wl_lean_sink_write(h, 13, data, 0, LGTK_WL_CHUNK))) {}
     assert(ready(h) == (0xff0 & ~(16u << 3)));
-    assert(number(lgtk_wl_lean_poll(h, 1, 0)) == ((0xff0 & ~(16u << 3)) | 2));
+    assert(number(lgtk_wl_lean_poll(h, 1, 0, UINT32_MAX)) == ((0xff0 & ~(16u << 3)) | 2));
     assert(close(more[3]) == 0 && ready(h) == 0xff0); /* broken wakes too */
     assert(ok(lgtk_wl_lean_sink_close(h, 13)) && ready(h) == (0xff0 & ~(16u << 3)));
     give(h, peer, dup(peer)); /* the free slot is used again, under a new key */
@@ -380,7 +392,7 @@ int main(int argc, char **argv) {
         if (pass == 0) {
             offer(peer, map.fd, 1); /* terminal overflow releases everything */
             assert(!ok(lgtk_wl_lean_recv(h, 64)));
-            assert(!ok(lgtk_wl_lean_poll(h, 0, 0)));
+            assert(!ok(lgtk_wl_lean_poll(h, 0, 0, UINT32_MAX)));
             assert(fd_count() == before + 1);
         }
         assert(close(peer) == 0);

@@ -103,8 +103,8 @@
   inside the window. Add `(table m).subscription` to the program's `subscriptions`; this also puts the shortcuts
   in force. An exhaustive `match` on `Sub`, or a pattern `⟨…⟩` on a `Menu.Item`, needs an update.
 * `Driver.run` and its siblings take `late` as their last optional argument: an effect handler may leave an
-  effect for another thread to answer (`Driver.Late`), and the X11, Windows and macOS loops wake for the answer
-  without asking again and again. Not on Wayland yet. `Driver.Mac.wake` and `Driver.Mac.operations` are for a host
+  effect for another thread to answer (`Driver.Late`), and the loops on X11, Windows, macOS and Wayland wake for the answer
+  without asking again and again. `Driver.Mac.wake` and `Driver.Mac.operations` are for a host
   that runs the macOS loop itself. Calls stay as they are; only code that uses
   `@Driver.run` as a value of the old type has to change.
 * **macOS:** files can be dropped on the window. `onFileDrop` gets the paths as on Windows, and the pointer shows
