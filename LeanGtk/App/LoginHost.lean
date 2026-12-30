@@ -425,9 +425,10 @@ the field with the keyboard is the one whose edits it takes. -/
 def Current (m : Model) (h : Host.State Msg lim) (more : List (Host.Pending Msg)) : Prop :=
   ahead m h more = .empty ∨ m.shown.phase = .signedOut ∧ (h.route.editor.isSome = true → number h.route = some m.shown.field)
 
-/-- **No waiting message belongs to a view or a task**, so the host drops none of them. The program has no task. -/
-def Unowned (h : Host.State Msg lim) (more : List (Host.Pending Msg)) : Prop :=
-  ∀ x ∈ h.queue.items.toList ++ more, x.owner = none
+/-- **The host drops no waiting message.** A message may belong to a view, as the one of a button that a screen reader
+presses. That view is still there. -/
+def Arrives (h : Host.State Msg lim) (more : List (Host.Pending Msg)) : Prop :=
+  ∀ x ∈ h.queue.items.toList ++ more, Commands.live h.route.session x.owner = true
 
 /-- The inputs for which it is proved here that the editor and the secret stay in step: a text, a key other than Tab, the answer
 to a paste, and what does not reach the router. -/
@@ -586,6 +587,23 @@ def intake (profile : Option Restricted.Profile) (account : String) (check : Str
   | none => Runtime.receiveInput (program account check) s i
   | some profile => Restricted.cutInput profile (program account check) s i
 
+/-- An input keeps the view on the screen and the lifetimes of its parts. -/
+theorem intake_shows (profile : Option Restricted.Profile) (account : String) (check : String → Outcome)
+    (s : Runtime.State Model Msg lim) (i : HostInput Msg Unit) :
+    Route.Shows (intake profile account check s i).state.route s.host.route := by
+  cases profile with
+  | none => exact (Runtime.receiveInput_shows ..).1
+  | some cfg =>
+    simp only [intake,Restricted.cutInput,Restricted.deniedCut?]
+    split
+    · exact (Runtime.receiveInput_shows ..).1
+    rename_i r eq
+    split at eq <;> try contradiction
+    split at eq <;> try contradiction
+    split at eq <;> try contradiction
+    cases eq
+    exact ⟨rfl,rfl⟩
+
 private theorem took_any {account : String} {check : String → Outcome} (profile : Option Restricted.Profile)
     {s : Runtime.State Model Msg lim} (quiet : Quiet lim s.cfg.host) (deaf : s.subscriptions = [])
     [Unicode.LineEndsAlone] {k : Nat} {o : WindowRoster.Owner}
@@ -694,25 +712,26 @@ theorem intake_level [Unicode.LineEndsAlone] {account : String} {c d : String �
 /-! ## One portion of messages -/
 
 /-- **When the program takes one portion, the text of the editor and the secret stay as much in step as they were.** No message
-of the portion may be one that the host drops, and that is so if none belongs to a view: the program has no task. -/
+of the portion may be one that the host drops. -/
 theorem portion_level {account : String} {check : String → Outcome} (s : Runtime.State Model Msg lim)
     (incoming : Host.Output Msg lim)
     (i : HostInput Msg Unit) (drive : Scheduler.Drive) (later : List (Host.Pending Msg))
-    (free : ∀ x ∈ incoming.state.queue.items.toList, x.owner = none)
+    (free : ∀ x ∈ incoming.state.queue.items.toList, Commands.live incoming.state.route.session x.owner = true)
     (timely : Timely s.model.shown.field (waiting incoming.state later)) :
     let w := (Runtime.update .ordinary (program account check) s incoming [] i drive).state
     level w.model w.host later = level s.model incoming.state later := by
   have parts := (Host.drain_order incoming.state).1
   have all : (Host.drain incoming.state).messages = (Host.drain incoming.state).items.toList.map (·.message) := by
     unfold Host.Portion.messages
-    have free : ∀ x ∈ (Host.drain incoming.state).items.toList, x.owner = none := fun x mem =>
+    have free : ∀ x ∈ (Host.drain incoming.state).items.toList,
+        Commands.live (Host.drain incoming.state).state.route.session x.owner = true := fun x mem =>
       free x (parts ▸ List.mem_append_left _ mem)
     generalize (Host.drain incoming.state).items.toList = xs at free
     induction xs with
     | nil => rfl
     | cons x xs ih =>
       have one : x.deliver (Host.drain incoming.state).state.route.session = some x.message := by
-        unfold Host.Pending.deliver; rw [free x (.head _)]; rfl
+        unfold Host.Pending.deliver; rw [ite_eq_left (free x (.head _))]
       rw [List.filterMap_cons_some one,List.map_cons,ih fun y mem => free y (.tail _ mem)]
   have fold (xs : List Msg) (m : Model) : (Snapshot.fold (program account check) m xs).model = model check m xs := by
     rw [Snapshot.fold_eq]
@@ -835,7 +854,7 @@ theorem taken_level (profile : Option Restricted.Profile) (same : s.Alike (Msg.A
     (inputs : Host.InputAlike (Msg.Alike lim) s.host.route t.host.route i j) (kept : Kept s.host.route i)
     (kept' : Kept t.host.route j) {later later' : List (Host.Pending Msg)}
     (rest : Pairs (Host.Pending.Alike (Msg.Alike lim)) later later') (plain : ∀ x ∈ later, x.message.Plain)
-    (free : Unowned s.host i.unread)
+    (free : Arrives s.host i.unread)
     (timely : Timely s.model.shown.field (waiting s.host i.unread))
     (current : Current s.model s.host i.unread) (current' : Current t.model t.host j.unread)
     (before : level s.model s.host (i.unread ++ later) = level t.model t.host (j.unread ++ later')) (drive : Scheduler.Drive) :
@@ -847,9 +866,11 @@ theorem taken_level (profile : Option Restricted.Profile) (same : s.Alike (Msg.A
   obtain ⟨new,left⟩ := took_any (check := c) (account := account) profile quiet deaf ready tell kept
   have all : (intake profile account c s i).state.queue.items.toList ++ (intake profile account c s i).retry =
       s.host.queue.items.toList ++ i.unread ++ new := left.order.trans (List.append_assoc ..).symm
-  have free (x) (mem : x ∈ (intake profile account c s i).state.queue.items.toList) : x.owner = none := by
+  have free (x) (mem : x ∈ (intake profile account c s i).state.queue.items.toList) :
+      Commands.live (intake profile account c s i).state.route.session x.owner = true := by
     have mem := all ▸ List.mem_append_left _ mem
-    exact (List.mem_append.mp mem).elim (free x) (left.free x)
+    rw [(intake_shows profile account c s i).2]
+    exact (List.mem_append.mp mem).elim (free x) fun mem => by rw [left.free x mem]; rfl
   have timely : Timely s.model.shown.field
       (waiting (intake profile account c s i).state ((intake profile account c s i).retry ++ later)) := by
     unfold waiting
@@ -861,10 +882,16 @@ theorem taken_level (profile : Option Restricted.Profile) (same : s.Alike (Msg.A
       exact fun field s eq => absurd eq (plain x own field s)
   have moved := intake_level (c := c) (d := d) (account := account) profile same shown quiet deaf ready ready' tell tell' inputs
     kept kept' rest plain timely current current' before
-  have free' (y) (mem : y ∈ (intake profile account d t j).state.queue.items.toList) : y.owner = none := by
+  have free' (y) (mem : y ∈ (intake profile account d t j).state.queue.items.toList) :
+      Commands.live (intake profile account d t j).state.route.session y.owner = true := by
     obtain ⟨n,at_⟩ := List.getElem?_of_mem mem
     have small := out.state.queue.1 ▸ (List.getElem?_eq_some_iff.mp at_).1
-    exact (out.state.queue.2 n _ _ (List.getElem?_eq_getElem small) at_).owner.symm.trans (free _ (List.getElem_mem small))
+    have one := free _ (List.getElem_mem small)
+    rw [(out.state.queue.2 n _ _ (List.getElem?_eq_getElem small) at_).owner] at one
+    revert one
+    cases y.owner with
+    | none => exact id
+    | some a => unfold Commands.live; dsimp only; rw [out.state.route.session.owner]; exact id
   have timely' : Timely t.model.shown.field
       (waiting (intake profile account d t j).state ((intake profile account d t j).retry ++ later')) :=
     shown ▸ timely.alike (pending_pairs (out.state.queue.append (out.retry.append rest)))

@@ -10575,4 +10575,132 @@ end
 
 end Restricted.Scoped
 
+/-! ## What a publication leaves besides the windows (review/PLAN.md §4b.turn) -/
+
+namespace History
+
+/-- Where the inputs come from that wait after a publication. -/
+def Leftover (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (x : Owner × HostInput μ ρ) : Prop :=
+  x.2 = .pump ∨
+  (∃ y ∈ (selection p m).2.2.1.toList, x = (y.1.owner,.retry (paint mode (selection p m).2.2.2.isSome
+    (m.changed && (selection p m).2.2.2.isNone) (windowSubs · (publicationSubs p m (selection p m).2.1 (selection p m).2.2.2)) y).retry)) ∨
+  ∃ w, m.state.windows[x.1]? = some w ∧ x.2 = .retry (Runtime.shutdown w).retry
+
+private theorem again_posted {o : Owner} {post : Runtime.Publication Unit μ lim} {x : Owner × HostInput μ ρ}
+    (mem : x ∈ (again o post).toList) : x.2 = .pump ∨ x = (o,.retry post.retry) := by
+  unfold again at mem
+  repeat' split at mem
+  all_goals first
+    | (cases List.mem_singleton.mp mem; exact .inr rfl)
+    | (cases List.mem_singleton.mp mem; exact .inl rfl)
+    | cases mem
+
+/-- **What a publication leaves besides the windows.** Each input that waits is a messageless one or brings back what a
+published or a closed window could not place. If no command waited, none waits. The subscriptions stay or are the ones of the
+publication. -/
+theorem publication_leaves (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (m : Machine σ μ ε ρ lim) (a : Output μ ε) (busy : publicationIdle m = false) :
+    let next := (publication profile mode p m a).1
+    (∀ x ∈ next.todo, Leftover mode p m x) ∧ (m.waiting = [] → next.waiting = []) ∧
+      (next.state.subscriptions = m.state.subscriptions ∨
+        next.state.subscriptions = publicationSubs p m (selection p m).2.1 (selection p m).2.2.2) := by
+  intro next
+  have flushed (n : Machine σ μ ε ρ lim) (b : Output μ ε) : (flushCommands profile n b).1.state.subscriptions =
+      n.state.subscriptions ∧ (n.waiting = [] → (flushCommands profile n b).1.waiting = []) := by
+    cases profile with
+    | none =>
+      dsimp only [flushCommands]
+      rw [flush_eq]
+      obtain ⟨_,_,ran,_⟩ := issueAll_ran n.serializeClipboard ⟨n.state,n.clipboard,b⟩ n.waiting
+      refine ⟨ran.subs,fun none_ => ?_⟩
+      rw [none_]; rfl
+    | some cfg =>
+      dsimp only [flushCommands]
+      rw [Restricted.checkedFlush_eq]
+      obtain ⟨_,_,_,ran,_⟩ := Restricted.issue_ran cfg.policy n.serializeClipboard ⟨n.state,n.clipboard,b⟩ n.waiting
+      refine ⟨ran.subs,fun none_ => ?_⟩
+      rw [none_]; rfl
+  have gone (os : List Owner) (b : Posting μ ε ρ lim) (h : ∀ x ∈ b.todo, Leftover mode p m x) :
+      ∀ x ∈ (os.foldl (Posting.remove m.state.windows) b).todo, Leftover mode p m x := by
+    induction os generalizing b with
+    | nil => exact h
+    | cons o os ih =>
+      refine ih _ ?_
+      unfold Posting.remove
+      split
+      · exact h
+      · rename_i w there
+        have : ∀ x ∈ (b.add o (Runtime.shutdown w)).todo, Leftover mode p m x := by
+          intro x mem
+          rcases List.mem_append.mp mem with mem | mem
+          · rcases again_posted mem with pump | rfl
+            · exact .inl pump
+            · exact .inr (.inr ⟨w,there,rfl⟩)
+          · exact h x mem
+        dsimp only
+        split <;> exact this
+  have shown (xs : List (Slot μ × WindowState μ lim)) (own : ∀ y ∈ xs, y ∈ (selection p m).2.2.1.toList)
+      (b : Posting μ ε ρ lim) (h : ∀ x ∈ b.todo, Leftover mode p m x) :
+      ∀ x ∈ (xs.foldl (Posting.show mode (selection p m).2.2.2.isSome (m.changed && (selection p m).2.2.2.isNone)
+        (windowSubs · (publicationSubs p m (selection p m).2.1 (selection p m).2.2.2))) b).todo, Leftover mode p m x := by
+    induction xs generalizing b with
+    | nil => exact h
+    | cons y xs ih =>
+      refine ih (fun z mem => own z (.tail _ mem)) _ ?_
+      have : ∀ x ∈ (b.add y.1.owner (paint mode (selection p m).2.2.2.isSome (m.changed && (selection p m).2.2.2.isNone)
+          (windowSubs · (publicationSubs p m (selection p m).2.1 (selection p m).2.2.2)) y)).todo, Leftover mode p m x := by
+        intro x mem
+        rcases List.mem_append.mp mem with mem | mem
+        · rcases again_posted mem with pump | rfl
+          · exact .inl pump
+          · exact .inr (.inl ⟨y,own y (.head _),rfl⟩)
+        · exact h x mem
+      unfold Posting.show
+      dsimp only
+      split <;> exact this
+  have all (out : Output μ ε) := shown _ (fun _ mem => mem) _ (gone (selection p m).2.1.removed {out} (by simp))
+  simp only [Array.foldl_toList] at all
+  unfold publicationIdle at busy
+  revert next
+  unfold publication
+  rw [busy]
+  simp only [Bool.false_eq_true,↓reduceIte]
+  unfold publishWith
+  change (_ ∧ _ ∧ _)
+  unfold publicationSubs selection at all ⊢
+  generalize decide p m = r at all ⊢
+  obtain ⟨ws,delta,slots,failed⟩ := r
+  dsimp only at all ⊢
+  generalize (if (m.state.stopping || delta.slots.isEmpty) = true then [] else
+    if (m.changed && failed.isNone || !m.added.isEmpty) = true then
+      Sub.resolve (fun _ => false) (p.subscriptions m.state.model)
+    else m.state.subscriptions) = subs at all ⊢
+  generalize hb : (if (m.changed && failed.isNone || (m.state.stopping || delta.slots.isEmpty) ||
+    !m.added.isEmpty) = true then register m.state subs else (m.state,[])) = base
+  have heard : base.1.subscriptions = m.state.subscriptions ∨ base.1.subscriptions = subs := by
+    rw [← hb]
+    split
+    · exact .inr rfl
+    · exact .inl rfl
+  obtain ⟨base,errs⟩ := base
+  dsimp only at heard ⊢
+  generalize ({a with
+    removed := if m.added.isEmpty then delta.removed else []
+    added := m.added.filter delta.state.live ++ delta.added
+    errors := a.errors ++ (failed.toList ++ errs).toArray} : Output μ ε) = out
+  have all := all out
+  generalize Array.foldl _ _ _ = done at all ⊢
+  have todo : ∀ x ∈ done.todo.reverse, Leftover mode p m x := fun x mem => all x (List.mem_reverse.mp mem)
+  split
+  · split
+    · exact ⟨todo,id,heard⟩
+    split
+    · exact ⟨fun x mem => by cases List.mem_singleton.mp mem; exact .inl rfl,id,heard⟩
+    · refine ⟨fun x mem => todo x (by rw [flush_todo] at mem; exact mem),fun none_ => (flushed _ _).2 none_,?_⟩
+      rw [(flushed _ _).1]
+      exact heard
+  · exact ⟨todo,id,heard⟩
+
+end History
+
 end LeanGtk.Windows

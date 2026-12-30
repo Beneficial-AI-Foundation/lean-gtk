@@ -93,7 +93,7 @@ def login_step_level : Prop :=
     Host.InputAlike (Login.Msg.Alike lim) v.host.route w.host.route i j → Login.Kept v.host.route i →
     Login.Kept w.host.route j → Pairs (Host.Pending.Alike (Login.Msg.Alike lim)) later later' →
     (∀ x ∈ later, x.message.Plain) → Login.Timely m.state.model.shown.field (Login.waiting v.host i.unread) →
-    Login.Unowned v.host i.unread → Login.Current m.state.model v.host i.unread → Login.Current n.state.model w.host j.unread →
+    Login.Arrives v.host i.unread → Login.Current m.state.model v.host i.unread → Login.Current n.state.model w.host j.unread →
     Login.level m.state.model v.host (i.unread ++ later) = Login.level n.state.model w.host (j.unread ++ later') →
       let x := Login.taken profile account c (m.single v) i drive
       let y := Login.taken profile account d (n.single w) j drive
