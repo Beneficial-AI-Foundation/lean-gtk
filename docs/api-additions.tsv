@@ -18548,3 +18548,11 @@ LeanGtk.Tree.Lined	LeanGtk.Lined.of_join
 LeanGtk.Tree.Lined	LeanGtk.Lined.of_singleLine
 LeanGtk.Tree.Lined	LeanGtk.Lined.singleLine
 LeanGtk.Tree.Lined	LeanGtk.Lined.slice
+LeanGtk.Backend.Authentication.Hold	LeanGtk.Authentication.Hold.run_armed
+LeanGtk.Backend.Authentication.Hold	LeanGtk.Authentication.Hold.start
+LeanGtk.Backend.Wayland.Loop	LeanGtk.Wayland.Loop.State.holding
+LeanGtk.Backend.Wayland.HoldHistory	LeanGtk.Wayland.Backend.History.Call.keys
+LeanGtk.Backend.Wayland.HoldHistory	LeanGtk.Wayland.Backend.History.Reached
+LeanGtk.Backend.Wayland.HoldHistory	LeanGtk.Wayland.Backend.History.Reached.call
+LeanGtk.Backend.Wayland.HoldHistory	LeanGtk.Wayland.Backend.History.Reached.keys
+LeanGtk.Backend.Wayland.HoldHistory	LeanGtk.Wayland.Backend.History.Reached.refl
