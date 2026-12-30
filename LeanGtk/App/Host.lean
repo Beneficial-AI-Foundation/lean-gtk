@@ -379,6 +379,13 @@ def close (cfg : Config μ lim) (s : State μ lim) : Output μ lim :=
   let commands := {cancelled with timers := {}, effects := [], effectsBound := by simp}
   { routed (arm {s with commands} []) r with cancelTasks := all }
 
+/-- Take the view away (`Route.withdraw`). The tasks of its views are given up. The window keeps its subscriptions, its timers
+and its other tasks. The messages `first` go before those of the departing views. -/
+def withdraw (cfg : Config μ lim) (s : State μ lim) (first : List μ := []) : Output μ lim :=
+  let r := Route.withdraw (routing cfg []) s.route
+  let (commands,dead) := Commands.cancelDead r.state.session s.commands
+  {routed {s with commands} {r with emissions := Route.plain first ++ r.emissions} with cancelTasks := dead}
+
 /-- Take the earliest wake for due work, the next continuous frame, or a
 pending gesture timeout. Timers alone do not request immediate painting. -/
 def plan (cfg : Config μ lim) (subs : List (Sub μ)) (s : State μ lim)
@@ -1006,6 +1013,42 @@ theorem close_tags (cfg : Config μ lim) (s : State μ lim) : (close cfg s).stat
   simp only [close,arm]
   split <;> exact ⟨id,fun _ no => nomatch no⟩
 
+/-! ### A view that is taken away
+
+For the router this is the end of a window, except for what it knows about the keys and buttons that are down. -/
+
+/-- The clock and the activation stay. -/
+theorem withdraw_now (cfg : Config μ lim) (s : State μ lim) (first : List μ) :
+    (withdraw cfg s first).state.clock.now = s.clock.now ∧ (withdraw cfg s first).state.route.activation = s.route.activation := ⟨rfl,rfl⟩
+
+/-- No tree is left, and every lifetime has ended. -/
+theorem withdraw_route (cfg : Config μ lim) (s : State μ lim) (first : List μ) :
+    (withdraw cfg s first).state.route.root = none ∧
+      (withdraw cfg s first).state.route.session = (Lifecycle.step s.route.session none).1 := ⟨rfl,rfl⟩
+
+/-- For the monitor of protected actions it is one observation without a pointer. -/
+theorem withdraw_watch (cfg : Config μ lim) (s : State μ lim) (first : List μ) :
+    (withdraw cfg s first).state.route.watch =
+      Route.seen (routing cfg []) (Route.context (routing cfg []) s.route) s.route.activation.now
+        s.route.watch none := Route.close_watch (routing cfg []) s.route
+
+/-- Nothing is held, and no editor is left. -/
+theorem withdraw_grab (cfg : Config μ lim) (s : State μ lim) (first : List μ) :
+    (withdraw cfg s first).state.route.grab = none ∧ (withdraw cfg s first).state.route.editor = none := ⟨rfl,rfl⟩
+
+/-- There is no editor, and the router knows that the next view is due. -/
+theorem withdraw_tags (cfg : Config μ lim) (s : State μ lim) (first : List μ) : (withdraw cfg s first).state.route.Tags s.route :=
+  ⟨fun _ => rfl,fun _ no => nomatch no⟩
+
+/-- What waits afterwards: what waited before, then `first`, then the messages of the departing views. -/
+theorem withdraw_order (cfg : Config μ lim) (s : State μ lim) (first : List μ) :
+    (withdraw cfg s first).state.queue.items.toList ++ (withdraw cfg s first).retry =
+      s.queue.items.toList ++ first.map ({message := ·}) ++
+        (Route.close (routing cfg []) s.route).emissions.map fun x => ⟨x.1,none,x.2⟩ := by
+  refine (offer_order _ _).trans ?_
+  simp only [Route.plain,List.map_append,List.map_map,List.append_assoc]
+  rfl
+
 /-! ## Where the messages of the host come from (review/PLAN.md §4b.inv)
 
 The same as in the router, for one run alone: `P` holds for every kept handler and `Q` for every message
@@ -1241,6 +1284,21 @@ theorem close_says [Unicode.LineEndsAlone] (given : cfg.routing.Gives Q) (gives 
     (Route.close_seated _ _)
   unfold close
   exact out
+
+theorem withdraw_says [Unicode.LineEndsAlone] (given : cfg.routing.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim}
+    (h : s.Every P Q) {first : List μ} (news : ∀ m ∈ first, Q m) : (withdraw cfg s first).Says P Q := by
+  have closed := Route.close_says (routing_gives (subs := []) given (by simp)) gives h.1.1
+  let r := Route.withdraw (routing cfg []) s.route
+  have out : Route.Output.Says P Q {r with emissions := Route.plain first ++ r.emissions} := by
+    refine ⟨closed.1,fun m mem => ?_⟩
+    simp only [Route.Output.messages,List.map_append,List.mem_append,Route.plain,List.map_map] at mem
+    rcases mem with new | old
+    · exact news m (by simpa [Function.comp_def] using new)
+    · exact closed.2 m old
+  have seat : r.state.Seated := ⟨fun no => (nomatch no),fun no => (nomatch no)⟩
+  have kept : State.Every P Q {s with commands := (Commands.cancelDead r.state.session s.commands).1} := h
+  have := routed_says kept out seat
+  exact this
 
 theorem taskDone_says {s : State μ lim} (h : s.Every P Q) (id : TaskId) {m : μ} (new : Q m) :
     (taskDone s id m).Says P Q := by

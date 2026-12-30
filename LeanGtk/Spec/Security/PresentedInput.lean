@@ -11,9 +11,9 @@ import LeanGtk.Spec.Security.SecureActions
 /-! # Input against the last published view (Plan.md §4.6 H-1, §4.7 V-5, V-10, review/PLAN.md §6)
 
 `Presented.Screen` is what a window lifetime shows after a list of real entries. It is replayed from
-the published views and from the ends, and never read from the router. So these statements compare
-two independent things. A lifetime can have no view: before the first one, if the first one failed,
-and after its end.
+the published views, the withdrawn ones and the ends, and never read from the router. So these statements compare
+two independent things. A lifetime can have no view: before the first one, if the first one failed, after its view was
+withdrawn (`presentation_withdrawn`), and after its end.
 
 `Presented.Watch` is what the monitor of protected actions must have been told after the same entries:
 one sample for each accepted event of the pointer, each published view and the end, and a reset where
@@ -28,7 +28,7 @@ open Presented
 /-- PRIMARY SPEC
 H-1, V-5, V-10. In every initialized run of a set of windows, started without a profile or with one whose clipboard is
 allowed by class alone, each stored window routes input against the last view that was published in its lifetime: the
-same tree with its layout, and the lifetimes registered with it. If there was none, or if the window has ended, then
+same tree with its layout, and the lifetimes registered with it. If there was none, or if it was withdrawn or the window has ended, then
 the router has no tree. A failed view, a refused declaration, a rejected call, a retry and every change of the host
 between two inputs are entries of such a run. The default restricted launch, with a grant for each transfer, is in
 `scoped_last_publication`. -/
@@ -73,7 +73,7 @@ def route_last_publication_hosts : Prop :=
 
 /-- PRIMARY SPEC
 V-5, V-10. The replayed screen is a function of the entries. A view on it was published by exactly
-one place in the run, and no later entry published another one or ended the window. The view was
+one place in the run, and no later entry published another one, withdrew it or ended the window. The view was
 built from the declaration, model and geometry that the publisher got there. Its scale is that of the
 state it was drawn from, and in full screen its constraints are the room below the bar. A scale that
 is staged later, or a resize whose view failed, does not change them. -/
@@ -101,8 +101,8 @@ def last_publication_witness : Prop :=
 H-1, V-5. What cannot change the presentation. An input keeps the tree and the registered lifetimes,
 whether it scrolls, types, advances an animation, stages a scale, writes local state or is refused.
 Only an event of the display can change the monitor of protected actions there. A publisher without a
-new view keeps all three, unless it ends the window, and then no tree is left. That covers a view
-that failed, a waiting retry and an idle turn. The same holds for each address of a set of windows. -/
+new view keeps all three, with two exceptions: it ends the window, or it withdraws the view. Then no tree is left and
+every lifetime has ended. `presentation_withdrawn` says when a view is withdrawn. That covers a view that failed, a waiting retry and an idle turn. The same holds for each address of a set of windows. -/
 def presentation_steps : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ),
     (∀ (s : Runtime.State σ μ lim) (i : HostInput μ ρ) (cs : List (Cmd μ ε)),
@@ -112,10 +112,10 @@ def presentation_steps : Prop :=
     (∀ (incoming : Host.Output μ lim) (w : Runtime.Work σ μ ε lim),
       let post := Runtime.publish mode p incoming w
       post.published = false →
-        Runtime.Unpublished (incoming.retry.isEmpty && w.state.ending) w.state post.state) ∧
+        Runtime.Unpublished (incoming.retry.isEmpty && w.state.ending || post.withdrawn) w.state post.state) ∧
     (∀ (s : Runtime.State Unit μ lim) (w : WindowSpec μ) (subs : List (Sub μ)),
       let post := Runtime.publishWindow mode s w subs
-      post.published = false → Runtime.Unpublished s.ending s post.state) ∧
+      post.published = false → Runtime.Unpublished (s.ending || post.withdrawn) s post.state) ∧
     (∀ profile (m : Windows.Machine σ μ ε ρ lim) o,
       let n := (Windows.History.staged profile mode p m).1
       Windows.History.Steady n.state.windows[o]? m.state.windows[o]? ∧
@@ -124,9 +124,39 @@ def presentation_steps : Prop :=
             (m.state.windows[o]?).map (·.host.route.gate)))
 
 /-- PRIMARY SPEC
+X-6, V-5, H-1. When a view is withdrawn, exactly: nothing waits and the window is not to end, a view had to be drawn and
+was not, and the view on the screen has outlived a secret field. That means that a new declaration is due, that the tree
+of the new view could be made, and that a secret field of the old tree has no secret field with its identity there. If
+already the tree cannot be made, for example because a component fails, nobody knows which fields are left, and the old
+view stays. Afterwards the window has no tree, no text of a field with its history, nothing held and no focus, and only the
+picture stays on the screen. The window is open and waits for its next view. Without a view nothing is withdrawn, so a
+view that fails again does it once. The statement is about the step of one window and about a window of a set. -/
+def presentation_withdrawn : Prop :=
+  (∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) (incoming : Host.Output μ lim)
+      (w : Runtime.Work σ μ ε lim),
+    let post := Runtime.publish mode p incoming w
+    (post.withdrawn = true ↔ incoming.retry = [] ∧ w.state.host.queue.items = #[] ∧ w.state.closed = false ∧
+      w.state.closing = false ∧ (w.state.dirty || w.state.cfg.target.force) = true ∧ post.published = false ∧
+      w.state.outlived mode p = true) ∧
+    (post.withdrawn = true → w.state.Withdrawn post.state)) ∧
+  (∀ {μ : Type} {lim : Limits} (mode : Runtime.Mode μ) (s : Runtime.State Unit μ lim) (w : WindowSpec μ)
+      (subs : List (Sub μ)),
+    let post := Runtime.publishWindow mode s w subs
+    (post.withdrawn = true ↔ s.host.queue.items = #[] ∧ s.closed = false ∧ s.closing = false ∧
+      (s.dirty || s.cfg.target.force) = true ∧ post.published = false ∧
+      s.outlived mode (Runtime.windowProgram w subs) = true) ∧
+    (post.withdrawn = true → s.Withdrawn post.state)) ∧
+  (∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ) (s : Runtime.State σ μ lim),
+    s.outlived mode p = true ↔ s.renewal ≠ .done ∧ ∃ old new, s.tree = some old ∧
+      mode.prepare lim s.tree (p.scene s.model).content = .ok new ∧ ∃ i ∈ old.secrets, i ∉ new.secrets) ∧
+  ∀ {μ : Type} (r : Retained μ) (i : NodeId),
+    i ∈ r.secrets ↔ ((r.handlers.secretInput.isSome || r.props.accessibilityRole == some .secureField) = true ∧ r.id = i) ∨
+      ∃ c ∈ r.children, i ∈ c.secrets
+
+/-- PRIMARY SPEC
 H-1, H-8. The faster ways to deliver input keep the same claim. From any state whose router presents a
 known screen, a batch of native events that may be reduced, and a frame made from the newest of the
-waiting samples, publish one view, end the window or keep the presentation, exactly as replayed. -/
+waiting samples, publish one view, withdraw it, end the window or keep the presentation, exactly as replayed. -/
 def presentation_incremental : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ)
     (delivery : Coalesce.Mode) (s : Runtime.State σ μ lim) (cs : List (Cmd μ ε))
@@ -135,13 +165,13 @@ def presentation_incremental : Prop :=
       let incoming := Runtime.Input.dispatch delivery s raw
       let r := Runtime.Input.step delivery mode p s raw cs
       ∃ c, Runtime.Delivered mode p incoming.retry.isEmpty
-          (Runtime.update mode p s incoming cs).state r.2.published c ∧
+          (Runtime.update mode p s incoming cs).state r.2.published r.2.withdrawn c ∧
         (c.next screen).Holds r.1.host.route) ∧
     (∀ queue r, Runtime.Latency.step delivery mode p s queue cs = some r →
       ∃ t c, (t = s ∨ t = Runtime.Latency.interrupt s) ∧
         Runtime.Delivered mode p (Runtime.receiveInput p t r.held.event).retry.isEmpty
           (Runtime.update mode p t (Runtime.receiveInput p t r.held.event) cs r.held.event).state
-          r.output.published c ∧ (c.next screen).Holds r.state.host.route)
+          r.output.published r.output.withdrawn c ∧ (c.next screen).Holds r.state.host.route)
 
 /-- What a fresh hit means for one published view: `hit_geometry` and `hit_topmost` for its tree, and an
 owner whose lifetime is registered with it. -/
@@ -582,7 +612,7 @@ def scoped_last_publication : Prop :=
 /-- PRIMARY SPEC
 V-5, V-10. `last_publication_witness` for a scoped application. The replayed screen is a function of the
 entries. A view on it was published by exactly one place of the history, from the declaration, model and
-geometry that the publisher got there, and no later entry published another one or ended the window. -/
+geometry that the publisher got there, and no later entry published another one, withdrew it or ended the window. -/
 def scoped_publication_witness : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Profile) (p : Program σ μ ε ρ)
     (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) o

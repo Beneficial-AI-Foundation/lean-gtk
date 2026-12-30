@@ -184,7 +184,8 @@ def login_step_run : Prop :=
 
 /-- PRIMARY SPEC
 X-6, C-5. **The publication of a window.** At the end of a turn the publisher draws a window, or gives it only a new
-focus, or keeps the old view because the declaration was refused, or ends the window (`History.paint`). Two windows differ
+focus, or keeps the old view because the declaration was refused, or withdraws it because a password field is gone and the new
+view cannot be drawn, or ends the window (`History.paint`). Two windows differ
 in the private text alone, and so do their declarations. Then the publisher does the same with both:
 * Nobody can tell the two results apart: the same picture and title, the same focus and errors, the same tasks to cancel, and
   equally many messages of views that come or go, which differ in the private text alone.

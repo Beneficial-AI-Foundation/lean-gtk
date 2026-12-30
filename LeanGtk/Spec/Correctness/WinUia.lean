@@ -21,14 +21,18 @@ def win_uia_asked : Prop :=
 /-- PRIMARY SPEC
 X-1. After a new picture the shim gets a new tree, or an empty one with the reason. So a screen reader
 never reads a tree that is older than the picture: whenever the program has been asked for a
-tree, is not closing and has shown a new picture, the tree for the shim was made from this picture. -/
+tree, is not closing and has shown a new picture, the tree for the shim was made from this picture. If the window
+has no view any more, because it was withdrawn (`presentation_withdrawn`), the shim gets an empty tree. -/
 def win_uia_fresh : Prop :=
-  ∀ (σ μ : Type) (lim : Limits) (s n : Uia.State lim) (rt : Runtime.State σ μ lim) broken,
+  (∀ (σ μ : Type) (lim : Limits) (s n : Uia.State lim) (rt : Runtime.State σ μ lim) broken,
     s.wanted = true → rt.closed = false → rt.closing = false → rt.front.isSome = true →
     s.follow rt true = .ok (n, broken) →
       (broken = none ∧ n.shown = true ∧
         ∃ tree, s.snapshot.prepare rt = .ok (n.snapshot, tree) ∧ n.publication = some tree) ∨
-      (broken.isSome = true ∧ n.shown = false ∧ ∀ tree, n.publication = some tree → tree.rows = #[])
+      (broken.isSome = true ∧ n.shown = false ∧ ∀ tree, n.publication = some tree → tree.rows = #[])) ∧
+  ∀ (σ μ : Type) (lim : Limits) (s n : Uia.State lim) (rt : Runtime.State σ μ lim) broken,
+    s.wanted = true → rt.host.route.root = none → s.follow rt false = .ok (n, broken) →
+      n.shown = false ∧ ∀ tree, n.publication = some tree → tree.rows = #[]
 
 /-- PRIMARY SPEC
 X-8. What a screen reader does goes the same way as everywhere else: the message or the new focus is

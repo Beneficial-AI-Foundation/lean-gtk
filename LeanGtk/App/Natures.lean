@@ -73,7 +73,7 @@ private theorem proceed_natures (group : R {kind := .group})
     intro v shown
     cases c with
     | kept => exact old.2 v shown
-    | ended => cases shown
+    | withdrawn | ended => cases shown
     | drawn x =>
       cases shown
       split at did

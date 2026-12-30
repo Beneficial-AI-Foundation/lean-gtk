@@ -152,7 +152,7 @@ theorem WindowAlike.ready {v w : Windows.WindowState Msg lim} (same : WindowAlik
   exact {
     cfg := rest (·.cfg), animation := rest (·.animation), transitions := rest (·.transitions)
     front := rest (·.front), tree, title := rest (·.title), scrollFix := rest (·.scrollFix), queue
-    closed := rest (·.closed), closing := rest (·.closing), dirty := rest (·.dirty)
+    closed := rest (·.closed), closing := rest (·.closing), dirty := rest (·.dirty), renewal := rest (·.renewal)
     route := ⟨⟨route.ids,route.frame,route.births⟩,root,congrArg (fun s => s.scrollTo) route.rest,
       congrArg (fun s => s.barDrag) route.rest⟩ }
 

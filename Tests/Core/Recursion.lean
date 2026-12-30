@@ -693,13 +693,15 @@ private def tree : List (String × Bound) := [
   ("Node.mixed",.statement),("Node.overridesAt",.statement),("Node.propagate",.replaced),
   ("PaintedTree.compile",.levels),("PaintedTree.prepare",.levels),("Reconcile.atPath",.levels),
   ("Retained.buildAt",.levels),("Retained.count",.statement),("Retained.cover",.statement),
+  ("Retained.secretsOnto",.levels),
   ("Retained.shape",.levels),
   ("Spans.layered",.levels),("Spans.run",.levels),
   ("Transactions.collect",.levels),("Transactions.presented",.statement),("Transitions.entering",.levels),
   ("Transitions.scan",.levels),("TreeArena.pack",.levels)]
 
 private def app : List (String × Bound) := [
-  ("LaidOut.veil",.statement),("Latency.play",.statement),("Login.changes",.statement),("Node.veil",.statement),
+  ("LaidOut.veil",.statement),("Latency.play",.statement),("Login.changes",.statement),("Login.stripped",.statement),
+  ("Node.veil",.statement),
   ("Retained.veil",.statement),
   ("Route.dealt",.statement),("Route.tellKeys",.replaced),
   ("Runtime.needsCapture",.levels),("ScrollMotion.install",.levels),("Storage.Memory.run",.bucket),

@@ -44,10 +44,13 @@ inductive Screen (μ : Type) (lim : Limits) where
   | blank
   /-- The last published view is on the screen. -/
   | shown (view : View μ lim)
+  /-- The view was withdrawn, because it still had a secret field that the program had given up, and the new view could not
+  be drawn. Its picture is still on the screen, but no tree is left. -/
+  | withdrawn (session : Lifecycle.Session μ)
   /-- The window has ended. No tree is left. -/
   | ended (session : Lifecycle.Session μ)
 
-/-- The last published view, unless there was none or the window has ended. -/
+/-- The last published view, unless there was none, it was withdrawn or the window has ended. -/
 def Screen.last? : Screen μ lim → Option (View μ lim)
   | .shown v => some v
   | _ => none
@@ -56,7 +59,7 @@ def Screen.last? : Screen μ lim → Option (View μ lim)
 def Screen.session : Screen μ lim → Lifecycle.Session μ
   | .blank => Lifecycle.empty
   | .shown v => v.session
-  | .ended s => s
+  | .withdrawn s | .ended s => s
 
 /-- What one turn did to a presentation. -/
 inductive Outcome (μ : Type) (lim : Limits) where
@@ -64,14 +67,25 @@ inductive Outcome (μ : Type) (lim : Limits) where
   | kept
   /-- A new view was published. -/
   | drawn (picture : Picture μ lim)
+  /-- The view was withdrawn. -/
+  | withdrawn
   /-- The window ended. -/
   | ended
 
-/-- A published view replaces the tree and advances the session by it. An end closes every lifetime.
+/-- What a turn without a published view did. -/
+def Outcome.quiet (ended withdrawn : Bool) : Outcome μ lim :=
+  if ended then .ended else if withdrawn then .withdrawn else .kept
+
+/-- It shows no picture. -/
+theorem Outcome.quiet_undrawn (ended withdrawn : Bool) (x : Picture μ lim) : Outcome.quiet ended withdrawn ≠ .drawn x := by
+  cases ended <;> cases withdrawn <;> nofun
+
+/-- A published view replaces the tree and advances the session by it. An end and a withdrawal close every lifetime.
 Nothing else does anything. -/
 def Outcome.next : Outcome μ lim → Screen μ lim → Screen μ lim
   | .kept,a => a
   | .drawn x,a => .shown {x with session := (Lifecycle.step a.session (some x.root.source)).1}
+  | .withdrawn,a => .withdrawn (Lifecycle.step a.session none).1
   | .ended,a => .ended (Lifecycle.step a.session none).1
 
 /-- The router presents exactly this: the same tree or none, with the same registered lifetimes. -/
@@ -97,7 +111,7 @@ theorem Screen.Holds.fresh {a : Screen μ lim} {r : Route.State μ lim α} (h : 
   obtain ⟨root,session⟩ := h
   simp only [freshHit,Route.context,root,session] at hit
   cases a with
-  | blank | ended _ => simp [Screen.last?] at hit
+  | blank | withdrawn _ | ended _ => simp [Screen.last?] at hit
   | shown v =>
     simp only [Screen.last?,Option.map_some,Option.bind_some,Grab.pick,Option.bind_eq_bind,
       Option.bind_eq_some_iff] at hit
@@ -143,7 +157,7 @@ theorem Replay.unique {ε κ β : Type} {Did : ε → κ → Prop} {next : κ �
 section
 variable {ε : Type} {Did : ε → Outcome μ lim → Prop} {entries : List ε} {a : Screen μ lim}
 
-/-- The view on the screen comes from one entry, and no later entry published a view or ended the
+/-- The view on the screen comes from one entry, and no later entry published a view, withdrew it or ended the
 window. So `last` in this file means the last one. -/
 theorem Replay.last {v : View μ lim} (h : Replay Did Outcome.next .blank entries a)
     (shown : a.last? = some v) :
@@ -166,7 +180,7 @@ theorem Replay.last {v : View μ lim} (h : Replay Did Outcome.next .blank entrie
     | drawn x =>
       cases shown
       exact ⟨es,e,[],a,rfl,prior,did,rfl,by simp⟩
-    | ended => contradiction
+    | withdrawn | ended => contradiction
 end
 
 end LeanGtk.Presented
@@ -232,13 +246,13 @@ theorem DrawsWindow.constraints {mode : Mode μ} {s : State Unit μ lim} {w : Wi
   split <;> rfl
 
 /-- The step of the presentation at the publisher, for a published view, an end and everything else. -/
-theorem Unpublished.holds {s post : State σ μ lim} {ended : Bool} {a : Screen μ lim}
-    (h : Unpublished ended s post) (prior : a.Holds s.host.route) :
-    (Outcome.next (if ended then .ended else .kept) a).Holds post.host.route := by
+theorem Unpublished.holds {s post : State σ μ lim} {ended withdrawn : Bool} {a : Screen μ lim}
+    (h : Unpublished (ended || withdrawn) s post) (prior : a.Holds s.host.route) :
+    (Outcome.next (.quiet ended withdrawn) a).Holds post.host.route := by
   unfold Unpublished at h
-  cases ended with
-  | false => exact prior.keep h.1
-  | true => exact ⟨h.1,by rw [h.2,prior.2]; rfl⟩
+  cases ended <;> cases withdrawn
+  · exact prior.keep h.1
+  all_goals exact ⟨h.1,by rw [h.2,prior.2]; rfl⟩
 
 /-- The step of the presentation at an installed view. -/
 theorem installed {a : Screen μ lim} {s post : State σ μ lim} {x : Picture μ lim}
@@ -249,33 +263,39 @@ theorem installed {a : Screen μ lim} {s post : State σ μ lim} {x : Picture μ
   ⟨root,by rw [session,prior.2]; rfl⟩
 
 /-- What one budget of a single window did, from the state that its publisher got and the report
-whether a view was published. `idle` says that no native input waits for a view. The picture comes
+whether a view was published or withdrawn. `idle` says that no native input waits for a view. The picture comes
 from the state before the publication. -/
 inductive Delivered (mode : Mode μ) (p : Program σ μ ε ρ) (idle : Bool) (s : State σ μ lim)
-    (published : Bool) : Outcome μ lim → Prop where
-  | drawn {x} : published = true → Draws mode p s x → Delivered mode p idle s published (.drawn x)
-  | ended : published = false → (idle && s.ending) = true → Delivered mode p idle s published .ended
-  | kept : published = false → (idle && s.ending) = false → Delivered mode p idle s published .kept
+    (published withdrawn : Bool) : Outcome μ lim → Prop where
+  | drawn {x} : published = true → Draws mode p s x → Delivered mode p idle s published withdrawn (.drawn x)
+  | ended : published = false → (idle && s.ending) = true → Delivered mode p idle s published withdrawn .ended
+  | withdrawn : published = false → (idle && s.ending) = false → withdrawn = true →
+      Delivered mode p idle s published withdrawn .withdrawn
+  | kept : published = false → (idle && s.ending) = false → withdrawn = false →
+      Delivered mode p idle s published withdrawn .kept
+
+/-- With a published view it drew one, and without one it did what the reports say. -/
+theorem Delivered.cases {mode : Mode μ} {p : Program σ μ ε ρ} {idle published withdrawn : Bool} {s : State σ μ lim}
+    {c : Outcome μ lim} (did : Delivered mode p idle s published withdrawn c) :
+    (published = true → ∃ x, c = .drawn x) ∧ (published = false → c = .quiet (idle && s.ending) withdrawn) := by
+  cases did with
+  | drawn yes => exact ⟨fun _ => ⟨_,rfl⟩,fun no => absurd (yes.symm.trans no) Bool.noConfusion⟩
+  | ended no over => exact ⟨fun yes => absurd (yes.symm.trans no) Bool.noConfusion,fun _ => by rw [over]; rfl⟩
+  | withdrawn no stays gone =>
+    exact ⟨fun yes => absurd (yes.symm.trans no) Bool.noConfusion,fun _ => by rw [stays,gone]; rfl⟩
+  | kept no stays here =>
+    exact ⟨fun yes => absurd (yes.symm.trans no) Bool.noConfusion,fun _ => by rw [stays,here]; rfl⟩
 
 /-- It did one thing. -/
-theorem Delivered.unique {mode : Mode μ} {p : Program σ μ ε ρ} {idle published : Bool}
-    {s : State σ μ lim} {c d : Outcome μ lim} (h : Delivered mode p idle s published c)
-    (k : Delivered mode p idle s published d) : c = d := by
-  cases h with
-  | drawn pub x =>
-    cases k with
-    | drawn _ y => exact congrArg _ (x.unique y)
-    | ended no | kept no => rw [pub] at no; contradiction
-  | ended no over =>
-    cases k with
-    | drawn pub => rw [pub] at no; contradiction
-    | ended => rfl
-    | kept _ open' => rw [over] at open'; contradiction
-  | kept no open' =>
-    cases k with
-    | drawn pub => rw [pub] at no; contradiction
-    | ended _ over => rw [over] at open'; contradiction
-    | kept => rfl
+theorem Delivered.unique {mode : Mode μ} {p : Program σ μ ε ρ} {idle published withdrawn : Bool}
+    {s : State σ μ lim} {c d : Outcome μ lim} (h : Delivered mode p idle s published withdrawn c)
+    (k : Delivered mode p idle s published withdrawn d) : c = d := by
+  cases pub : published with
+  | false => exact (h.cases.2 pub).trans (k.cases.2 pub).symm
+  | true =>
+    obtain ⟨x,rfl⟩ := h.cases.1 pub
+    obtain ⟨y,rfl⟩ := k.cases.1 pub
+    cases h with | drawn _ a => cases k with | drawn _ b => exact congrArg _ (a.unique b)
 
 /-- One budget from any state with a known presentation, for any routed input that kept it. This is
 the induction step for every way to deliver input: the ordinary one, a reduced batch, and a late
@@ -285,7 +305,7 @@ theorem turn_presented (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ 
     (prior : a.Holds s.host.route) (shows : Route.Shows incoming.state.route s.host.route) :
     let w := update mode p s incoming cs e
     let r := finish incoming w (publish mode p incoming w)
-    ∃ c, Delivered mode p incoming.retry.isEmpty w.state r.2.published c ∧
+    ∃ c, Delivered mode p incoming.retry.isEmpty w.state r.2.published r.2.withdrawn c ∧
       (c.next a).Holds r.1.host.route := by
   intro w r
   let post := Runtime.publish mode p incoming w
@@ -297,9 +317,12 @@ theorem turn_presented (mode : Mode μ) (p : Program σ μ ε ρ) (s : State σ 
     exact ⟨_,.drawn pub ⟨f,x,built,made,rfl⟩,installed staged root session⟩
   | false =>
     have kept := (publish_kept mode p incoming w pub).holds staged
-    cases over : incoming.retry.isEmpty && w.state.ending with
-    | true => rw [over] at kept; exact ⟨.ended,.ended pub over,kept⟩
-    | false => rw [over] at kept; exact ⟨.kept,.kept pub over,kept⟩
+    refine ⟨_,?_,kept⟩
+    change Delivered mode p _ _ post.published post.withdrawn _
+    cases over : incoming.retry.isEmpty && w.state.ending <;> cases gone : post.withdrawn
+    · exact .kept pub over rfl
+    · exact .withdrawn pub over rfl
+    all_goals exact .ended pub over
 
 /-- Pointer samples that one frame may skip never change what is presented, reduced or not. -/
 theorem Input.dispatch_shows (delivery : Coalesce.Mode) (s : State σ μ lim) (raw : List RawEvent) :
@@ -385,7 +408,7 @@ theorem Input.step_presented (delivery : Coalesce.Mode) (mode : Mode μ) (p : Pr
     let incoming := Input.dispatch delivery s raw
     let r := Input.step delivery mode p s raw cs
     ∃ c, Delivered mode p incoming.retry.isEmpty (update mode p s incoming cs).state
-        r.2.published c ∧ (c.next a).Holds r.1.host.route :=
+        r.2.published r.2.withdrawn c ∧ (c.next a).Holds r.1.host.route :=
   turn_presented mode p s _ cs _ prior (Input.dispatch_shows delivery s raw)
 
 /-- One budget from the newest of the waiting samples. If samples were skipped, the monitor of
@@ -396,14 +419,14 @@ theorem Latency.step_presented (delivery : Coalesce.Mode) (mode : Mode μ) (p : 
     {a : Screen μ lim} (prior : a.Holds s.host.route) :
     ∃ t c, (t = s ∨ t = Latency.interrupt s) ∧
       Delivered mode p (receiveInput p t r.held.event).retry.isEmpty
-        (update mode p t (receiveInput p t r.held.event) cs r.held.event).state r.output.published c ∧
+        (update mode p t (receiveInput p t r.held.event) cs r.held.event).state r.output.published r.output.withdrawn c ∧
       (c.next a).Holds r.state.host.route := by
   have plain (b : HostInput μ ρ) (rest : List (HostInput μ ρ))
       (eq : Latency.ordinary mode p s b rest cs = r) :
       ∃ t c, (t = s ∨ t = Latency.interrupt s) ∧
         Delivered mode p (receiveInput p t r.held.event).retry.isEmpty
           (update mode p t (receiveInput p t r.held.event) cs r.held.event).state
-          r.output.published c ∧ (c.next a).Holds r.state.host.route := by
+          r.output.published r.output.withdrawn c ∧ (c.next a).Holds r.state.host.route := by
     subst eq
     obtain ⟨c,did,holds⟩ := turn_presented mode p s (receiveInput p s b) cs b prior
       (receiveInput_shows p s b).1
@@ -432,7 +455,7 @@ def published (mode : Mode μ) (p : Program σ μ ε ρ) (e : Entry σ μ ε ρ 
 from the report whether a view was published. -/
 def Did (mode : Mode μ) (p : Program σ μ ε ρ) (e : Entry σ μ ε ρ lim) : Outcome μ lim → Prop :=
   Delivered mode p (receiveInput p e.prior e.input).retry.isEmpty (published mode p e)
-    e.output.published
+    e.output.published e.output.withdrawn
 
 /-- The presentation after these entries. It starts blank. -/
 abbrev Last (mode : Mode μ) (p : Program σ μ ε ρ) :
@@ -610,9 +633,10 @@ inductive Turned (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (t : Machine
       Runtime.DrawsWindow mode (offeredWindow (remodelled p t) x.2) x.1.window
         (heard p t x.1.window.key) picture →
       Turned mode p t o (.drawn picture)
-  /-- Its slot was not published. The window ends only if it was asked to and nothing waits. -/
+  /-- Its slot was not published. The window ends only if it was asked to and nothing waits, and its view is withdrawn only if
+  the publisher reports it. -/
   | undrawn {x} : slot? p t o = some x → (post mode p t x).published = false →
-      Turned mode p t o (if endsWindow (refused p t) (remodelled p t) x.2 then .ended else .kept)
+      Turned mode p t o (.quiet (endsWindow (refused p t) (remodelled p t) x.2) (post mode p t x).withdrawn)
   /-- It has a window but no slot any more: it was closed, or the program stopped declaring it. -/
   | removed : slot? p t o = none → (t.state.windows[o]?).isSome = true →
       Turned mode p t o .ended
@@ -664,7 +688,7 @@ theorem Turned.picture {mode : Runtime.Mode μ} {p : Program σ μ ε ρ} {t : M
   generalize same : Outcome.drawn picture = c at h
   cases h with
   | drawn slot pub made => cases same; exact ⟨_,slot,pub,made⟩
-  | undrawn _ _ => split at same <;> contradiction
+  | undrawn _ _ => exact (Outcome.quiet_undrawn _ _ _ same.symm).elim
   | removed _ _ | absent _ _ => contradiction
 
 /-- The claim about one address. A stored window presents its replayed screen. An address without a
@@ -771,7 +795,7 @@ theorem publication_presented (profile : Option Restricted.Profile) (mode : Runt
           · contradiction
         obtain ⟨u,stored',gone⟩ := departure_shows _ _ _ hit
         cases Option.some.inj (stored.symm.trans stored')
-        exact gone.holds prior
+        exact gone.holds (ended := true) (withdrawn := false) prior
       · rename_i none
         exact .inr (missing (lookup.trans none))
 

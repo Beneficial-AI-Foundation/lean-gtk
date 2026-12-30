@@ -134,7 +134,8 @@ H-4, H-8. What leaves a grab alone. Every input that is neither an event of the 
 it: answers of the clipboard, a staged scale, messages. Time keeps it too, with one exception. If the
 holder is a protected view and its press began `Limits.secureHold` ago or longer, then time ends the hold
 with one cancellation. That is measured on the input clock of the window. A publisher that shows no new view
-keeps it too, unless it ends the window. That covers a view that failed, a waiting retry, an idle turn and a repair of the focus. A
+keeps it too, unless it ends the window or withdraws the view (`presentation_withdrawn`), and then the holder gets one cancellation and
+nothing is held. That covers a view that failed, a waiting retry, an idle turn and a repair of the focus. A
 request for the focus keeps it as well. -/
 def grab_quiet : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (mode : Runtime.Mode μ),
@@ -155,10 +156,15 @@ def grab_quiet : Prop :=
     (∀ (incoming : Host.Output μ lim) (w : Runtime.Work σ μ ε lim), w.state.host.route.Anchored →
       let post := Runtime.publish mode p incoming w
       post.published = false → (incoming.retry.isEmpty && w.state.ending) = false →
-        post.state.host.route.grab = w.state.host.route.grab) ∧
+        if post.withdrawn then post.state.host.route.grab = none ∧ ∀ h, w.state.host.route.grab = some h →
+          Runtime.endedSent w.state = [⟨h.recipient,.cancel h.button⟩]
+        else post.state.host.route.grab = w.state.host.route.grab) ∧
     (∀ (s : Runtime.State Unit μ lim) (w : WindowSpec μ) (subs : List (Sub μ)), s.host.route.Anchored →
       let post := Runtime.publishWindow mode s w subs
-      post.published = false → s.ending = false → post.state.host.route.grab = s.host.route.grab) ∧
+      post.published = false → s.ending = false →
+        if post.withdrawn then post.state.host.route.grab = none ∧ ∀ h, s.host.route.grab = some h →
+          Runtime.endedSent s = [⟨h.recipient,.cancel h.button⟩]
+        else post.state.host.route.grab = s.host.route.grab) ∧
     ∀ {α : Type} (cfg : Route.Config μ lim α) (r : Route.State μ lim α) id,
       (Route.requestFocus cfg r id).state.grab = r.grab
 

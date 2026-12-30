@@ -121,20 +121,22 @@ private theorem restored_eq (s : Runtime.State σ μ lim) : s.restoredNews =
 theorem scale_resize_failed : Spec.scale_resize_failed := by
   intro μ lim back
   have kept {σ : Type} (s : Runtime.State σ μ lim) : back s s.keepView := by
-    refine ⟨rfl,rfl,rfl,?_⟩
+    refine ⟨rfl,rfl,rfl,[],fun _ => ⟨rfl,rfl⟩,?_⟩
     refine (Host.offer_order s.host _).trans ?_
-    rw [restored_eq]
+    rw [restored_eq,List.append_nil]
     rfl
   have same {σ : Type} {s : Runtime.State σ μ lim} {post : Runtime.Publication σ μ lim}
-      (h : post.state.cfg = s.keepView.state.cfg ∧
-        post.state.beforeScale = s.keepView.state.beforeScale ∧
-        post.state.front = s.keepView.state.front ∧
-        post.state.host.queue = s.keepView.state.host.queue ∧ post.retry = s.keepView.retry) :
-      back s post := by
-    obtain ⟨cfg,before,front,items,rest⟩ := h
-    have := kept s
-    simp only [back,cfg,before,front,items,rest] at this ⊢
-    exact this
+      (h : Runtime.Failed s post) : back s post := by
+    obtain ⟨cfg,scale,_,_,_,order⟩ := kept s
+    obtain ⟨more,waits⟩ := h.waits
+    refine ⟨(congrArg (·.context) h.cfg).trans cfg,h.scale.trans scale,h.picture,more,fun stays => ?_,?_⟩
+    · obtain ⟨front,queue,retry⟩ := h.kept stays
+      rw [queue,retry] at waits
+      exact ⟨List.append_cancel_left (waits.trans (List.append_nil _).symm),front⟩
+    · rw [← waits]
+      refine congrArg (· ++ more) ((Host.offer_order s.host _).trans ?_)
+      rw [restored_eq]
+      rfl
   exact ⟨fun σ ε ρ mode p incoming w retry queue closed closing due failed =>
       same (Runtime.publish_failed mode p incoming w retry queue closed closing due failed),
     fun mode s w subs queue closed closing due failed =>

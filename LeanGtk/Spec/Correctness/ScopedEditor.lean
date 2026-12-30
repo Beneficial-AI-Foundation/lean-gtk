@@ -42,7 +42,8 @@ clipboard transfer. The editor of a secret that began with an old view does not 
 or its router has the mark `behind`.
 2. A turn without a view of this window does not remove that mark, and each editor of one line keeps its own mark. An editor
 that is made in this turn is marked if the view was out of date before it. The same is true for the input of a turn that
-does draw the window.
+does draw the window. If the turn withdraws the view (`presentation_withdrawn`), then no editor is left at all, and the router
+waits for the next view.
 3. After a view that is new the router no longer takes the screen for out of date. If the editor of a secret was marked before
 the view, then the editor afterwards, if there is one for a secret, has just begun: with the text that the new view
 declares, the caret at its end, no selection, no history and no mark. -/
@@ -56,6 +57,8 @@ def scoped_editor_renewed : Prop :=
       w.host.route.root = none ∨ w.renewal = .done ∨ w.host.route.behind = true) ∧
     ∀ s, last.source? p cfg true = some s →
       (did .kept → ∀ v w, s.state.windows[o]? = some v → m.state.windows[o]? = some w → w.host.route.Tags v.host.route) ∧
+      (did .withdrawn → ∀ w, m.state.windows[o]? = some w →
+        w.host.route.root = none ∧ w.host.route.editor = none ∧ w.host.route.behind = true) ∧
       ∀ picture, did (.drawn picture) →
         ∃ t x w, Restricted.Scoped.Trail.offered? profile mode p s = some t ∧ History.slot? p t o = some x ∧
           m.state.windows[o]? = some w ∧

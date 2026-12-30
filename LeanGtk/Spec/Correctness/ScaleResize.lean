@@ -88,23 +88,25 @@ def scale_resize_window : Prop :=
       resizeNews list old new = resizeNews mine old new
 
 /-- PRIMARY SPEC
-V-5, V-10. If no view can be made with the new scale, the window keeps the view and the geometry that it
+V-5, V-10. If no view can be made with the new scale, the window keeps the picture and the geometry that it
 has, and the program is told the old logical size again, if it was told another one. So the size that a
 program heard last is the one for which its next view is laid out. The first part is about a step
 of the only window of a driver that tries to make a view and fails, the second about a window of a
 set, in full screen too. The third is about what a window of a set does when the program's list of
 windows is refused. A driver that stages the new scale on both sides, as those of
-macOS, Windows and Wayland do, restores the geometry itself, and then nothing is told here. -/
+macOS, Windows and Wayland do, restores the geometry itself, and then nothing is told here. The window keeps its view too, and tells nothing else,
+unless that view is withdrawn (`presentation_withdrawn`). Then the messages of its departing parts come last. -/
 def scale_resize_failed : Prop :=
   ∀ (μ : Type) (lim : Limits),
     let back {σ : Type} (s : Runtime.State σ μ lim) (post : Runtime.Publication σ μ lim) : Prop :=
       post.state.cfg.context = s.beforeScale.getD s.cfg.context ∧ post.state.beforeScale = none ∧
-      post.state.front = s.front ∧
+      post.state.front.map Runtime.Cache.toFront = s.front.map Runtime.Cache.toFront ∧
+      ∃ departures, (post.withdrawn = false → departures = [] ∧ post.state.front = s.front) ∧
       post.state.host.queue.items.toList ++ post.retry = s.host.queue.items.toList ++
         ((match s.beforeScale with
           | some old => if old.scale = s.cfg.context.scale then []
             else resizeNews s.subscriptions s.cfg.context.constraints old.constraints
-          | none => []).map ({message := ·}))
+          | none => []).map ({message := ·})) ++ departures
     (∀ (σ ε ρ : Type) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (incoming : Host.Output μ lim)
       (w : Runtime.Work σ μ ε lim),
       let post := Runtime.publish mode p incoming w
