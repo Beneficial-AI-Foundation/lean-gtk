@@ -12,6 +12,12 @@ Use the window's animation clock throughout, never the raw input timestamp.
 Clear the registry on shutdown and on permanent publication failure.
 -/
 
+/-- What is left of an event without its key and its text (review/PLAN.md §4b.host). -/
+def LeanGtk.Event.kind (e : Event) : Event := {e with raw := match e.raw with
+  | .key _ => .key {physical := 0,logical := .other 0,down := false}
+  | .text _ => .text .cancel
+  | raw => raw}
+
 namespace LeanGtk.ScrollMotion
 open Anim.ScrollPhysics
 
@@ -526,6 +532,24 @@ theorem State.update_same {g : String → String} {a a' b b' : Route.State μ li
   have input : routed a a' events = routed b b' events := by
     simp only [routed,before.scrollTo,after.scrollTo,before.barDrag,after.barDrag]
   simp only [update,input,advance_same after]
+
+/-- **It reads of an event only what kind it is**, and not which key or which text (`Event.kind`). -/
+theorem State.update_kind (s : State) (before after : Route.State μ lim α) (events : List Event)
+    (commands : List Request) (now : Nat) (force : Bool) :
+    s.update before after (events.map Event.kind) commands now force = s.update before after events commands now force := by
+  have found (xs : List Event) : (xs.map Event.kind).find? (fun e => !e.synthetic) =
+      (xs.find? fun e => !e.synthetic).map Event.kind := by
+    rw [List.find?_map]; rfl
+  have input : routed before after (events.map Event.kind) = routed before after events := by
+    unfold routed
+    rw [← List.map_reverse,found]
+    cases after.scrollTo with
+    | none => rfl
+    | some x =>
+      cases events.reverse.find? fun e => !e.synthetic with
+      | none => rfl
+      | some e => obtain ⟨raw,_⟩ := e; cases raw <;> rfl
+  simp only [update,input]
 
 /-- Nor does its repair after a new view. -/
 theorem State.repair_same {g : String → String} {a b : Route.State μ lim α} (same : Agree g a b) (s : State)
