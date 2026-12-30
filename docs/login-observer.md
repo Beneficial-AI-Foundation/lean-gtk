@@ -234,6 +234,7 @@ the reader, not a boundary.
 | Two runs | `login_relation_start`, `login_relation_focus`, `login_relation_reflexive`, `login_relation_plain`, `login_answers` | – |
 | The editor in two runs | `secret_pair_edits`, `secret_pair_messages`: equal caret, count, success and number of messages, for every step of the undo history | – |
 | The host between two turns | `login_step_changes`, `login_changes_exact`: every `History.Change` | – |
+| The steps around a window | `login_step_accept`, `login_step_declare`, `login_step_commands`, `login_step_close` | how they and the windows are joined in a turn |
 | One window in a turn | `login_step_window`, `login_step_level`, `login_step_end`, `login_step_telling`, `login_step_publish` | `login_step_level` for Tab, the pointer, events of the window, the clock and the answer of a task; two of its conditions, and one of `login_step_publish`, for every run |
 | What one run keeps | `login_origin`, `login_origin_needed`, `login_origin_settings`: in every machine of a run only the password field sends an edit of the password | that a waiting edit has the text of the editor; that the editor holds no line ends |
 | One turn of the runtime | – | `login_public_step` for `step` and `resume` |
@@ -357,7 +358,7 @@ that driver, `Runtime.finish`, `Runtime.allow` and `Runtime.permit`, are not cov
 
 | # | What happens | Where | What an observer can see of it | Lemma |
 |---|---|---|---|---|
-| 1 | The input gets its window. The shared timers and frames see the clock. | `Windows.accept`, `Host.clock` | errors, wake-up time | `Host.clock`: `Host.clock_alike`, in `login_step_window`. `Windows.accept`: **open** (4b.turn) |
+| 1 | The input gets its window. The shared timers and frames see the clock. | `Windows.accept`, `Host.clock` | errors, wake-up time | `Host.clock`: `Host.clock_alike`, in `login_step_window`. `Windows.accept`: `login_step_accept`, for every kind of input |
 | 2 | The window gets the model and the next serial number for a user action. | `Machine.single` | nothing at once | `Login.Related.single`, in `login_step_window` |
 | 3 | A drag that waits goes to the router. | `Runtime.State.dispatchHost` | nothing | `Runtime.dispatchHost_alike`, in `login_step_window` |
 | 4 | A new scale becomes messages about the new size. | `Runtime.State.heed` | the number of messages, one error with a fixed text | `Runtime.heed_alike`, in `login_step_window` |
@@ -367,21 +368,21 @@ that driver, `Runtime.finish`, `Runtime.allow` and `Runtime.permit`, are not cov
 | 7 | Timers and frames | `Host.reconcile`, `Host.due`, `Host.clock` | wake-up time, one error with the number of timers that found no room | `Host.clock_alike`, in `login_step_window` |
 | 8 | One portion of messages is taken. Messages of views that have gone are dropped. | `Host.drain`, `Portion.messages` | the number of messages | `Host.drain_alike` and `Host.messages_alike`, in `login_step_window` |
 | 9 | The program takes them. An attempt asks the check. | `Snapshot.fold`, `Login.step` | the answer of the check, by the next picture | `Login.steps_alike` and `Login.model_secret`, in `login_step_window`. Both ask for equal answers of the check. |
-| 10 | Commands. This turn has none of the program. What copy and cut ask for waits for row 16. | `Commands.run` | receipts, clipboard | `Runtime.update_alike`, in `login_step_window`. That a turn of `Windows` keeps the commands outside of the window: **open** (4b.turn) |
+| 10 | Commands. This turn has none of the program. What copy and cut ask for waits for row 16. | `Commands.run` | receipts, clipboard | `Runtime.update_alike`, in `login_step_window`. That none waits after the messages: `login_step_commands` |
 | 11 | Drags that commands start | `Runtime.update` (`stageDrags`) | errors | `Runtime.update_alike`, in `login_step_window` |
 | 12 | Animations and scrolling. This reads the kind of the events, not their keys or texts. | `Runtime.animate`, `ScrollMotion.State.update`, `Output.applyTo` | wake-up time, the next picture, errors | `Runtime.update_alike`, in `login_step_window` |
 | 13 | Size, scale, appearance, a request to close | `Runtime.window`, `Runtime.update` (`scaleContext`) | size, end of the window, the next picture | `Runtime.update_alike`, in `login_step_window` |
 | 14 | What makes a new picture necessary: messages, hover, focus | `Runtime.update` (`dirty`) | whether a picture comes | `Runtime.update_alike`, in `login_step_window` |
 | 15 | After rows 5 to 9 the last waiting edit of the password has the text of the editor (`Login.settled`). | `Route`, `Login.latest` | nothing at once. If it failed, the caret would show it in the next picture. | `login_step_level` for a text, a key other than Tab, a paste, and inputs that do not reach the router. **Open** (4b.turn) for Tab, the pointer, events of the window, the clock and the answer of a task. `login_step_run` proves its conditions for every run, but one: that no later input brings an edit. |
-| 16 | The commands that wait are carried out. | `Windows.flush` | receipts, errors, the request for the clipboard. The limit counts the bytes of texts that commands contain. | **open** (4b.turn) |
-| 17 | The new declaration: which windows open, close and stay | `Windows.decide`, `arrange`, `register` | windows, errors of a declaration | **open** (4b.turn) |
+| 16 | The commands that wait are carried out. | `Windows.flush` | receipts, errors, the request for the clipboard. The limit counts the bytes of texts that commands contain. | `login_step_commands`: there are none, so nothing is done. The second flush, when the last window has closed, belongs to the whole turn. |
+| 17 | The new declaration: which windows open, close and stay | `Windows.decide`, `arrange`, `register` | windows, errors of a declaration | `login_step_declare`. The shared timers and frames: `Windows.registering_alike`, a lemma. |
 | 18 | A window ends. | `Runtime.shutdown`, `Host.close` | cancelled tasks, errors, the number of turns | `Runtime.shutdown_alike`, in `login_step_end`. The router's part is `login_route`. |
 | 19 | A declaration was refused, and the old view stays. | `Runtime.State.keepView` | nothing new is drawn | `Runtime.keepView_alike`, in `login_step_end` |
 | 20 | A window is drawn and its view goes to the router. | `Runtime.publishWindow` | picture, title, focus, accessibility, errors, cancelled tasks, messages of views that appear | `login_step_publish`, with all of `Runtime.Publication` (`Runtime.publishWindow_related`). The picture alone: `login_frame_next`. That the turn draws the same windows in both runs is row 17. |
 | 21 | The editor of the password stays or is made anew (`Route.State.keepsText`, `Login.settled`). | `Host.present` | caret and selection in the next picture | `login_step_publish`: in both runs or in neither, before and after the publication. One of its conditions, `Login.Drawable`, is not proved for every run, and only its text on the screen is tested. |
-| 22 | The next wake-up | `Runtime.schedule`, `Host.plan`, `Windows.finish` | wake-up time, whether a picture is wanted, the end of the program | `Runtime.schedule_alike`, in `login_step_end`, for one window. The rest: **open** (4b.turn). The time of the router is in `login_route`. |
-| 23 | Shape of the pointer, requests for a paste | `Windows.point`, `Windows.ask` | both | **open** (4b.turn). The shape for alike windows is in `login_frame_now`. |
-| 24 | Limits for the whole turn | `Machine.allow`, `Machine.permit` | an error that contains a number: of commands, their bytes, user actions, or waiting messages | **open** (4b.turn). Each of these numbers needs a lemma that it is equal in both runs. |
+| 22 | The next wake-up | `Runtime.schedule`, `Host.plan`, `Windows.finish` | wake-up time, whether a picture is wanted, the end of the program | `Runtime.schedule_alike`, in `login_step_end`, for one window. The rest: `login_step_close`. The time of the router is in `login_route`. |
+| 23 | Shape of the pointer, requests for a paste | `Windows.point`, `Windows.ask` | both | `login_step_close`. The shape for alike windows is in `login_frame_now`. |
+| 24 | Limits for the whole turn | `Machine.allow`, `Machine.permit` | an error that contains a number: of commands, their bytes, user actions, or waiting messages | `login_step_close`: the same answer, with the same number. The lemma for each number is in `LeanGtk/App/LoginTurn/Machine.lean` (`weight_alike`, `activations_alike`, `unread_alike`, `subscribed_alike`). |
 
 **Limits in bytes.** Three can meet the password. The limits for a text and for the clipboard (`paragraphBytes`, `clipboard`) end
 in the one fixed error `secretRefused`. The third is about a text that the program itself puts into the field. This is the

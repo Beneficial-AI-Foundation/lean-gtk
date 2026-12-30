@@ -262,7 +262,8 @@ abbrev Agreed (x y : Machine lim × List Error) : Prop := x.2 = y.2 ∧ Related 
 are related afterwards, or both refuse with the same error. -/
 theorem accept_related [Unicode.LineEndsAlone] (same : Related m n) (idle : m.busy = false)
     (host : ∀ (o : Owner) v, m.state.windows[o]? = some v → Discreet lim v.cfg.host) (quiet : Quiet lim m.state.cfg.host)
-    (bare : Bare m) {k : Nat} (held : m.Every (Held k) (Sent k)) {i j : Input} (inputs : Input.Related m n i j) :
+    (bare : Bare m) {k : Nat} {old : WindowSet Msg}
+    (held : ({m with state.declared := old} : Machine lim).Every (Held k) (Sent k)) {i j : Input} (inputs : Input.Related m n i j) :
     Both Agreed (accept m i) (accept n j) := by
   have roster : m.state.roster = n.state.roster := same.part (·.state.roster) fun _ _ => rfl
   have serialize : m.serializeClipboard = n.serializeClipboard := same.part (·.serializeClipboard) fun _ _ => rfl

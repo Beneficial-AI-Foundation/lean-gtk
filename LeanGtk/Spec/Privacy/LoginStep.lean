@@ -4,11 +4,13 @@ import LeanGtk.App.LoginHost.Cut
 import LeanGtk.App.LoginHost.End
 import LeanGtk.App.LoginPublish
 import LeanGtk.App.LoginRun
+import LeanGtk.App.LoginTurn.Accept
+import LeanGtk.App.LoginTurn.Declare
 
 /-! # Two runs with different passwords stay related (Plan.md §4.9 X-6, §4.11 C-5, review/PLAN.md §4b.step)
 
 **So far this group has the actions of the host between two turns, and what one window does in a turn, with
-the publication at its end.** The whole turns, `step` and `resume`, are not proved yet, and docs/login-observer.md says what
+the publication at its end, and the steps around it: the input is accepted, the windows are declared, the turn is closed.** The whole turns, `step` and `resume`, are not proved yet, and docs/login-observer.md says what
 they need.
 
 **Not said.** Which launch is covered depends on the statement. Those about one window or two machines hold for each machine
@@ -194,5 +196,71 @@ def login_step_publish : Prop :=
       (∀ z ∈ p.state.host.queue.items.toList ++ p.retry, z.message.Plain) ∧
       ∀ later later', Pairs (Host.Pending.Alike (Login.Msg.Alike lim)) later later' → (∀ z ∈ later, z.message.Plain) →
         Login.level a p.state.host later = Login.level b q.state.host later'
+
+/-- PRIMARY SPEC
+X-6, C-5. **The start of a turn: an input is accepted** (`Windows.accept`). `m` is a machine that a run of the sign-in program
+reaches with quiet settings, with or without a restricted profile, and `n` is related to it. No input is being worked on. The two
+inputs may stand for each other (`Login.Input.Related`). Then both machines accept, with the same errors, and are related
+afterwards, or both refuse with the same error. This is for every kind of input, also for the clock, whose timers may send
+messages, and for a screen reader.
+
+The conditions on the run and on the settings are for one of the two machines alone. What the turn does with the accepted input is in
+the other statements of this group. -/
+def login_step_accept : Prop :=
+  ∀ {lim : Limits} (account : String) (check : String → Login.Outcome) (profile : Option Restricted.Profile)
+    (cfg : Runtime.Config Login.Msg lim) (serialize : Bool) (m n : Login.Machine lim), Login.Quiet lim cfg.host →
+    Login.Discreet lim cfg.host → Login.Reached profile account check cfg serialize m → m.busy = false → Login.Related m n →
+    ∀ i j, Login.Input.Related m n i j →
+      Both (fun x y => x.2 = y.2 ∧ Login.Related x.1 y.1) (accept m i) (accept n j)
+
+/-- PRIMARY SPEC
+X-6, C-5. **The new declaration** (`History.selection`). At the end of a turn the program declares its windows for its model of
+now. Two related machines get the same result, whatever their two checks say: the same windows open and close, those that are open
+afterwards are the same and in the same order, their states and their declarations differ in the private text alone, and if a
+limit refuses the declaration, it does so in both, with the same error.
+
+This is about any two related machines. It does not say that the declaration is accepted. -/
+def login_step_declare : Prop :=
+  ∀ {lim : Limits} (account : String) (c d : String → Login.Outcome) (m n : Login.Machine lim), Login.Related m n →
+    let x := History.selection (Login.program account c) m
+    let y := History.selection (Login.program account d) n
+    Pairs (Login.DeclaredAlike lim) x.1.windows y.1.windows ∧
+    (x.2.1.state = y.2.1.state ∧ x.2.1.added = y.2.1.added ∧ x.2.1.removed = y.2.1.removed) ∧
+    Pairs (fun a b => a.1.owner = b.1.owner ∧ Login.DeclaredAlike lim a.1.window b.1.window ∧
+      a.2.Alike (Login.Msg.Alike lim) b.2) x.2.2.1.toList y.2.2.1.toList ∧
+    x.2.2.2 = y.2.2.2
+
+/-- PRIMARY SPEC
+X-6, C-5. **The last steps of a turn** (`closing`): the next wake-up, the end of the program, the shape of the pointer and the
+requests for a paste, which a restricted profile may refuse. `m` and `n` are related and their outputs so far are alike. Then the
+machines stay related, the observer sees the same after any call, and the answer to whether another turn is allowed is the
+same (`Machine.permit`).
+
+These steps come at the end of every turn (`History.afterStage_closing`), however the host stages a paste. -/
+def login_step_close : Prop :=
+  (∀ {lim : Limits} (m n : Login.Machine lim), Login.Related m n →
+    (∀ (o : WindowRoster.Owner) v, m.state.windows[o]? = some v → Login.Discreet lim v.cfg.host) →
+    ∀ (profile : Option Restricted.Profile) (waits : Bool) (a b : Windows.Output Login.Msg Empty),
+      a.Alike (Login.Msg.Alike lim) b →
+      let x := closing profile (m,a) waits
+      let y := closing profile (n,b) waits
+      Login.Related x.1 y.1 ∧ x.2.Alike (Login.Msg.Alike lim) y.2 ∧ x.1.permit x.2 = y.1.permit y.2 ∧
+        ∀ call, LoginObserver.look call x.2 x.1 = LoginObserver.look call y.2 y.1) ∧
+  ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (portion : Machine σ μ ε ρ lim × Windows.Output μ ε),
+    History.afterStage profile mode p portion = closing profile (History.beforeOutput profile mode p portion) portion.1.busy
+
+/-- SECONDARY SPEC
+X-6. **No command waits for the end of a turn.** The sign-in program sends no commands, and its secret field asks for no copy or
+cut. In every run with quiet settings no command waits, neither before a turn nor after its input and the messages
+(`History.staged`). The step that carries out the waiting commands (`flushCommands`) then does nothing at all, so it cannot show
+how long a text in a command is. The second flush, after the last window has closed, is not in this statement. -/
+def login_step_commands : Prop :=
+  ∀ {lim : Limits} (account : String) (check : String → Login.Outcome) (profile : Option Restricted.Profile)
+    (cfg : Runtime.Config Login.Msg lim) (serialize : Bool) (m : Login.Machine lim), Login.Quiet lim cfg.host →
+    Login.Reached profile account check cfg serialize m →
+      let next := (History.staged profile .ordinary (Login.program account check) m).1
+      (m.waiting = [] ∧ next.waiting = []) ∧
+        ∀ out : Windows.Output Login.Msg Empty, History.flushCommands profile next out = (next,out)
 
 end LeanGtk.Spec

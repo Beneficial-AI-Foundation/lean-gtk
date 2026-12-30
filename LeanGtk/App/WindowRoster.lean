@@ -294,4 +294,11 @@ theorem project_selected (s : State) (o : Owner) (p q : Program σ μ ε ρ)
   simp only [selected]
   exact ⟨rfl,rfl,trivial,trivial,trivial,trivial⟩
 
+/-- Which windows are open next depends on the keys of the declaration alone, not on titles, options or views. -/
+theorem advance_keys {ν : Type} (s : State) {ws : WindowSet μ} {vs : WindowSet ν} (c : Changes)
+    (keys : ws.windows.map WindowSpec.key = vs.windows.map WindowSpec.key) : advance s ws c = advance s vs c := by
+  have act : active s ws c = active s vs c := by unfold active; rw [keys]
+  unfold advance
+  simp only [act,keys]
+
 end LeanGtk.WindowRoster

@@ -912,6 +912,29 @@ theorem Reached.bare [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host) (h : R
 theorem Reached.routed [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host) (h : Reached profile account check cfg serialize m) : Routed m :=
   (h.good quiet).2
 
+/-- The handlers of all windows, and all waiting messages, are ones that the sign-in program makes. The declaration may be newer than
+the views and is left out. -/
+theorem Reached.held [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host) (h : Reached profile account check cfg serialize m) :
+    ∃ k old, ({m with state.declared := old} : Machine lim).Every (Held k) (Sent k) := by
+  obtain ⟨a,_,paced⟩ := (h.good quiet).1.paced
+  exact ⟨a,paced.every⟩
+
+/-- The settings of the application and of each window are those of the launch. -/
+theorem Reached.settings (h : Reached profile account check cfg serialize m) :
+    m.state.cfg.host = cfg.host ∧ ∀ (o : Owner) w, m.state.windows[o]? = some w → w.cfg.host = cfg.host := by
+  have start {m : Machine lim} {entries : List (Entry Model Msg Empty Unit lim)}
+      (run : History.Run profile (program account check) cfg .ordinary serialize m entries) : Hosted cfg.host m :=
+    hosted fun o => (run.monitored o).elim fun _ h => ⟨_,h.2⟩
+  cases h with
+  | run run => exact start run
+  | accepted run _ _ accepted =>
+    have same := accept_admitted accepted
+    refine ⟨same.hosting.trans (start run).1,fun o w here => ?_⟩
+    have hosts := same.hosts o
+    rw [here] at hosts
+    obtain ⟨v,there,eq⟩ := Option.map_eq_some_iff.mp hosts.symm
+    exact eq.symm.trans ((start run).2 o v there)
+
 /-- **Every message that waits for a window reaches the program.** -/
 theorem Reached.arrives [Unicode.LineEndsAlone] (quiet : Quiet lim cfg.host) (h : Reached profile account check cfg serialize m)
     {o : Owner} {w : WindowState Msg lim} (here : m.state.windows[o]? = some w) {i : HostInput Msg Unit} (waits : (o,i) ∈ m.todo) :

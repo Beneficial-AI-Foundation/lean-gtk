@@ -76,4 +76,27 @@ theorem login_step_publish : Spec.login_step_publish := by
   exact ⟨Login.hostAlike_iff.mpr alike.host,alike.tree,
     congrArg (fun u : WindowState Login.Msg lim => {u with host := {},tree := none}) alike.rest⟩
 
+theorem login_step_accept : Spec.login_step_accept := by
+  have := Unicode.lineEndsAlone
+  intro lim account check profile cfg serialize m n quiet discreet reached idle same i j inputs
+  obtain ⟨own,windows⟩ := reached.settings
+  obtain ⟨_,_,held⟩ := reached.held quiet
+  exact Login.accept_related same idle (fun o v here => by rw [windows o v here]; exact discreet) (by rw [own]; exact quiet)
+    (reached.bare quiet) held inputs
+
+theorem login_step_declare : Spec.login_step_declare := by
+  intro lim account c d m n same
+  have all := same.selection account c d
+  exact ⟨all.declared,⟨all.roster,all.added,all.removed⟩,all.slots,all.failed⟩
+
+theorem login_step_close : Spec.login_step_close :=
+  ⟨fun _ _ same host profile waits _ _ out => same.closing host profile waits out,History.afterStage_closing⟩
+
+theorem login_step_commands : Spec.login_step_commands := by
+  have := Unicode.lineEndsAlone
+  intro lim account check profile cfg serialize m quiet reached
+  have bare := reached.bare quiet
+  have next := bare.staged (profile := profile) (account := account) (check := check) (reached.routed quiet)
+  exact ⟨⟨bare.waiting,next.waiting⟩,next.flush profile⟩
+
 end LeanGtk.Proofs

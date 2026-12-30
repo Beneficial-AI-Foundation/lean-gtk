@@ -202,14 +202,18 @@ private theorem one_cover (g : String → String) (v : View μ) : v.one.cover g 
   · rw [dite_eq_right h,dite_eq_right (by rw [Array.size_map]; exact h),Node.cover_eq]
     rfl
 
+/-- Two views that are the same but for the private texts have such roots. -/
+theorem one_alike (g : String → String) {v w : View μ} (views : v.nodes.map (Node.cover g) = w.nodes.map (Node.cover g)) :
+    v.one.cover g = w.one.cover g := by
+  rw [one_cover,one_cover]
+  simp only [views]
+
 /-- Two views that are the same but for the private texts are accepted alike and get the same identities. -/
 theorem keyed_alike (g : String → String) (old old' : Option (Retained μ)) (v w : View μ)
     (views : v.nodes.map (Node.cover g) = w.nodes.map (Node.cover g))
     (before : old.map (Retained.cover g) = old'.map (Retained.cover g)) :
     Both (fun a b => a.cover g = b.cover g) (keyed lim old v) (keyed lim old' w) := by
-  have root : v.one.cover g = w.one.cover g := by
-    rw [one_cover,one_cover]
-    simp only [views]
+  have root := one_alike g views
   have valid : v.one.validate lim = w.one.validate lim := by
     rw [← Node.validate_cover g,root,Node.validate_cover]
   have key : v.one.key = w.one.key := by rw [← Node.cover_key g,root,Node.cover_key]
