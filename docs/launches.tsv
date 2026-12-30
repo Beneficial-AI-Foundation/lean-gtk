@@ -60,6 +60,7 @@ native_press_made	one-window-native
 native_publication	one-window-native
 native_secure_hold	one-window-native
 native_secure_press	one-window-native
+native_stamps_short	one-window-native
 native_start_permitted	profile x11-restricted-driver
 native_start_refused	profile x11-restricted-driver
 native_total_bounded	one-window-native

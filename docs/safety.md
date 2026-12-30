@@ -59,9 +59,9 @@ The reasons, and what protects you meanwhile, are in
   * H-8: that a press which waited while the program was busy was made after the rest on a protected
     button, if the display gives no time stamp with it. Then it counts as made when it was read. The stamps
     are checked on all systems (`press_made`, `wayland_made`, `win_made`, `mac_made`), with the limits in
-    [publications.md](publications.md) §4. Also open: on Windows and macOS a press on a protected button that lasted
-    longer than `Limits.secureHold` still counts, if the program was stuck and read the press and the release
-    together. X11 and Wayland compare the stamps of both (`secure_stamps_short`). Also open: a gesture (`onGesture`) or a drag on a protected button. If the program
+    [publications.md](publications.md) §4. A press on a protected button that lasted
+    longer than `Limits.secureHold` does not count either if the program was stuck and read the press and the release
+    together: all systems compare the stamps of both (`secure_stamps_short`, `native_stamps_short`). Also open: a gesture (`onGesture`) or a drag on a protected button. If the program
     changes its message and not its text, the new message is sent. So use the button's own action, not a
     gesture. Proved is that this action sends the message of the press (`secure_click_message`), that another
     visible text ends the press with its gesture and drag (`secure_change_ends`), and that the press was

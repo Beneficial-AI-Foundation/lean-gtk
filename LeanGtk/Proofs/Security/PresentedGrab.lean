@@ -208,7 +208,7 @@ theorem secure_click_counts : Spec.secure_click_counts := by
 theorem secure_stamps_short : Spec.secure_stamps_short := by
   intro μ α lim cfg s h p ctx q release held kept shown live up long
   have late : q.overheld release = true := by
-    simp only [Grab.Recipient.overheld,Grab.refresh_press _ _ _ live,Grab.refresh_spent _ _ _ live,kept,Option.any_some,
+    simp only [Grab.Recipient.overheld,Grab.refresh_press _ _ _ live,kept,Option.any_some,
       Bool.or_eq_true]
     refine long.imp_right fun ⟨a,b,first,last,far⟩ => ?_
     simp only [Grab.tooLong,first,last,decide_eq_true_eq]

@@ -466,7 +466,7 @@ def outlasts (s : State σ μ lim) (d : Presses) (stamp : Option UInt32) (raw : 
   | .pointer p => s.host.route.grab.any fun h => p.action == .up h.button && Grab.tooLong lim (d.stamp h.button) stamp
   | _ => false
 
-/-- Mark the hold if `late`. Nothing else changes. -/
+/-- Mark the hold if `late`. Nothing else changes. Only the backends of Windows and macOS call this, with `outlasts` as `late`. -/
 def spend (late : Bool) (s : State σ μ lim) : State σ μ lim :=
   {s with host.route.grab := Grab.spend late s.host.route.grab}
 
@@ -482,7 +482,8 @@ theorem outlasts_none (s : State σ μ lim) (d : Presses) (raw : RawEvent) : out
   · rfl
 
 /-- The driver compared the stamps of each release with those of its press: every budget has one input, and a hold that such a
-release ends too late was marked before it. -/
+release ends too late was marked before it. This is no assumption about the two loops that need it. It is proved for every
+initialized run of the Win32 loop by `win_made`, and of the AppKit loop by `mac_made`. -/
 def Measured (entries : List (Entry σ μ ε ρ lim)) : Prop :=
   ∀ pre e post, entries = pre ++ e :: post → ∃ i, e.feed = .input i ∧ ∀ raw, i = .native raw →
     outlasts e.prior (presses pre) e.stamp raw = true → ∀ h, e.prior.host.route.grab = some h → h.recipient.spent = true
@@ -519,15 +520,16 @@ theorem spend_marks {s t : State σ μ lim} {d : Presses} {stamp : Option UInt32
 theorem release_unspent {s : State σ μ lim} {raw : RawEvent} {d : Grab.Delivery μ lim} {b : UInt8} {q : PointerEvent} {tap : Bool}
     (mem : d ∈ (Feed.input (ρ := ρ) (.native raw)).sent s) (up : d.signal = .up b q tap) (kept : d.recipient.press.isSome = true) :
     (∃ p, raw = .pointer p ∧ p.action = .up b) ∧ ∃ h, s.host.route.grab = some h ∧ h.button = b ∧ h.recipient.spent = false := by
-  obtain ⟨pre,post,events,action,token,_,near,same⟩ := Route.dealt_up _ _ _ d b q tap mem up
+  obtain ⟨pre,post,events,action,token,same,near⟩ := Route.dealt_up _ _ _ d b q tap mem up
   obtain ⟨rfl,p,rfl,act,_⟩ := Route.native_alone _ raw pre post q events
   obtain ⟨h,held,eq⟩ := Option.map_eq_some_iff.mp token
   refine ⟨⟨p,rfl,act.trans action⟩,h,held,congrArg (·.button) eq,?_⟩
-  rw [← same h held]
   obtain ⟨g,has⟩ := Option.isSome_iff_exists.mp kept
-  have both : (d.recipient.spent || Grab.tooLong lim g.stamp q.gestureTimeMs) = false := by
+  have here : h.recipient.press = some g := by
+    rw [← has,same]; unfold Route.State.pressed; rw [held]; rfl
+  have both : (g.spent || Grab.tooLong lim g.stamp q.gestureTimeMs) = false := by
     simpa only [Grab.Recipient.overheld,has,Option.any_some] using near
-  exact (Bool.or_eq_false_iff.mp both).1
+  simpa [Grab.Recipient.spent,here] using (Bool.or_eq_false_iff.mp both).1
 
 /-- In a run whose driver compares the stamps, the stamps of a release that reaches a protected view are not too far from those of
 the last press of its button. -/

@@ -39,6 +39,10 @@ structure Press (μ : Type) where
   tap : Option (μ × Option Animation) := none
   /-- The stamp of the display on the press, if it had one. -/
   stamp : Option UInt32 := none
+  /-- The press is too long by stamps that a driver has beside the events. A new press begins without this mark (`Press.of`), and the
+  router never sets it. Only the drivers of Windows and macOS do, just before a release (`spend`, `Runtime.Native.spend`). On X11
+  and Wayland it is never set (`secure_press_kept`, `scoped_secure_press_kept`). -/
+  spent : Bool := false
 
 /-- The stamps of the display say that a press on a protected view lasted `Limits.secureHold` or longer. They count whole
 milliseconds and wrap after 2³². If the later one is behind the earlier one by up to half a turn, then the clock of the display
@@ -89,16 +93,17 @@ structure Recipient (μ : Type) (lim : Limits) where
   has ended is here only as long as the user still holds the button. An unprotected holder keeps nothing
   (`secure_press_kept`), and a view under the pointer or in a gesture gets none (`pick`, `hoverAt`). -/
   press : Option (Press μ) := none
-  /-- A backend that keeps the stamps of the display to itself found by them that this press is too long (`spend`). -/
-  spent : Bool := false
 
 /-- The owner includes the lifetime, so rebuilding an old address cannot steal a grab. -/
 def Recipient.owner (r : Recipient μ lim) : Lifecycle.Owner := ⟨r.target.id,r.birth⟩
 
-/-- Its approved press and this release are too far apart by their stamps, or a backend has said so. Only a protected holder
+/-- Its approved press and this release are too far apart by their stamps, or a driver has said so. Only a protected holder
 has an approved press. -/
 def Recipient.overheld (r : Recipient μ lim) (p : PointerEvent) : Bool :=
-  r.press.any fun k => r.spent || tooLong lim k.stamp p.gestureTimeMs
+  r.press.any fun k => k.spent || tooLong lim k.stamp p.gestureTimeMs
+
+/-- A driver has marked what its press kept. -/
+def Recipient.spent (r : Recipient μ lim) : Bool := r.press.all (·.spent)
 
 /-- A terminal event must match both the lifetime and the physical button. -/
 structure Token where
@@ -128,21 +133,21 @@ def token (s : State μ lim) : Option Token :=
 /-- That does not change who holds the pointer. -/
 theorem token_keep (s : State μ lim) (p : Press μ) : token (keep s p) = token s := by cases s <;> rfl
 
-/-- If `late`, a release ends this hold with a cancellation, provided that the holder is protected. A backend whose events have
+/-- If `late`, a release ends this hold with a cancellation, provided that the holder is protected. A driver whose events have
 no stamps says so just before the release, by the stamps that it has beside them. -/
 def spend : Bool → State μ lim → State μ lim
-  | true, s => s.map fun h => {h with recipient := {h.recipient with spent := true}}
+  | true, s => s.map fun h => {h with recipient := {h.recipient with press := h.recipient.press.map ({· with spent := true})}}
   | false, s => s
-
-/-- That does not change who holds the pointer. -/
-theorem token_spend (late : Bool) (s : State μ lim) : token (spend late s) = token s := by cases late <;> cases s <;> rfl
 
 /-- What is held after it is held with the same button, and it is marked if `late`. -/
 theorem spend_held {late : Bool} {s : State μ lim} {h : Held μ lim} (held : spend late s = some h) :
     (∃ k, s = some k ∧ h.button = k.button ∧ h.recipient.target = k.recipient.target) ∧ (late = true → h.recipient.spent = true) := by
-  cases s with
-  | none => cases late <;> cases held
-  | some k => cases late <;> cases held <;> exact ⟨⟨_,rfl,rfl,rfl⟩,by simp⟩
+  cases late with
+  | false => exact ⟨⟨h,held,rfl,rfl⟩,nofun⟩
+  | true =>
+    obtain ⟨k,rfl,rfl⟩ := Option.map_eq_some_iff.mp held
+    refine ⟨⟨k,rfl,rfl,rfl⟩,fun _ => ?_⟩
+    cases press : k.recipient.press <;> simp [Recipient.spent,press]
 
 /-- An event delivered to one node, even if it has no application handler. -/
 structure Delivery (μ : Type) (lim : Limits) where
@@ -216,13 +221,6 @@ def pick (ctx : Context μ lim) (p : Point) : Option (Recipient μ lim) := do
   let o ← Lifecycle.owner? ctx.session t.id
   return {target := t,birth := o.birth}
 
-/-- Nobody has said anything about it yet. -/
-theorem pick_spent {ctx : Context μ lim} {p : Point} {r : Recipient μ lim} (h : pick ctx p = some r) : r.spent = false := by
-  simp only [pick,Option.bind_eq_bind,Option.bind_eq_some_iff] at h
-  obtain ⟨_,_,_,_,_,_,eq⟩ := h
-  cases eq
-  rfl
-
 private def live (ctx : Context μ lim) (id : NodeId) (n : HitTarget μ lim) : Bool :=
   let v := n.node.visibleFrame
   n.id == id && soundPath n && n.accepts ctx.accept ⟨v.x0,v.y0⟩
@@ -247,13 +245,6 @@ theorem refresh_owner (ctx : Context μ lim) (r q : Recipient μ lim)
 
 /-- What the press kept stays. -/
 theorem refresh_press (ctx : Context μ lim) (r q : Recipient μ lim) (h : refresh ctx r = some q) : q.press = r.press := by
-  unfold refresh at h
-  split at h
-  · obtain ⟨_,_,rfl⟩ := Option.map_eq_some_iff.mp h; rfl
-  · contradiction
-
-/-- What a backend has said about it stays too. -/
-theorem refresh_spent (ctx : Context μ lim) (r q : Recipient μ lim) (h : refresh ctx r = some q) : q.spent = r.spent := by
   unfold refresh at h
   split at h
   · obtain ⟨_,_,rfl⟩ := Option.map_eq_some_iff.mp h; rfl
@@ -292,7 +283,7 @@ theorem refresh_live (ctx : Context μ lim) (r q : Recipient μ lim) (h : refres
 theorem refresh_same {g : String → String} {a b : Context μ lim} (root : a.root.cover g = b.root.cover g)
     (session : a.session.Same b.session) (accept : a.accept = b.accept) (blind : ∀ r, b.accept (r.cover g) = b.accept r)
     {r q : Recipient μ lim} (target : r.target.cover g = q.target.cover g) (birth : r.birth = q.birth)
-    (press : r.press = q.press) (spent : r.spent = q.spent) :
+    (press : r.press = q.press) :
     (refresh a r).map (fun r => {r with target := r.target.cover g}) =
       (refresh b q).map fun r => {r with target := r.target.cover g} := by
   have name (t : HitTarget μ lim) : (t.cover g).id = t.id := LaidOut.cover_id ..
@@ -315,7 +306,7 @@ theorem refresh_same {g : String → String} {a b : Context μ lim} (root : a.ro
   · have := (found a accept q.target.id).trans ((congrArg (fun t => (HitTarget.frontToBack t).find? _) root).trans
       (found b rfl q.target.id).symm)
     have := congrArg (Option.map fun t => ({q with target := t} : Recipient μ lim)) this
-    simpa only [Option.map_map,Function.comp_def,birth,press,spent] using this
+    simpa only [Option.map_map,Function.comp_def,birth,press] using this
   · rfl
 
 /-- Run immediately after every committed presentation, even with no new input. -/
@@ -1282,14 +1273,13 @@ theorem refresh_again (ctx : Context μ lim) (r q : Recipient μ lim) (h : refre
   have id : q.target.id = r.target.id := congrArg Lifecycle.Owner.id owner
   have birth : q.birth = r.birth := congrArg Lifecycle.Owner.birth owner
   have press := refresh_press ctx r q h
-  have spent := refresh_spent ctx r q h
   unfold refresh at h ⊢
   rw [id,owner]
   split at h
   · rename_i here
     rw [ite_eq_left here]
     have same : (fun t => {q with target := t} : HitTarget μ lim → Recipient μ lim) = fun t => {r with target := t} := by
-      funext t; simp only [birth,press,spent]
+      funext t; simp only [birth,press]
     rw [same]
     exact h
   · contradiction
@@ -1606,7 +1596,7 @@ theorem repair_same (same : a.Same g b) {s t : State μ lim} (held : s.map (Held
   have views : h.recipient.cover g = k.recipient.cover g := congrArg (·.recipient) held
   have found : (refresh a h.recipient).map (Recipient.cover g) = (refresh b k.recipient).map (Recipient.cover g) :=
     refresh_same same.root same.session same.accept same.blind (congrArg (·.target) views) (congrArg (·.birth) views)
-      (congrArg (·.press) views) (congrArg (·.spent) views)
+      (congrArg (·.press) views)
   have one (c : Context μ lim) (h : Held μ lim) (o) (is : refresh c h.recipient = o) :
       (repair c (some h)).state = o.map (fun r => {h with recipient := r}) ∧
         (repair c (some h)).deliveries = match o with | some _ => [] | none => [⟨h.recipient,.cancel h.button⟩] := by
@@ -1664,7 +1654,7 @@ private theorem pointer_same (same : a.Same g b) {h k : Held μ lim} (held : h.c
   have stamp : h.downTimeMs = k.downTimeMs := congrArg (·.downTimeMs) held
   have late : h.recipient.overheld p = k.recipient.overheld p := by
     have : h.recipient.press = k.recipient.press := congrArg (·.press) views
-    simp only [Recipient.overheld,this,show h.recipient.spent = k.recipient.spent from congrArg (·.spent) views]
+    simp only [Recipient.overheld,this]
   have over : (pick a p.position).map Recipient.owner = (pick b p.position).map Recipient.owner := by
     have found := pick_same same p.position
     cases x : pick a p.position <;> cases y : pick b p.position <;> rw [x,y] at found <;>

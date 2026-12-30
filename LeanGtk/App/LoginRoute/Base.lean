@@ -401,8 +401,7 @@ theorem live_grab_alike {cfg : Config μ lim α} (blind : cfg.Blind) {s t : Stat
   have accept : ∀ v : Retained μ, cfg.accept (v.cover (veiled lim)) = cfg.accept v := fun v => by
     rw [← Retained.veil_cover]; exact blind.accept v
   have kept := congrArg Option.isSome (Grab.refresh_same (a := {root,session := s.session,accept := cfg.accept})
-    (b := {root := root',session := t.session,accept := cfg.accept}) trees same.session rfl accept target birth press
-    (congrArg (·.recipient.spent) grabs))
+    (b := {root := root',session := t.session,accept := cfg.accept}) trees same.session rfl accept target birth press)
   simp only [Option.isSome_map] at kept
   simp only [Option.bind_some,kept,owner,button]
 

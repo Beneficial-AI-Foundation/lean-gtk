@@ -432,7 +432,7 @@ private theorem held_short {μ : Type} {lim : Limits} {watch : Watch μ lim} {no
     (h : ∃ p, r.press = some p ∧ Grab.tooLong lim p.stamp stamp = false ∧ (∃ v, watch.screen = .shown v ∧ SecureAction.Stands v.root r.owner.id p) ∧
       ∃ time, watch.Pressed ⟨r.owner,b⟩ time p ∧ (0 < lim.secureHold → now < time + lim.secureHold)) :
     Spec.HeldShort watch now b r stamp := by
-  obtain ⟨p,kept,near,shown,_,⟨before,press,rest,seen,made,rfl,first,⟨t,mem,own,eq⟩,all⟩,soon⟩ := h
+  obtain ⟨p,kept,near,shown,_,⟨before,press,rest,seen,made,rfl,first,⟨t,mem,own,eq⟩,_,all⟩,soon⟩ := h
   exact ⟨p,kept,near,shown,before,press,rest,seen,made,soon,first,⟨t,mem,own,by rw [eq]; rfl,by rw [eq]; rfl⟩,all⟩
 
 /-- `Run.entryOf` finds the entry of the release, and `Watch.Holds.released` what the notices say there. -/
@@ -453,22 +453,23 @@ theorem secure_hold_reachable_single : Spec.secure_hold_reachable_single := by
   exact ⟨pre,e,post,watch,release,split,part,input,action,clamped,watched,held_short short⟩
 
 private theorem press_kept {μ : Type} {lim : Limits} {host : Host.Config μ lim} {a : Watch μ lim}
-    {r : Route.State μ lim SecureAction.State} (h : a.Guards host r) : Spec.PressKept host r := by
+    {r : Route.State μ lim SecureAction.State} (h : a.Guards host r) (none_ : a.marked = false) : Spec.PressKept host r := by
   intro g held
   obtain ⟨free,guarded⟩ := h ⟨g.recipient.owner,g.button⟩ (by rw [held]; rfl)
   simp only [Route.State.pressed,held,Option.bind_some] at free guarded
   dsimp only
   cases secure : g.recipient.owner.id.secureDefault || host.routing.secure g.recipient.owner.id with
-  | false => exact ⟨by rw [(free secure).2]; rfl,fun _ => (free secure).1⟩
+  | false => exact ⟨by rw [(free secure).2]; rfl,fun _ => (free secure).1,fun _ has => by rw [(free secure).2] at has; cases has⟩
   | true =>
-    obtain ⟨_,_,p,kept,_⟩ := guarded secure
-    exact ⟨by rw [kept]; rfl,fun no => (nomatch no)⟩
+    obtain ⟨_,_,p,kept,_,_,_,_,_,_,_,_,_,marks,_⟩ := guarded secure
+    exact ⟨by rw [kept]; rfl,fun no => (nomatch no),fun q has => by
+      cases kept.symm.trans has; exact Bool.eq_false_iff.mpr fun yes => absurd (marks yes) (by rw [none_]; decide)⟩
 
 /-- By `Run.window_watched`. -/
 theorem secure_press_kept : Spec.secure_press_kept := by
   intro σ μ ε ρ lim profile p cfg mode serialize m entries run o w here
-  obtain ⟨_,_,holds⟩ := run.window_watched here
-  exact press_kept holds.2.2.2.2
+  obtain ⟨_,seen,holds⟩ := run.window_watched here
+  exact press_kept holds.2.2.2.2 (Watch.replay_marked seen)
 
 /-- By `Route.native_press`, whose gate is the replay. -/
 theorem secure_press_exact : Spec.secure_press_exact := by
@@ -612,10 +613,10 @@ theorem scoped_secure_hold_reachable : Spec.scoped_secure_hold_reachable := by
 /-- By `Trail.seen`. -/
 theorem scoped_secure_press_kept : Spec.scoped_secure_press_kept := by
   intro σ μ ε ρ lim profile config p cfg mode m entries run o w here
-  obtain ⟨_,_,_,_,watched,_⟩ := run.seen o
+  obtain ⟨_,_,seen,_,watched,_⟩ := run.seen o
   have holds := watched.2
   rw [here] at holds
-  exact press_kept holds.2.2.2.2
+  exact press_kept holds.2.2.2.2 (Watch.replay_marked seen)
 
 /-- `ScopedTrail.turns` and `ScopedTrail.before` carry the history through the connection. -/
 theorem scoped_presented_x11 : Spec.scoped_presented_x11 := by

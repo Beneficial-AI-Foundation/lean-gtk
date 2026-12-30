@@ -559,17 +559,20 @@ def secure_hold_reachable_single : Prop :=
         Runtime.History.Watched mode p cfg.host.routing.accept pre watch ∧
         HeldShort watch e.prior.host.clock.now b d.recipient q.gestureTimeMs
 
-/-- What the holder of the pointer keeps of its press: something if it is protected, nothing otherwise. -/
+/-- What the holder of the pointer keeps of its press: something if it is protected, nothing otherwise. No driver
+has marked the press as too long (`Grab.Press.spent`). -/
 def PressKept {μ : Type} {lim : Limits} (host : Host.Config μ lim) (r : Route.State μ lim SecureAction.State) : Prop :=
   ∀ h, r.grab = some h →
     let id := h.recipient.owner.id
     h.recipient.press.isSome = (id.secureDefault || host.routing.secure id) ∧
-      ((id.secureDefault || host.routing.secure id) = false → r.approved = none)
+      ((id.secureDefault || host.routing.secure id) = false → r.approved = none) ∧
+      ∀ p, h.recipient.press = some p → p.spent = false
 
 /-- PRIMARY SPEC
 H-8. **A held protected view has what its press kept, and no other holder keeps anything**, in every window of every run. What is
 kept is part of the hold, so it is gone when nobody holds the pointer: after the release, after a cancellation, and when the view
-or the window is withdrawn or ends. A held view that is not protected has no approved press either. -/
+or the window is withdrawn or ends. A held view that is not protected has no approved press either.
+In these runs, those of X11 and Wayland among them, no press is ever marked as too long, so no click is lost by a mark (`secure_click_counts`). -/
 def secure_press_kept : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (profile : Option Windows.Restricted.Profile)
     (p : Program σ μ ε ρ) (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (serialize : Bool)

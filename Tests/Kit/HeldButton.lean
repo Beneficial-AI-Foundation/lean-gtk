@@ -325,13 +325,22 @@ def painted : List Story :=
 def stamps : List Story :=
   let late := fun name (release : Nat) (from_ : Nat) taps => {held name release taps with
     read := fun t => if pressed ≤ t then max t from_ else t}
-  [ {late "press and release at the limit, read together" limit limit [] with today := some [1]},
+  [ late "press and release at the limit, read together" limit limit [],
     late "just under the limit, read together" (limit-ms) limit [1],
-    {late "the press is read five seconds late, and the release at the limit" limit (6000*ms) [] with today := some [1]},
+    late "the press is read five seconds late, and the release at the limit" limit (6000*ms) [],
     late "the press is read five seconds late, and the release before the limit" (limit-ms) (6000*ms) [1],
     late "a short press, read much later" (1050*ms) (20000*ms) [1],
     {held "a short press by its stamps, but the release is read after the limit" (3000*ms) [] with
-      read := fun t => if t == 3000*ms then limit+1000*ms else t} ]
+      read := fun t => if t == 3000*ms then limit+1000*ms else t},
+    -- The right button was pressed last. Its stamp says nothing about the left one.
+    {late "the right button is pressed shortly before that release" limit limit [] with
+      acts := [(100*ms,.enter),(pressed,.down),(limit-500*ms,.down 3),(limit,.up),(limit+100*ms,.up 3)]},
+    {late "the right button too, and the left one just under the limit" (limit-ms) limit [1] with
+      acts := [(100*ms,.enter),(pressed,.down),(3000*ms,.down 3),(limit-ms,.up),(limit+500*ms,.up 3)]},
+    {late "the next press after one that was too long" limit limit [1] with
+      acts := [(100*ms,.enter),(pressed,.down),(limit,.up),(limit+1000*ms,.down),(limit+1100*ms,.up)]},
+    {late "a press after one of the right button that was too long" limit limit [1] with
+      acts := [(100*ms,.enter),(pressed,.down 3),(limit,.up 3),(limit+1000*ms,.down),(limit+1100*ms,.up)]} ]
 
 /-- Ways around the rules. -/
 def ways : List Story :=

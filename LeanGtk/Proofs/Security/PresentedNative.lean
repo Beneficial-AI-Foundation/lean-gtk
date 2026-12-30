@@ -268,7 +268,7 @@ theorem native_press_made : Spec.native_press_made := by
 theorem native_secure_hold : Spec.native_secure_hold := by
   intro σ μ ε ρ lim p cfg mode s saved entries run all trace left d right b q tap cut up owner secure
   obtain ⟨pre,e,post,watch,split,replay,holds,accept,safe,part,mem⟩ := run.entryOf trace cut (by rw [up]; nofun)
-  obtain ⟨before,after,events,action,g,kept,near,⟨v,shown,over⟩,_,⟨old,press,rest,seen,made,rfl,first,⟨t,at',own,eq⟩,every⟩,soon⟩ :=
+  obtain ⟨before,after,events,action,g,kept,near,⟨v,shown,over⟩,_,⟨old,press,rest,seen,made,rfl,first,⟨t,at',own,eq⟩,_,every⟩,soon⟩ :=
     e.feed.up holds mem up (by rw [safe]; exact secure)
   rw [accept,← Watch.next_append] at shown seen made
   exact ⟨pre,e,post,watch,before,after,split,part,events,action,replay,g,kept,near,⟨v,shown,over⟩,
