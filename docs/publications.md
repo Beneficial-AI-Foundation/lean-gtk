@@ -589,6 +589,9 @@ behaviour of §4: a press has no time limit, and only a cover that takes input p
     even touch the button. Only the ink of a text leaves its frame: an overhanging "j" by less than a pixel, the accents of "Ế" by less than
     4 pixels in the stock fonts. 8 pixels, the usual spacing of stacks, are enough. Text with many stacked accents has no such limit.
   A drawing of an entering view is judged by the box around each of its commands, so it can block the button without need, never the reverse.
+  *Cost,* measured in compiled code on 2026-12-30 on an 8-core aarch64 machine under load: nothing measurable for a pointer move if the views painted later stay
+  away from the button. If their common box meets it, a move costs up to twice as much, also over a button that is not protected: 229 µs
+  instead of 130 µs with 1,000 views, 2.5 ms instead of 1.3 ms with 10,000. A publication during a hold costs under 0.3 % more.
   Tests: `painted` and `good` in `Tests/Kit/HeldButton.lean` on every loop; `widgets.modal` for an alert that fades in, for the
   distance and for every button of the programs in `apps/`.
 * **A press lasts less than `Limits.secureHold`, 10 seconds.** At the limit the clock cancels it, and the release sends nothing. The time
