@@ -17,7 +17,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 S = runpy.run_path(str(ROOT / "scripts/security-report.py"))
-load_registry = runpy.run_path(str(ROOT / "scripts/check-claims.py"))["load_registry"]
+SCHEMA = runpy.run_path(str(ROOT / "scripts/check-claims.py"))
+load_registry = SCHEMA["load_registry"]
 HEAD, OTHER, POLICY = "a" * 40, "b" * 40, "docs/restricted-policy.json"
 HOST, LEAN = "linux-aarch64", "lean:v1"
 
@@ -25,7 +26,7 @@ HOST, LEAN = "linux-aarch64", "lean:v1"
 def claim(app, profile, target, backend, prop, theorems, static, suites, denials, controls=()):
     def group(name, values, **more):
         return {"status": "required" if values else "unknown", name: list(values), **more}
-    return {
+    c = {
         "application": app, "profile": profile, "platform": target, "backend": backend, "revision": HEAD,
         "operation": "An operation", "permitted_differences": [], "exclusions": ["Everything else."], "dependencies": [],
         "properties": [prop], "capabilities": [], "question": f"Does {app} do it?", "answer": f"{app} does not do it.",
@@ -34,6 +35,7 @@ def claim(app, profile, target, backend, prop, theorems, static, suites, denials
             "tests": group("suites", suites, denials=[{"suite": s, "test": t} for s, t in denials]),
             "manual": group("reviews", []),
             "deployment": group("controls", controls, policy=POLICY if controls else None)}}
+    return {**c, "files": sorted(SCHEMA["needed"](c))}
 
 
 def spec(name, prop):
@@ -82,6 +84,7 @@ def inputs():
         "installation": {"status": "accepted", "why": [], "revision": HEAD, "policy": "7" * 64, "launcher": "8", "program": "9"},
         "revisions": {HEAD: True}, "documents": {}, "test_files": {
             "t.small": {"Tests/S.lean": "1" * 64}, "t.big": {"Tests/B.lean": "2" * 64}, "test-restricted": {}}}
+    x["files"] = {f: "3" * 64 for c in x["registry"]["claims"].values() for f in c["files"]}
     x["primary"] = [(s["proofs"][0]["name"], S["words"](s["doc"][12:])) for s in x["graph"]["specs"]]
     return x
 
@@ -209,6 +212,19 @@ class ReportTest(unittest.TestCase):
     def test_changed_dependency(self):
         self.x["graph"]["constants"]["LeanGtk.c"]["sha"] = "changed"
         self.lost("refused", "a definition in LeanGtk/App/Deep.lean that a statement uses", kept=("narrow", "release"))
+
+    def test_changed_file(self):
+        """A script of a static check, C code and the start of a program: no result shows that one of them changed."""
+        for file, lost in (("scripts/hygiene.py", {"wide", "release"}), ("scripts/specgraph.lean", {"narrow"}),
+                           ("apps/RestrictedHello.lean", {"wide"}), ("c/lgtk_posix.c", {"wide", "release"}), ("c/lgtk_seal.c", {"release"})):
+            with self.subTest(file):
+                self.x["files"][file] = "4" * 64
+                for key in lost:
+                    self.lost("unknown", f"review: changed since the review: the file {file}", key, set(self.claims) - lost)
+                self.x["files"][file] = "3" * 64
+        self.x["files"]["c/lgtk_wl.c"] = "4" * 64  # No claim lists it.
+        self.x["files"]["c/lgtk_seal.c"] = None
+        self.lost("refused", "there is no file c/lgtk_seal.c", "release", ("narrow", "wide"))
 
     def test_changed_axioms(self):
         self.x["graph"]["specs"][0]["axioms"] = ["Classical.choice"]
@@ -352,7 +368,7 @@ class ElaboratedTest(unittest.TestCase):
 
     def print_of(self, changed={}, code=0):
         c = claim("lean-gtk", "pulse-request-encoder", "lean", "pulse", "S-1", ["LeanGtk.Proofs.good"], [], [], [])
-        return S["fingerprint"](c, {"graph": self.graph(changed, code), "toolchain": LEAN, "policies": {}})
+        return S["fingerprint"](c, {"graph": self.graph(changed, code), "toolchain": LEAN, "policies": {}, "files": {}})
 
     def test_fingerprint(self):
         base = self.print_of()

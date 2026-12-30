@@ -15,8 +15,9 @@ beside it and links to what it rests on. [security.json](security.json) says the
   no more than its evidence is the judgment of a person. Each answer says who made it and when. Without that person the
   answer is "unknown", and the sentence is only a proposal.
 * **A review is about what the person saw.** That is the sentence with its exceptions, the statements with their
-  descriptions, the definitions that they use, and the files of the tests that are named. When one of these changes, the
-  answer is gone until a person looks again. A changed proof or a comment in Lean code is no such change.
+  descriptions, the definitions that they use, the files of the tests that are named, and the files that the answer lists:
+  the scripts that check the code and, for a program, the file that starts it and its C code. When one of these changes,
+  the answer is gone until a person looks again. A changed proof or a comment in Lean code is no such change.
 * **Some things cannot be detected here.** A computer program that calls itself a person in a review looks like a person.
   Results of checks and reviews carry no signature, so somebody who invents them with care is not found out. They are worth
   as much as the people and the way by which they came.
@@ -25,7 +26,7 @@ beside it and links to what it rests on. [security.json](security.json) says the
 |---|---|
 | supported | Everything that the answer names is there, and a person reviewed the sentence. |
 | supported in part | The same. But the sentence is a part of a larger promise, and the whole promise is not proved. |
-| unknown | Something is missing: the review, a test, or what only your own installation can show. Or a test or a description changed after the review. |
+| unknown | Something is missing: the review, a test, or what only your own installation can show. Or a test, a listed file or a description changed after the review. |
 | refused | The evidence does not fit the sentence, or the sentence, a statement or a definition changed after the review. Do not rely on it. |
 
 ## The questions
@@ -51,6 +52,7 @@ beside it and links to what it rests on. [security.json](security.json) says the
 * **System:** Linux, with an X11 display. Everywhere else: unknown.
 * **May still differ:** The greeting and the displayed pixels can change.
 * **Part of these promises** of the [property map](property-map.md): C-0, “The toolkit has no effect outside a fixed list”, only partly proved; C-5, “Nothing else leaves the process”, only partly proved.
+* **A review also ends when one of these changes:** [`apps/RestrictedHello.lean`](../apps/RestrictedHello.lean), [`c/lgtk_posix.c`](../c/lgtk_posix.c), [`c/lgtk_posix_common.h`](../c/lgtk_posix_common.h), [`c/lgtk_shm.c`](../c/lgtk_shm.c), [`scripts/check-hygiene.sh`](../scripts/check-hygiene.sh), [`scripts/check-specs.sh`](../scripts/check-specs.sh), [`scripts/envscan.lean`](../scripts/envscan.lean), [`scripts/hygiene.py`](../scripts/hygiene.py), [`scripts/make_specs_csv.py`](../scripts/make_specs_csv.py), [`scripts/specgraph.lean`](../scripts/specgraph.lean), [`scripts/test-capability-coverage.py`](../scripts/test-capability-coverage.py).
 
 | Evidence | What there is |
 |---|---|
@@ -73,6 +75,7 @@ beside it and links to what it rests on. [security.json](security.json) says the
 * **System:** Any system that lean-gtk supports, since this is about one part of the program code. Everywhere else: unknown.
 * **May still differ:** Selection, history, composition and activation may vary.
 * **Part of these promises** of the [property map](property-map.md): X-6, “A password field shows only a length”, proved.
+* **A review also ends when one of these changes:** [`scripts/check-hygiene.sh`](../scripts/check-hygiene.sh), [`scripts/check-specs.sh`](../scripts/check-specs.sh), [`scripts/envscan.lean`](../scripts/envscan.lean), [`scripts/hygiene.py`](../scripts/hygiene.py), [`scripts/make_specs_csv.py`](../scripts/make_specs_csv.py), [`scripts/specgraph.lean`](../scripts/specgraph.lean), [`scripts/test-capability-coverage.py`](../scripts/test-capability-coverage.py).
 
 | Evidence | What there is |
 |---|---|
@@ -95,6 +98,7 @@ beside it and links to what it rests on. [security.json](security.json) says the
 * **System:** Any system that lean-gtk supports, since this is about one part of the program code. Everywhere else: unknown.
 * **May still differ:** Packet payloads and encoding limits may vary.
 * **Part of these promises** of the [property map](property-map.md): M-9, “The sound client cannot record or change the server”, proved.
+* **A review also ends when one of these changes:** [`scripts/check-hygiene.sh`](../scripts/check-hygiene.sh), [`scripts/check-specs.sh`](../scripts/check-specs.sh), [`scripts/envscan.lean`](../scripts/envscan.lean), [`scripts/hygiene.py`](../scripts/hygiene.py), [`scripts/make_specs_csv.py`](../scripts/make_specs_csv.py), [`scripts/specgraph.lean`](../scripts/specgraph.lean).
 
 | Evidence | What there is |
 |---|---|
@@ -116,6 +120,7 @@ beside it and links to what it rests on. [security.json](security.json) says the
 * **About:** `demo-hello`, `unrestricted`. Opening a camera directly or through a broker.
 * **System:** Linux, with an X11 display. Everywhere else: unknown.
 * **Part of these promises** of the [property map](property-map.md): C-0, “The toolkit has no effect outside a fixed list”, only partly proved; C-5, “Nothing else leaves the process”, only partly proved.
+* **A review also ends when one of these changes:** [`apps/DemoHello.lean`](../apps/DemoHello.lean), [`c/lgtk_posix.c`](../c/lgtk_posix.c), [`c/lgtk_posix_common.h`](../c/lgtk_posix_common.h), [`c/lgtk_shm.c`](../c/lgtk_shm.c).
 
 | Evidence | What there is |
 |---|---|
@@ -137,6 +142,7 @@ beside it and links to what it rests on. [security.json](security.json) says the
 * **About:** `sealed-hello`, `pinned-installation`. Opening a camera device, reaching a camera service over a socket of its own, or receiving an open device from the display.
 * **System:** Linux on a 64-bit ARM processor, with an X11 display. Everywhere else: unknown.
 * **Part of these promises** of the [property map](property-map.md): C-0, “The toolkit has no effect outside a fixed list”, only partly proved; C-5, “Nothing else leaves the process”, only partly proved; S-1, “Every definition of the verified tree is total and pure”, tested or scanned, not proved.
+* **A review also ends when one of these changes:** [`apps/SealedHello.lean`](../apps/SealedHello.lean), [`c/lgtk_launch.c`](../c/lgtk_launch.c), [`c/lgtk_posix.c`](../c/lgtk_posix.c), [`c/lgtk_posix_common.h`](../c/lgtk_posix_common.h), [`c/lgtk_seal.c`](../c/lgtk_seal.c), [`c/lgtk_seal.h`](../c/lgtk_seal.h), [`c/lgtk_shm.c`](../c/lgtk_shm.c), [`scripts/check-hygiene.sh`](../scripts/check-hygiene.sh), [`scripts/envscan.lean`](../scripts/envscan.lean), [`scripts/hygiene.py`](../scripts/hygiene.py), [`scripts/profile-evidence.py`](../scripts/profile-evidence.py), [`scripts/restricted-hello.sh`](../scripts/restricted-hello.sh), [`scripts/sandbox-pins.py`](../scripts/sandbox-pins.py).
 
 | Evidence | What there is |
 |---|---|

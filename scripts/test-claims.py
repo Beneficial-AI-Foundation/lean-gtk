@@ -3,6 +3,7 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import re
 import runpy
 from tempfile import TemporaryDirectory
 import unittest
@@ -46,6 +47,40 @@ class RegistryTest(unittest.TestCase):
     def test_missing_category(self):
         del self.claim["evidence"]["deployment"]
         self.reject("evidence must have exactly")
+
+    def test_files(self):
+        """Every script of a static check, the start of a program and its C code are in the list, and it names files only."""
+        for key, file in (("password.copy-cut", "scripts/hygiene.py"), ("pulse.recording", "scripts/specgraph.lean"),
+                          ("hello.clipboard", "apps/RestrictedHello.lean"), ("hello.clipboard", "c/lgtk_posix.c"),
+                          ("hello.camera", "apps/DemoHello.lean"), ("sealed-hello.camera", "c/lgtk_seal.c")):
+            with self.subTest(file):
+                files = self.data["claims"][key]["files"]
+                files.remove(file)
+                self.reject(rf"{key}.files lacks {file}")
+                files.append(file)
+        files = self.claim["files"]
+        for bad in ("scripts/../x.py", "/etc/passwd", "scripts", "LeanGtk/App/Hello.lean", files[0]):
+            with self.subTest(bad):
+                self.claim["files"] = [*files, bad]
+                self.reject("password.copy-cut.files")
+        del self.claim["files"]
+        self.reject("must have exactly")
+
+    def test_files_of_the_checks(self):
+        """The table names each check of the report, its script, and every script that this one runs."""
+        root = Path(__file__).resolve().parents[1]
+        checks = runpy.run_path(str(root / "scripts/security-report.py"))["CHECKS"]["static"]
+        table = schema["STATIC_FILES"]
+        self.assertEqual(checks.keys(), table.keys())
+        for name, (command, _) in checks.items():
+            [script] = [w for w in command if w.startswith("scripts/")]
+            self.assertIn(script, table[name])
+            if script.endswith(".sh"):
+                code = [line for line in (root / script).read_text(encoding="utf-8").splitlines() if not line.lstrip().startswith("#")]
+                runs = {f"scripts/{n}" for line in code if re.search(r"python3|lean --run", line)
+                        for n in re.findall(r'(?:scripts|\$here)/([\w-]+\.(?:py|lean))', line)}
+                self.assertTrue(runs)
+                self.assertEqual(table[name], runs | {script})
 
 
 if __name__ == "__main__":
