@@ -14,7 +14,9 @@ what he may learn from it, and which of this is proved, tested or open. The prog
 > field shows and where the caret stands. He learns the number, order and kind of the inputs, and whether the
 > check accepted the password. He does not learn which characters were typed.
 
-This is **not yet proved** for a whole run. L1 to L7 are repaired, with the rest that L4 names below.
+This is proved for whole runs of two launches on X11, the ordinary one and the restricted one that allows kinds of requests
+(`login_public_trace`, see "A whole run"). It is **not proved** for the other launches, among them the default restricted one. L1 to
+L7 are repaired, with the rest that L4 names below.
 
 ## Leaks found
 
@@ -238,7 +240,7 @@ the reader, not a boundary.
 | One window in a turn | `login_step_window`, `login_step_level`, `login_step_end`, `login_step_telling`, `login_step_publish`; their conditions for every run: `login_step_run`, `login_step_shown`, `login_step_drawable` | – |
 | What one run keeps | `login_origin`, `login_origin_needed`, `login_origin_settings`: in every machine of a run only the password field sends an edit of the password | that a waiting edit has the text of the editor; that the editor holds no line ends |
 | One turn of the runtime | `login_public_step`: `step` and `resume` | the launches that are not covered (see below) |
-| A whole run | `Windows.History.Run` gives the runs | `login_public_trace` |
+| A whole run | `login_public_trace`, `login_trace_inputs` | the launches that are not covered (see below) |
 
 After sign-out the **model** is that of a program that never had a password, up to the number of the field
 (`signOut_forgets`). The **state of the runtime** is not equal to one that never had it: identities, the serial
@@ -401,7 +403,7 @@ with `Login.profile`. A user of the library can start it in these ways:
 | Windows and macOS (AppKit) | They refuse a program with several windows, and this one declares two. | nothing runs |
 | Wayland, embedded, without a display with one window | `Runtime`, for one window | **no** |
 
-"Statements about runs" are `login_origin`, `login_route_run`, `login_step_telling` and `login_public_step`. The
+"Statements about runs" are `login_origin`, `login_route_run`, `login_step_telling`, `login_public_step` and `login_public_trace`. The
 statements about one call, one window or two machines hold for each machine with their conditions, whatever launched it.
 
 The default launch cannot simply be mapped to a run of `Windows`. The sign-in program has no clipboard commands, but its field
@@ -425,18 +427,28 @@ not serve stays in step too.
 3. The default restricted launch (4b.scoped), Wayland and single-window hosts are not covered.
 4. Equal answers of the check are assumed. The plan allows this as the authorized release.
 5. Length and number of edits are public. The plan asks us to say so.
-6. Initialization, trace length, clearing at logout, the mirroring fixture and `Tests/App/SecretTrace.lean` belong to 4c.
+6. The launch and the length of a run are in `login_public_trace` (next section). Clearing at logout, the program that mirrors the
+   secret and the runs of `Tests/App/SecretTrace.lean` are parts of 4c of their own.
 
 The conditions on a window (`Login.Drawable`, `Login.Shown`, no edit in a timer) are not assumptions of the statement. They are
 proved for every run.
 
-## Still to prove
+## A whole run
 
-```lean
-def login_public_trace : Prop :=
-  -- two values of `Windows.History.Run (some Login.profile) (Login.program account check)` with pairwise
-  -- related inputs and equal answers have `es.map observe = fs.map observe`.
-```
+`login_public_trace` ([Spec/Privacy/SecretTrace.lean](../LeanGtk/Spec/Privacy/SecretTrace.lean)) compares two finite runs from the launch
+on, call by call. The lists of what `LoginObserver.observe` shows are equal. A launch that fails, fails in both with the same error.
+
+* **What two calls must have in common** (`Login.Together`) is about what the host tries, and not about what comes of it. That a call is
+  refused in both runs or in neither is a result. The number of calls is the same, and is public.
+* **The answers of the check** must not contradict each other: in one call the first answer is equal to the first, and so on
+  (`Login.Agree`). Nothing is asked about texts that nobody hands in. Each attempt has its own answer. After a logout, a new session
+  may have another password in each run, under the same rule. From the first answer that differs, nothing is said.
+* **It is about different passwords** (`login_trace_inputs`): while the password field has the keyboard and holds plain characters, two
+  plain texts with the same number of characters may stand for each other. That the program takes such edits is tested on real
+  runs (`app.login.trace`) and not proved.
+* **Not said:** that the machine holds nothing of a session after its logout. This is about the machine and not about what is seen.
+
+## What the relation is
 
 * The relation assumes something about **inputs**, and nothing about outputs.
 * `Shape` has no field "the text has changed". It would hide a return of L3.

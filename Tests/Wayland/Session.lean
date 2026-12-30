@@ -489,8 +489,9 @@ private def feed (s : B) (bytes : ByteArray) : LeanGtk.Result (B × List Event) 
 private def give (s : B) (bytes : ByteArray) : LeanGtk.Result (B × List Event) := drain (Backend.keymap s bytes)
 
 /-- A window with both devices that waits for the descriptor of a keymap. -/
-private def waiting (fonts : LayoutFonts lim) (size : Nat := file.size) (format : Nat := 1) : LeanGtk.Result B := do
-  let (s,_) ← Backend.start program {fonts,width := 32,height := 32}
+private def waiting (fonts : LayoutFonts lim) (size : Nat := file.size) (format : Nat := 1)
+    (asks : String → Bool := fun _ => false) : LeanGtk.Result B := do
+  let (s,_) ← Backend.start program {fonts,width := 32,height := 32} (asks := asks)
   let (s,_) ← feed s opening
   let (s,_) ← feed s devices
   return (← feed s (header size format)).1
@@ -540,6 +541,44 @@ private def pieces (fonts : LayoutFonts lim) : Check Unit := do
     need s!"cut at {n}: what waits" (t.settled && t.halted.isNone && rest.extract place rest.size == whole.extract size n)
     let (t,second) ← lift (feed t (whole.extract n whole.size))
     need s!"cut at {n}: the rest" (plain (first ++ second) == (told whole.size).2 && t.unread.2 == t.unread.1.size)
+
+/-- What the program gets while Shift is down for a password prompt, from the pointer and from the release of the key that asked.
+With `asks` the press of the key 30 is a question to the authentication service. Without it this is the control. -/
+private def shifted (fonts : LayoutFonts lim) (asks : Bool) : LeanGtk.Result (List (List RawEvent)) := do
+  let s ← waiting fonts (asks := fun e => asks && e == "down 30")
+  let (s,_) ← give s file
+  let shift (on : Nat) := wire false 12 4 [20,on,0,0,0]
+  let ended := wire false 11 5 []
+  let mut (s,_) ← feed s (wire false 12 1 [5,8,0] ++ wire false 11 0 [6,8,512,768] ++ ended ++ wire false 12 3 [7,1000,30,1])
+  let mut heard := []
+  for part in [some (shift 1 ++ wire false 12 3 [8,1001,30,0]),
+      some (wire false 11 2 [1002,1024,768] ++ ended),
+      some (wire false 11 4 [1003,0,2560] ++ ended),
+      none,
+      -- Two presses in one group. The first one ends the time in which keys are kept away.
+      some (wire false 11 3 [9,1004,0x110,1] ++ wire false 11 3 [10,1005,0x110,0] ++ ended),
+      some (wire false 11 2 [1006,512,768] ++ ended),
+      some (wire false 12 3 [11,1007,30,1])] do
+    match part with
+    | some bytes =>
+      let (t,events) ← feed s bytes
+      (s,heard) := (t,heard ++ [events.map (·.raw)])
+    | none =>
+      if let some id := s.keys.questions[0]? then s := (← drain (Backend.step s (.acknowledge id))).1
+  return heard
+
+private def modifiers (fonts : LayoutFonts lim) : Check Unit := do
+  let at_ : Point := ⟨⟨128⟩,⟨192⟩⟩
+  let to : Point := ⟨⟨256⟩,⟨192⟩⟩
+  let shift : Modifiers := {shift := true}
+  let story := fun (c : Char) (m : Modifiers) => [[RawEvent.key ⟨30,.character c,false,m,false,.plain⟩],
+    [.pointer ⟨.move,to,m,some 1002⟩],[.scroll ⟨to,⟨⟨0⟩,⟨640⟩⟩,m,true⟩],
+    [.pointer ⟨.down 1,to,m,some 1004⟩,.pointer ⟨.up 1,to,shift,some 1005⟩],[.pointer ⟨.move,at_,shift,some 1006⟩],
+    [.key ⟨30,.character 'A',true,shift,false,.plain⟩,.text (.commit "A")]]
+  let free ← lift (shifted fonts false)
+  need s!"without a question: {repr free}" (free == story 'A' shift)
+  let kept ← lift (shifted fonts true)
+  need s!"while keys are kept away: {repr kept}" (kept == story 'a' {})
 
 private def exactly {α : Type} (what : String) (want : Error) : LeanGtk.Result α → Check Unit
   | .ok _ => throw s!"{what}: accepted"
@@ -733,6 +772,7 @@ def suite : Suite where
         ("send, cancelled and keymap",sends),("copy and read in one turn",together),
         ("a send without a source ends the backend",backend (LayoutFonts.single face)),
         ("the events of the seat cut at every byte",Raw.pieces (LayoutFonts.single face)),
+        ("no modifier from a password prompt",Raw.modifiers (LayoutFonts.single face)),
         ("the bytes of a keymap in the backend",Raw.descriptor (LayoutFonts.single face)),
         ("a keymap in the loop",Raw.loop (LayoutFonts.single face) start)] do
       let why := match result with | .ok () => "" | .error e => s!" ({e})"

@@ -224,7 +224,7 @@ theorem unread_pairs {s t : Owner → Option (WindowState Msg lim)} {xs ys : Lis
     | native | pasted => exact .nil
 
 /-- An input that waits is one that the window takes in both runs. -/
-private theorem TodoAlike.input {v w : WindowState Msg lim} {i j : HostInput Msg Unit} (h : TodoAlike (some v) (some w) i j) :
+theorem TodoAlike.input {v w : WindowState Msg lim} {i j : HostInput Msg Unit} (h : TodoAlike (some v) (some w) i j) :
     Host.InputAlike (Msg.Alike lim) v.host.route w.host.route i j := by
   cases h with
   | same _ other => exact .same _ (other rfl).1 (other rfl).2

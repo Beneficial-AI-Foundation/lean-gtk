@@ -986,6 +986,17 @@ private theorem calm (account : String) (check : String → Outcome) (m : Model)
 variable [Unicode.LineEndsAlone] {account : String} {c d : String → Outcome} {s t : Runtime.State Model Msg lim} {k : Nat}
   {o : WindowRoster.Owner} {i j : HostInput Msg Unit}
 
+/-- The messages that the program takes are alike, whatever the two checks say. -/
+theorem taken_messages (profile : Option Restricted.Profile) (same : s.Alike (Msg.Alike lim) t) (quiet : Quiet lim s.cfg.host)
+    (deaf : s.subscriptions = []) (ready : s.host.route.Ready (Held k o)) (ready' : t.host.route.Ready (Held k o))
+    (inputs : Host.InputAlike (Msg.Alike lim) s.host.route t.host.route i j) (drive : Scheduler.Drive) :
+    Pairs (Msg.Alike lim) (taken profile account c s i drive).processed (taken profile account d t j drive).processed := by
+  obtain ⟨out,events⟩ := intake_alike (c := c) (d := d) (account := account) profile same quiet deaf ready ready' inputs
+  have into : Host.Output.Alike (Msg.Alike lim) {intake profile account c s i with clips := []}
+      {intake profile account d t j with clips := []} := {out with clips := rfl}
+  exact (Runtime.update_alike (p := program account c) (q := program account d) (fun m ms => by rw [calm])
+    (fun m ms => by rw [calm]) same into events rfl inputs drive).processed
+
 /-- **One input and one portion of messages in two windows** -/
 theorem taken_alike (profile : Option Restricted.Profile) (same : s.Alike (Msg.Alike lim) t)
     (shown : s.model.shown = t.model.shown) (secret : s.model.secret.Alike lim t.model.secret) (quiet : Quiet lim s.cfg.host)
