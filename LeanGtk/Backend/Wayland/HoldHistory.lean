@@ -460,4 +460,62 @@ theorem Call.keeps {op : Call μ ρ} (conf : Configured mode p s) (ok : op.invok
     rw [next]
     exact Hold.step_questions (lim := lim) (i := .asked _ _) here (fun _ eq => by cases eq)
 
+/-! ## The turns that follow from what has arrived -/
+
+/-- The state and the outputs after so many turns without new input. It stops when nothing is left to do. An error, if the window
+has exited or a frame waits for its descriptor. Only for statements: the driver makes the turns one by one. -/
+noncomputable def pumped (s : State σ μ ε ρ lim) : Nat → Result (State σ μ ε ρ lim × List (LeanGtk.Backend.Output μ ε))
+  | 0 => .ok (s,[])
+  | n+1 => match pumped s n with
+    | .error why => .error why
+    | .ok (t,outs) => if t.settled then .ok (t,outs) else (Backend.step t .pump).map fun x => (x.1,outs ++ [x.2])
+
+/-- The outputs are the same, and the states but for the events that still wait. -/
+theorem pumped_hidden (s : State σ μ ε ρ lim) (fs : List Event)
+    (h : ∀ n a b, pumped s n = .ok a → pumped (s.withQueue fs) n = .ok b → Hidden a.1 (queue b.1)) (n : Nat) :
+    (pumped s n).map (fun a => (a.1.withQueue [],a.2)) = (pumped (s.withQueue fs) n).map (fun b => (b.1.withQueue [],b.2)) := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    have h := h n
+    unfold pumped
+    revert ih h
+    cases pumped s n with
+    | error _ => cases pumped (s.withQueue fs) n with
+      | error _ => intro ih _; cases ih; rfl
+      | ok _ => intro ih; cases ih
+    | ok a => cases pumped (s.withQueue fs) n with
+      | error _ => intro ih; cases ih
+      | ok b =>
+        intro ih h
+        have hidden := h a b rfl rfl
+        obtain ⟨t,outs⟩ := a
+        obtain ⟨u,outs'⟩ := b
+        have both := Except.ok.inj ih
+        have outs_ : outs = outs' := congrArg Prod.snd both
+        have same := withQueue_queue (congrArg Prod.fst both)
+        subst outs_
+        dsimp only at hidden same ⊢
+        generalize queue u = gs at hidden same
+        subst same
+        rw [← settled_hidden hidden]
+        split
+        · rfl
+        · have next := pump_hidden t hidden
+          unfold unqueued at next
+          revert next
+          cases Backend.step t .pump with
+          | error _ => cases Backend.step (t.withQueue gs) .pump with
+            | error _ => intro next; cases next; rfl
+            | ok _ => intro next; cases next
+          | ok x => cases Backend.step (t.withQueue gs) .pump with
+            | error _ => intro next; cases next
+            | ok y =>
+              intro next
+              have eq : (x.1.withQueue [],x.2) = (y.1.withQueue [],y.2) := Except.ok.inj next
+              have one : x.1.withQueue [] = y.1.withQueue [] := (Prod.mk.inj eq).1
+              have two : x.2 = y.2 := (Prod.mk.inj eq).2
+              show Except.ok (x.1.withQueue [],outs ++ [x.2]) = Except.ok (y.1.withQueue [],outs ++ [y.2])
+              rw [one,two]
+
 end LeanGtk.Wayland.Backend.History

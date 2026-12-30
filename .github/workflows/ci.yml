@@ -142,7 +142,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends xvfb xauth xdotool x11-utils imagemagick python3
 
       - name: Say what this system is
-        run: uname -a; cat /sys/kernel/security/lsm; echo; ldd --version | head -1
+        run: uname -a; cat /sys/kernel/security/lsm /proc/sys/kernel/core_pattern || true; ldd --version
 
       - name: Build
         run: lake build demo-hello restricted-hello sealed-hello

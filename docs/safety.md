@@ -420,8 +420,8 @@ A separate program, `sealed-hello`, starts in a sandbox of the kernel (Landlock 
 with X11 only: `scripts/restricted-hello.sh`, specified in [the sandbox page](restricted-linux.md). The launcher
 opens the display connection, gives up every other right and starts the program, whose files it compares with their
 SHA-256. A step that fails ends the start. This is C code and rules of the kernel, which are tested
-(`scripts/test-sealed-hello.sh`, `scripts/test-restricted.sh`) and not proved. No CI job runs these tests, because the
-Linux machines of CI are x86-64: they ran on one aarch64 machine. Only for an installation that belongs to
+(`scripts/test-sealed-hello.sh`, `scripts/test-restricted.sh`) and not proved. The CI job
+`sandbox` runs these tests on ARM Linux, and the developers ran them on one aarch64 machine. Only for an installation that belongs to
 root and that `scripts/profile-evidence.py verify` accepts is the answer to "Can this program open my
 camera?" "No, not by itself". For every other build it is "unknown". Other programs on the same X11 screen are not
 isolated from it, and it does not stop somebody who can write to the installed files.

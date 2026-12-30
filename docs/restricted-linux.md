@@ -507,9 +507,9 @@ committed, because its hashes belong to one build on one system.
   [a separate question](#what-the-display-connection-still-allows).
 * **A system that gives core files to a program is refused**, because the limit of the launcher does not hold there. Many
   distributions do that, for example with `apport` or `systemd-coredump`.
-* Only `aarch64` Linux was tested, on one machine. **No CI job tests the sandbox.** The Linux machines of CI are x86-64,
-  where the launcher refuses to start and `scripts/test-sealed-hello.sh` and `scripts/test-restricted.sh` skip. The
-  evidence is a run of these scripts by the developers on that one machine.
+* Only `aarch64` Linux is tested. The developers ran `scripts/test-sealed-hello.sh` and `scripts/test-restricted.sh` on
+  one machine. The CI job `sandbox` runs them on ARM Linux for every push, and there a skipped test fails the job. The
+  gate of CI runs on x86-64, where the launcher refuses to start and both scripts skip.
 
 `scripts/test-profile-evidence.sh` plants one substitution of each kind and wants exactly its reason. The results of the
 tests in it are those of a real run, kept in `scripts/profile-evidence-fixtures/`. The accepted installation is a mock of

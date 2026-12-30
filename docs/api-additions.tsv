@@ -20105,3 +20105,14 @@ LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.grant_no_text
 LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.paste_silent
 LeanGtk.Proofs.Correctness.X11FieldPaste	LeanGtk.Proofs.x11_paste_silent
 LeanGtk.Spec.Correctness.X11FieldPaste	LeanGtk.Spec.x11_paste_silent
+LeanGtk.Backend.Wayland.Backend	LeanGtk.Wayland.Backend.History.Hidden
+LeanGtk.Backend.Wayland.Backend	LeanGtk.Wayland.Backend.History.pump_hidden
+LeanGtk.Backend.Wayland.Backend	LeanGtk.Wayland.Backend.History.settled_hidden
+LeanGtk.Backend.Wayland.Backend	LeanGtk.Wayland.Backend.History.shape
+LeanGtk.Backend.Wayland.Backend	LeanGtk.Wayland.Backend.History.unqueued
+LeanGtk.Backend.Wayland.Backend	LeanGtk.Wayland.Backend.History.withQueue_queue
+LeanGtk.Backend.Wayland.Backend	LeanGtk.Wayland.Backend.State.withQueue
+LeanGtk.Backend.Wayland.HoldHistory	LeanGtk.Wayland.Backend.History.pumped
+LeanGtk.Backend.Wayland.HoldHistory	LeanGtk.Wayland.Backend.History.pumped_hidden
+LeanGtk.Proofs.Privacy.AuthObservation	LeanGtk.Proofs.auth_delivery_only
+LeanGtk.Spec.Privacy.AuthObservation	LeanGtk.Spec.auth_delivery_only
