@@ -114,7 +114,7 @@ theorem PublicationOutput.no_privileged {result : Machine σ μ ε ρ lim × Out
       ∀ x ∈ rs, ∀ token op, x.2.request ≠ .privileged token op) ∧
     (∀ x, result.1.clipboard = some x → ∀ token op, x.2.request = .privileged token op →
       m.clipboard = some x) := by
-  rcases h.drain with ⟨same,slot⟩ | ⟨n,b,records,slot,_,dead,rfl⟩
+  rcases h.drain with ⟨same,slot,_⟩ | ⟨n,b,records,slot,_,dead,rfl⟩
   · exact ⟨⟨[],by simp [same]⟩,fun _ hit _ _ _ => slot.symm.trans hit⟩
   have ran := issue_history profile n b
   obtain ⟨⟨rs,order,auth⟩,transfers⟩ := ran.authority
@@ -163,7 +163,7 @@ private theorem Issued.retained {x : Owner × Commands.Receipt μ ε}
 private theorem PublicationOutput.retained {result : Machine σ μ ε ρ lim × Output μ ε}
     {x : Owner × Commands.Receipt μ ε} (h : PublicationOutput profile m before result)
     (held : m.clipboard = some x) : result.1.clipboard = some x := by
-  rcases h.drain with ⟨_,slot⟩ | ⟨n,b,_,slot,_,_,rfl⟩
+  rcases h.drain with ⟨_,slot,_⟩ | ⟨n,b,_,slot,_,_,rfl⟩
   · exact slot.trans held
   · exact (issue_history profile n b).retained (slot.trans held)
 

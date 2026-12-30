@@ -23,8 +23,8 @@ variable {σ μ ε ρ : Type} {lim : Limits} {cfg : Profile} {p : Program σ μ 
   {o : Owner} {token : UserActivation} {time : Instant}
 
 /-- Every machine of a scoped application, with its budgets in order. Between two budgets the host
-may change what no gesture and no route depends on (`Keeps`), and it may empty the slot but not fill
-it. It may drop a grant of a read but not make one (`Narrows`). This is more than a transport does, so
+may change what no gesture and no route depends on, but not what the program said (`Keeps`), and it may empty
+the slot but not fill it. It may drop a grant of a read but not make one (`Narrows`). This is more than a transport does, so
 what is proved for these histories holds for each of them.
 It may also restart the monitor of protected actions in one window, which the history records. -/
 inductive Trail (cfg : Profile) (p : Program σ μ ε ρ) (rc : Runtime.Config μ lim) (config : Config μ)
@@ -457,9 +457,9 @@ theorem Trail.issued (run : Trail cfg p rc config mode m entries) {r : Commands.
     exact (ih full).kept full full
 
 theorem Trail.trans (run : Trail cfg p rc config mode m entries) (same : n.state = m.state)
-    (scope : n.scope = m.scope) (slot : n.clipboard = m.clipboard ∨ n.clipboard = none) :
-    Trail cfg p rc config mode n entries :=
-  run.host (.of_state same) (.of_scope scope) slot
+    (scope : n.scope = m.scope) (slot : n.clipboard = m.clipboard ∨ n.clipboard = none)
+    (waiting : n.waiting = m.waiting := by rfl) : Trail cfg p rc config mode n entries :=
+  run.host (.of_state same waiting) (.of_scope scope) slot
 
 /-! ## The read with a grant -/
 

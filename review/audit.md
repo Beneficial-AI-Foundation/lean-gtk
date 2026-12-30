@@ -136,8 +136,9 @@ Statements:
     "every program". The table is [below](#finding-18-which-launches-a-statement-covers). For the statements in part (c) no
     theorem says anything about the default restricted launch. I know of no run that breaks one of them.
     *Repair:* **descriptions repaired** in the commit that adds this finding: they name the starts and the neighbour, or what is
-    not covered. **Open:** the proofs. Rows 3.scoped (activation history, `serialized_paste_input`, window runtime),
-    4b.kept.scoped (`editor_kept`, `single_line_*`) and 4b.scoped (sign-in program).
+    not covered. **Proofs repaired** in row 3.scoped for the activation history, `serialized_paste_input` and the window runtime, the last
+    also for a profile that allows the clipboard by class. **Open:** rows 4b.kept.scoped (`editor_kept`, `single_line_*`) and
+    4b.scoped (sign-in program).
 
 ## Faults that I planted
 
@@ -389,9 +390,9 @@ statement itself, (b) by another one with a name, or (c) by nothing.
 | `editor_kept`, `single_line_editor`, `single_line_seated`, `single_line_password` | **(c)** | |
 | `login_channels`, `login_origin`, `login_route_run`, `login_step_telling` | **(c)** | |
 | `login_relation_start`, `login_step_changes`, `login_step_window`, `login_step_level` | **(c)** | |
-| `live_ledger_replay`, `serial_unique_across_windows`, `window_mint_scope`, `window_host_ledgers`, `window_history_prefix` | **(c)** | `scoped_handoff_has_mint` has the token of a command that reaches the wire, and no more |
-| `serialized_paste_input` | **(c)** | The lemma `Scoped.direct_denied` proves it, but no statement says it |
-| `window_runtime_run`, `window_runtime_source` | **(c)** | Also not for a profile that allows the clipboard by class |
+| `live_ledger_replay`, `serial_unique_across_windows`, `window_mint_scope`, `window_host_ledgers`, `window_history_prefix` | (b), was (c) | `scoped_ledger_replay`, `scoped_serial_unique`, `scoped_mint_scope`, `scoped_host_ledgers`, `scoped_history_prefix`, new in row 3.scoped |
+| `serialized_paste_input` | (b), was (c) | `scoped_paste_input`, new in row 3.scoped |
+| `window_runtime_run`, `window_runtime_source` | (b), was (c) | `restricted_runtime_run`, `restricted_runtime_source`, new in row 3.scoped, for both restricted launches |
 
 `window_history_projection` and `window_host_counterexample` say "ordinary" and are about that alone. The statements about
 Wayland, Windows, macOS and one window are about hosts that have no such launch, and are not in the table.

@@ -21,8 +21,8 @@ C-1, C-5. At every initialized serialized prefix, including cancellation,
 failure, slot release and subsequent budgets, a direct field reply fails.
 This holds with the matching ticket and with either window adapter.
 
-**Not covered:** the default launch of a restricted application on X11, with a grant for each transfer
-(`Windows.Restricted.Scoped.Trail`). `scoped_reply` has its replies. -/
+The default launch of a restricted application on X11, with a grant for each transfer
+(`Windows.Restricted.Scoped.Trail`), has its own statement, `scoped_paste_input`. -/
 def serialized_paste_input : Prop :=
   ∀ (σ μ ε ρ : Type) (lim : Limits) (profile : Option Profile) (p : Program σ μ ε ρ)
     (cfg : Runtime.Config μ lim) (mode : Runtime.Mode μ) (m : Machine σ μ ε ρ lim) entries,
