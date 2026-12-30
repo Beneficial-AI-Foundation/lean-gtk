@@ -3829,13 +3829,13 @@ theorem native_field_idle (cfg : Config μ lim α) (s : State μ lim α) (now : 
   rw [same]
   rfl
 
--- Both fields have one line, or both have several.
-private def alike : FieldText lim → FieldText lim → Prop
+/-- Both fields have one line, or both have several. -/
+def alike : FieldText lim → FieldText lim → Prop
   | .line _,.line _ | .area _,.area _ => True
   | _,_ => False
 
--- The field after another text of the same kind was put into it.
-private theorem setField_live (s : State μ lim α) (f : LiveField μ lim) (live : s.liveField = some f)
+/-- The field after another text of the same kind was put into it. -/
+theorem setField_live (s : State μ lim α) (f : LiveField μ lim) (live : s.liveField = some f)
     (g : FieldText lim) (kind : alike f.text g) : (s.setField f.owner g).liveField = some {f with text := g} := by
   have here (ed : FieldText lim) : focused (s.setField f.owner ed) = focused s ∧
       (s.setField f.owner ed).session = s.session := by cases ed <;> exact ⟨rfl,rfl⟩
@@ -8473,7 +8473,8 @@ private theorem guarded_ok {ed : Option (Editor lim)} {act : TextInput.Act} {res
         · exact ok
     · exact ok
 
-private theorem editKey_lined {input next : TextInput lim} (own : input.history.Lined) {k : KeyEvent}
+/-- A key leaves the text of a field of one line without a line end. -/
+theorem editKey_lined {input next : TextInput lim} (own : input.history.Lined) {k : KeyEvent}
     (does : editKey input k = some (.ok next)) : next.history.Lined := by
   have edit {e : Edit} (ok : some (input.edit e) = some (.ok next)) (plain : ∀ t, e ≠ .insert t) : next.history.Lined :=
     TextInput.edit_lined own (fun t eq => absurd eq (plain t)) (Option.some.inj ok)
@@ -8583,6 +8584,19 @@ private theorem keys_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives :
         · obtain ⟨_,_,rfl⟩ := Option.map_eq_some_iff.mp routed
           cases eq
 
+/-- A step of a dead-key sequence leaves one line. -/
+theorem Editor.composition_lined [Unicode.LineEndsAlone] {ed : Editor lim} (own : ed.input.history.Lined) (k : KeyEvent)
+    {input : TextInput lim} (ok : (ed.composition k).apply ed.input = .ok input) : input.history.Lined := by
+  unfold Editor.composition at ok
+  split at ok
+  · cases ok; exact own
+  · split at ok
+    · cases ok; exact own
+    · exact Compose.State.feed_lined _ _ own ok
+  · split at ok
+    · cases ok; exact own
+    · exact Compose.State.feed_lined _ _ own ok
+
 private theorem physical_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q) {s : State μ lim α}
     (h : s.Every P) (k : KeyEvent) : (physical cfg s k).Says P Q := by
   unfold physical
@@ -8603,15 +8617,7 @@ private theorem physical_says [Unicode.LineEndsAlone] (given : cfg.Gives Q) (giv
       split
       · rw [ed.endLocal_history]; exact own
       · exact own
-    · unfold Editor.composition at ok
-      split at ok
-      · cases ok; exact own
-      · split at ok
-        · cases ok; exact own
-        · exact Compose.State.feed_lined _ _ own ok
-      · split at ok
-        · cases ok; exact own
-        · exact Compose.State.feed_lined _ _ own ok
+    · exact ed.composition_lined own k ok
 
 /-- The views of the field with the keyboard. -/
 theorem live_every {s : State μ lim α} (h : s.Every P) {f : LiveField μ lim} (live : s.liveField = some f) :
@@ -8653,7 +8659,8 @@ private theorem FieldText.Lined.endLocal {t : FieldText lim} (own : t.Lined) : t
   | line ed => exact (ed.endLocal_history ▸ own : ed.endLocal.input.history.Lined)
   | area ed => simp only [FieldText.endLocal]; split <;> trivial
 
-private theorem FieldText.Lined.cut {t next : FieldText lim} (own : t.Lined) (ok : t.cut = .ok next) : next.Lined := by
+/-- A cut leaves one line. -/
+theorem FieldText.Lined.cut {t next : FieldText lim} (own : t.Lined) (ok : t.cut = .ok next) : next.Lined := by
   cases t with
   | line ed =>
     simp only [FieldText.cut] at ok

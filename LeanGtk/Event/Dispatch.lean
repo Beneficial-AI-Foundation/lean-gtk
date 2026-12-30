@@ -371,6 +371,37 @@ theorem widgetReply_cover (g : String → String) (t : HitTarget μ lim) (k : Ke
     simp only [widgetReply,List.find?_map]; rfl
   rw [one,one t,run_cover]
 
+/-- **A key that types is not for the view**: it adjusts nothing, and only the press of Space sends a tap, if the view has
+a handler for one. -/
+theorem widgetReply_typed (t : HitTarget μ lim) (k : KeyEvent) (types : keyAdjustment k.logical = none ∧ k.logical ≠ .enter)
+    (quiet : k.down = false ∨ t.handlers.onTap = none) : widgetReply t k = none := by
+  unfold widgetReply
+  rw [Option.map_eq_none_iff,List.find?_eq_none]
+  intro c called
+  unfold run at called
+  split at called
+  · rename_i sound
+    obtain ⟨cs,eq,runs⟩ := visit_runs (controls t.id (.input ⟨.key k,false⟩)) [] (plan t)
+    rw [eq] at called
+    obtain ⟨here,reply⟩ := runs_reply runs c called
+    rw [reply]
+    unfold controls
+    split
+    · simp
+    · rename_i up
+      simp only [adjustKey,types.1,Option.map_none,Option.getD_none,ite_self]
+      by_cases own : (c.slot.node.id == t.id) = true
+      · have bubble : c.slot.phase = .bubble := by cases h : c.slot.phase <;> simp_all
+        have node : c.slot = ⟨.bubble,t.node⟩ := one_key Slot.key (of_decide_eq_true sound) here
+          (by simp [plan,HitTarget.path]) (by simp only [Slot.key,bubble,beq_iff_eq.mp own]; rfl)
+        rcases quiet with up | none_
+        · simp [up]
+        · have : c.slot.node.source.handlers.onTap = none := by rw [node]; exact none_
+          simp only [this]
+          split <;> simp
+      · simp [own]
+  · cases called
+
 /-- An edit is told to its own view alone, and at most once. -/
 theorem changed_emissions (t : HitTarget μ lim) (value : String) : emissions (run t (.changed value)) =
     if soundPath t then (t.handlers.onChange.map fun f => (f value,none)).toList else [] := by

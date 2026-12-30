@@ -66,7 +66,7 @@ theorem routeText_alike [Unicode.LineEndsAlone] {r : μ → μ → Prop} (refl :
   · cases alone : activeEditor s with
     | some e =>
       simp only [routeEvent,RawEvent.resets,Bool.false_eq_true,↓reduceIte,← active,alone,Option.isSome_some]
-      exact (multiline_alike refl blind same _ _).2
+      exact (multiline_alike refl blind.tells same _ _).2
     | none =>
       rw [routeEvent_text cfg s x alone,routeEvent_text cfg t x (active ▸ alone)]
       cases p : s.editor <;> cases q : t.editor <;> rw [p,q] at pair <;> cases pair
@@ -81,20 +81,9 @@ theorem routeText_alike [Unicode.LineEndsAlone] {r : μ → μ → Prop} (refl :
       dsimp only
       split
       · exact .quiet same
-      · exact changed_same refl blind (same.typed (.some (.refl _))) rfl _ _
-  · have found {u : State μ lim α} {e : Editor lim} (h : u.secretField = some e) :
-        ∃ f, u.liveField = some f ∧ f.text = .line e ∧ e.input.secret = true := by
-      obtain ⟨f,live,h⟩ := Option.bind_eq_some_iff.mp h
-      cases text : f.text with
-      | area e => rw [text] at h; cases h
-      | line e =>
-        rw [text] at h
-        dsimp only at h
-        split at h
-        · cases h; exact ⟨f,live,text,by assumption⟩
-        · cases h
-    obtain ⟨f,live,line,hidden⟩ := found field
-    obtain ⟨g,live',line',_⟩ := found field'
+      · exact changed_same refl blind.tells (same.typed (.some (.refl _))) rfl _ _
+  · obtain ⟨f,live,line,hidden⟩ := secret_live field
+    obtain ⟨g,live',line',_⟩ := secret_live field'
     obtain ⟨view,focus,owner,many,here⟩ := line_live live line
     obtain ⟨view',_,_,_,here'⟩ := line_live live' line'
     have alone : activeEditor s = none := by
@@ -113,7 +102,7 @@ theorem routeText_alike [Unicode.LineEndsAlone] {r : μ → μ → Prop} (refl :
       simp only [here,here',both,bne,idle]
       split
       · exact .quiet same
-      · exact changed_alike refl blind (same.typed (.some alike.endLocal)) rfl rfl view view'
+      · exact changed_alike refl blind.tells (same.typed (.some alike.endLocal)) rfl rfl view view'
           (live_every left live _ (.head _)) (by unfold Editor.endLocal; split <;> exact hidden) twin.endLocal
           (fun _ ok => a.input.step_lined own (lines x) ok) (fun _ ok => b.input.step_lined own' (lines y) ok)
 

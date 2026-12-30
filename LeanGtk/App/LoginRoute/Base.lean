@@ -4,9 +4,9 @@ import LeanGtk.App.SecretPairs
 /-! # What the router does in two runs of the sign-in program (Plan.md §4.9 X-6, §4.11 C-5, review/PLAN.md §4b.route)
 
 Two routes are alike if they differ in the characters of a secret alone (`State.Alike`). Here every public function of
-`App/Route.lean` gets one lemma, `…_alike`, in the file for its class of events. This file has what they share. From alike routes and related inputs the
-function makes alike routes. The same errors are reported, the clipboard is asked for the same, and the program gets the
-same number of messages, which differ in the secret alone (`Output.Alike`).
+`App/Route.lean` gets one lemma, `…_alike`, in the file for its class of events. This file has what they share. From
+alike routes and related inputs the function makes alike routes. The same errors are reported, the clipboard is asked for
+the same, and the program gets the same number of messages, which differ in the secret alone (`Output.Alike`).
 
 What the lemmas need besides `State.Alike`:
 
@@ -32,6 +32,13 @@ structure Config.Blind (cfg : Config μ lim α) : Prop where
   keyReply : cfg.keyReply = EventDispatch.widgetReply
   clear : ∀ (root : LaidOut μ lim) id, cfg.clear root.veil id = cfg.clear root id
   accept : ∀ v : Retained μ, cfg.accept (v.veil lim) = cfg.accept v
+
+/-- A new text is told by the ordinary handler. While one event is handled, the settings have another one, with a token
+for the taps (`Config.during`), and this holds for both. -/
+def Config.Tells (cfg : Config μ lim α) : Prop := ∀ (t : HitTarget μ lim) (value : String),
+  EventDispatch.run t (.changed value) cfg.handler = EventDispatch.run t (.changed value)
+
+theorem Config.Blind.tells {cfg : Config μ lim α} (blind : cfg.Blind) : cfg.Tells := fun _ _ => by rw [blind.handler]
 
 /-- What a view says about a text depends, up to `r`, on the number of characters that a field shows for it. -/
 def Speaks (lim : Limits) (r : μ → μ → Prop) (h : Handlers μ) : Prop :=
@@ -154,8 +161,21 @@ theorem line_live {s : State μ lim α} {f : LiveField μ lim} {ed : Editor lim}
     cases line
     exact ⟨view,focus,owner,many,here⟩
 
+/-- If a password field has the keyboard, its editor is that of the live field. -/
+theorem secret_live {s : State μ lim α} {e : Editor lim} (h : s.secretField = some e) :
+    ∃ f, s.liveField = some f ∧ f.text = .line e ∧ e.input.secret = true := by
+  obtain ⟨f,live,h⟩ := Option.bind_eq_some_iff.mp h
+  cases text : f.text with
+  | area e => rw [text] at h; cases h
+  | line e =>
+    rw [text] at h
+    dsimp only at h
+    split at h
+    · cases h; exact ⟨f,live,text,by assumption⟩
+    · cases h
+
 /-- **An edit of two alike secrets.** -/
-theorem changed_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Config μ lim α} (blind : cfg.Blind)
+theorem changed_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Config μ lim α} (tells : cfg.Tells)
     {s t : State μ lim α} (same : s.Alike t) {c d : Editor lim} {u v : HitTarget μ lim}
     (left : s.editor = some c) (right : t.editor = some d) (view : focused s = some u) (view' : focused t = some v)
     (speaks : Speaks lim r u.handlers) (hidden : c.input.secret = true) {act act' : TextInput.Act}
@@ -174,16 +194,16 @@ theorem changed_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Conf
       | false =>
         have views := focused_alike same
         rw [view,view'] at views
-        rw [blind.handler]
+        rw [tells,tells]
         exact told_alike (Option.some.inj views) (next.says refl speaks (line m ok) (line' n ok'))
 
 /-- **The same edit of the same public text**, or of no text at all. -/
-theorem changed_same {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Config μ lim α} (blind : cfg.Blind)
+theorem changed_same {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Config μ lim α} (tells : cfg.Tells)
     {s t : State μ lim α} (same : s.Alike t) (editor : s.editor = t.editor) (act : TextInput.Act)
     (x : Result (TextInput lim)) : (changed cfg s act x).Alike r (changed cfg t act x) := by
   have views := focused_alike same
   unfold changed
-  rw [← editor,blind.handler]
+  rw [← editor]
   cases s.editor.elim x (·.input.guarded act x) with
   | error e => exact .quiet same
   | ok input =>
@@ -197,7 +217,8 @@ theorem changed_same {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Confi
         dsimp only
         split
         · exact ⟨rfl,fun _ _ _ no => by cases no⟩
-        · exact told_alike views fun _ _ => refl _
+        · rw [tells,tells]
+          exact told_alike views fun _ _ => refl _
 
 /-- Another list of texts of several lines. -/
 theorem State.Alike.many {s t : State μ lim α} (same : s.Alike t) (e : Editors lim) :
@@ -205,14 +226,14 @@ theorem State.Alike.many {s t : State μ lim α} (same : s.Alike t) (e : Editors
   {same with rest := congrArg (fun u : State μ lim α => {u with multiline := e}) same.rest}
 
 /-- **The same event for a field of several lines.** Its text is public. -/
-theorem multiline_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Config μ lim α} (blind : cfg.Blind)
+theorem multiline_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Config μ lim α} (tells : cfg.Tells)
     {s t : State μ lim α} (same : s.Alike t) (e : Event) (o : Option Lifecycle.Owner) :
     (multilineInput cfg s e o).1 = (multilineInput cfg t e o).1 ∧
       (multilineInput cfg s e o).2.Alike r (multilineInput cfg t e o).2 := by
   have views := focused_alike same
   have many : s.multiline = t.multiline := same.part (·.multiline)
   have clock : t.activation.now = s.activation.now := (same.part (·.activation.now)).symm
-  simp only [multilineInput,Id.run,pure,← many,clock,blind.handler]
+  simp only [multilineInput,Id.run,pure,← many,clock,tells _]
   split
   · exact ⟨rfl,.quiet same⟩
   cases p : focused s <;> cases q : focused t <;> rw [p,q] at views <;>
