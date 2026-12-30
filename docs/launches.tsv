@@ -34,7 +34,11 @@ login_channels	ordinary-or-class profile
 login_origin	ordinary-or-class profile
 login_relation_start	profile
 login_route_run	ordinary-or-class profile
+login_step_accept	ordinary-or-class profile
+login_step_close	profile
+login_step_drawable	ordinary-or-class profile
 login_step_level	profile
+login_step_run	ordinary-or-class profile
 login_step_window	profile
 mac_made	one-window-native
 mac_native	one-window-native

@@ -11369,7 +11369,7 @@ private theorem middle_answers (cfg : Profile) (mode : Runtime.Mode μ) (p : Pro
       rw [idle] at same
       simp only [↓reduceIte] at same
       rw [same]
-    | false => exact (History.publication_leaves (some cfg) mode p n.1 n.2 idle).2.2.2.2.2
+    | false => exact (History.publication_leaves (some cfg) mode p n.1 n.2 idle).2.2.2.2.2.1
   have declared : (History.publication (some cfg) mode p n.1 n.2).1.state.declared = n.1.state.declared ∨
       p.windows n.1.state.model lim n.1.state.cfg.context.scale =
         .ok (History.publication (some cfg) mode p n.1 n.2).1.state.declared := by
