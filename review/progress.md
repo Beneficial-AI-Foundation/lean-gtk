@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 71 (its workers started during wave 70) — 9.exit (solo, waits for CI of the commit of wave 70); 4a and 4a.app (done, merged); 4a.leaks and 4a.observe (wt, v71-leaks); 7c.rec.audio, 7c.rec.bus and 7c.rec.display (done, merged); 7c.rec.app, 7c.rec.cmap, 7c.rec.kern and 7c.rec.size (wt, v71-recursion); 7b.rest (wt, v69-rest)
+Wave 71 (its workers started during wave 70) — 9.exit (solo, waits for CI of the commit of wave 70); 4a and 4a.app (done, merged); 4a.leaks and 4a.observe (done, merged); 4b and 4b.edit (wt, v72-relation); 7c.rec.audio, 7c.rec.bus and 7c.rec.display (done, merged); 7c.rec.app, 7c.rec.cmap, 7c.rec.kern and 7c.rec.size (wt, v71-recursion); 7b.rest (wt, v69-rest)
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -580,10 +580,10 @@ app effect. For the positive case, test two distinct edits that the program actu
 |---|---|---|---|---|---|
 | 4a | Specify §4 observer and data flow for every channel, messages, retained state, undo, schedule, timing, OS input and explicit release | 1a | docs/login-observer.md | new | done (2026-12-30) |
 | 4a.app | Build restricted two-window sign-in, separate secrets and clear reachable secret/undo at logout | 4a, 1b | App/Login | wt | done (2026-12-30) |
-| 4a.leaks | Repair L3 and L4 of docs/login-observer.md for secret editors only: a message for each successful edit also if the text is the same, a fixed error without a size that does not end a driver, a public limit on characters | 4a | App/Route,Widgets/SecureField,Text/Edit,Core/Limits | wt | doing (2026-12-30) |
-| 4a.observe | Compare all §4 outputs, public host access, refusals, termination and length. Prove inaccessible omitted fields and disabled channels absent | 4a.app, 4a.app, 4a.leaks | App/LoginObserver | wt | doing (2026-12-30) |
-| 4b | Define input relation without output assumptions, justify shape/public context, prove initialization and distinct related edits | 4a.observe, 2c.deny, 6c.press | App/LoginRelation | wt | todo |
-| 4b.edit | Prove edit, paste, composition and undo preservation via secret_fields and secret_values. Fix byte-limit divergence | 4b | App/LoginRelation | wt | todo |
+| 4a.leaks | Repair L3 and L4 of docs/login-observer.md for secret editors only: a message for each successful edit also if the text is the same, a fixed error without a size that does not end a driver, a public limit on characters | 4a | App/Route,Widgets/SecureField,Text/Edit,Core/Limits | wt | done (2026-12-30) |
+| 4a.observe | Compare all §4 outputs, public host access, refusals, termination and length. Prove inaccessible omitted fields and disabled channels absent | 4a.app, 4a.app, 4a.leaks, 4a.app, 4a.leaks | App/LoginObserver | wt | done (2026-12-30) |
+| 4b | Define input relation without output assumptions, justify shape/public context, prove initialization and distinct related edits | 4a.observe, 2c.deny, 6c.press | App/LoginRelation | wt | doing (2026-12-30) |
+| 4b.edit | Prove edit, paste, composition and undo preservation via secret_fields and secret_values. Fix byte-limit divergence | 4b | App/LoginRelation | wt | doing (2026-12-30) |
 | 4b.frame | Prove equal full and partial frames, titles, other controls, focus, configured/default accessibility and pointer | 4b.edit | App/LoginRelation | wt | todo |
 | 4b.step | Prove login_public_step for updates, retries, completions, release, replacement and close | 4b.frame | Privacy/SecretTrace | wt | todo |
 | 4c | Prove login_public_trace for all finite runs including equal authorized release and logout | 4b.step | Privacy/SecretTrace | wt | todo |
@@ -792,6 +792,7 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * Shortcuts on plain letters show the letters of a password that is typed.
 * `List.decidableBAll` of the library uses stack for each element. `Fold.ball` replaces it in compiled code (`@[csimp]`, Core/Fold).
 * `deepCalls%` sees imported modules only, so a list of recursion can pass while a new module is missing from the imports of the test.
+* The host of the sign-in program on Wayland must leave `Config.controls` unset, because it receives the messages. docs/probes/login-observer.lean lists everything that reads the events or the messages of an output.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
@@ -854,6 +855,8 @@ DemoHello → App.simple (initial and update command lists empty) → App.run �
 * 2026-12-29 — The answer about the camera is "No, not by itself" and not "No", because sealed code is a full X11 client and could use another program on the same screen. It holds for an installation owned by root that `profile-evidence.py verify` accepts. The repository has the policy and no evidence file, as the hashes fit one build on one system. An evidence file has no signature: 10b.pin has to say by which trusted way it comes.
 * 2026-12-30 — 4a found four leaks of password fields. L1 (Control with an arrow key stopped at the words of the password) and L2 (a typed space scrolled the page, in every field) are repaired. L3 (an edit that leaves the text the same sends no message, so a saved password can be guessed one character at a time) and L4 (the limit counts bytes, and its error names the number) are repaired in 4a.leaks, for secret editors only. The effect for programs: a password field can send a message with the text it already had.
 * 2026-12-30 — What is public about a password: the number of characters shown and the place of the caret after each input, the number, order and kind of the inputs, and the answer of the check (docs/login-observer.md). Whoever counts turns also sees Shift and dead keys.
+* 2026-12-30 — `field_paste_once` and `field_paste_refused` say more about a field for a secret since 4a.leaks: its program hears of a paste that leaves the text the same, its limits are `Limits.secretLength` (16 384 characters) and `Limits.secretCharacterBytes` (1 024 bytes), and it has one error, `Error.secretRefused`. For ordinary fields they say the same as before.
+* 2026-12-30 — What remains visible of the text of a password: that one character has more than 1 024 bytes, and that unfinished text of an input method is over the same limits. A program that lowers `paragraphBytes` alone brings the limit on bytes back.
 
 ## Blocked / questions for the human
 None of these blocks a row. The present behaviour stays until there is an answer.
