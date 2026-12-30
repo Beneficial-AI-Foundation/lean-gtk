@@ -86,15 +86,141 @@ theorem Handlers.Gives.mono {Q R : μ → Prop} {h : Handlers μ} (sub : ∀ m, 
 
 variable {P : Handlers μ → Prop}
 
+/-- What a view says about itself that nothing changes on the way to the screen: its kind, its text of several lines, its
+role and its handlers. Colours and the opacity may move, and a scroll position is no part of the declaration. -/
+structure Nature (μ : Type) where
+  /-- The kind of the view. -/
+  kind : NodeKind
+  /-- The text of several lines that it edits. -/
+  editor : Option EditorControl := none
+  /-- The role for assistive tools, if it is not that of the kind. -/
+  role : Option A11y.Role := none
+  /-- The handlers. -/
+  handlers : Handlers μ := {}
+
+/-- The nature of a declared view. -/
+def Node.nature (n : Node μ) : Nature μ := ⟨n.kind,n.props.editor,n.props.accessibilityRole,n.handlers⟩
+
+/-- The nature of a view with its identity. -/
+def Retained.nature (r : Retained μ) : Nature μ := ⟨r.kind,r.props.editor,r.props.accessibilityRole,r.handlers⟩
+
+section
+variable {R : Nature μ → Prop}
+
+/-- Every declared view has a nature with this property. -/
+def Node.Each (R : Nature μ → Prop) (n : Node μ) : Prop := Nested.Every (fun u => R u.nature) n
+
+/-- The same for the views with their identities. -/
+def Retained.Each (R : Nature μ → Prop) (r : Retained μ) : Prop := Nested.Every (fun u => R u.nature) r
+
+/-- The same for the measured views, with the tree in each of them. -/
+def MeasuredTree.Each (R : Nature μ → Prop) (t : MeasuredTree μ lim) : Prop :=
+  Nested.Every (fun u => u.source.Each R) t
+
+/-- The same for the views with their places, with the tree in each of them. -/
+def LaidOut.Each (R : Nature μ → Prop) (t : LaidOut μ lim) : Prop :=
+  Nested.Every (fun u => u.source.Each R) t
+
+/-- Another state and other colours at the root change the nature of no view. -/
+theorem Retained.Each.root {r s : Retained μ} (h : r.Each R) (same : s.nature = r.nature)
+    (children : s.children = r.children) : s.Each R :=
+  .node (P := fun u : Retained μ => R u.nature) (same ▸ h.own) fun c mem => h.kid (t := r) (by
+    change c ∈ r.children.toList
+    rw [← children]
+    exact mem)
+
+/-- Identities and states change the nature of no view. -/
+theorem Reconcile.atPath_each (resolve : Resolver μ) (old : Option (Retained μ)) {n : Node μ} (path : IdPath)
+    (h : n.Each R) : (atPath resolve old n path).Each R := by
+  induction n using Nested.induct generalizing old path with | step n ih =>
+  refine .node (P := fun u : Retained μ => R u.nature) ?_ fun c mem => ?_
+  · rw [atPath]
+    exact h.own
+  · obtain ⟨i,at'⟩ := Array.mem_iff_getElem?.mp (Array.mem_toList_iff.mp mem)
+    rw [atPath_child] at at'
+    obtain ⟨v,found,rfl⟩ := Option.map_eq_some_iff.mp at'
+    have mem := Node.mem_kids.mpr (Array.mem_of_getElem? found)
+    exact ih v mem _ _ (h.kid mem)
+
+namespace MeasuredTree
+
+/-- Measuring changes the nature of no view. -/
+theorem prepare_each {fonts : LayoutFonts lim} {r : Retained μ} {parent : Env} {inherited : TreeStyle}
+    {level used total : Nat} {t : MeasuredTree μ lim} (from_ : r.Each R)
+    (h : prepare fonts r parent inherited level used = .ok (t,total)) : t.Each R := by
+  induction r using Nested.induct generalizing parent inherited level used total t with | step r ih =>
+  rw [prepare] at h
+  simp only [bind,Except.bind,pure,Except.pure] at h
+  repeat' split at h
+  all_goals first | contradiction | skip
+  all_goals
+    rename_i text shaped _ _ loop _ _ _
+    cases h
+    rw [← Array.forIn_toList] at loop
+    have kids := Nested.loop_ok (fun _ (a : Nat × Array (MeasuredTree μ lim)) => ∀ c ∈ a.2.toList, c.Each R)
+      (by simp) (by
+        intro front c a s _ h step
+        split at step <;> cases step
+        rename_i one
+        refine ⟨_,rfl,fun n mem => ?_⟩
+        rw [Array.toList_push] at mem
+        rcases List.mem_append.mp mem with mem | mem
+        · exact h n mem
+        · cases List.mem_singleton.mp mem
+          have mem : c.val ∈ Nested.kids r := Array.mem_toList_iff.mpr c.property
+          exact ih c.val mem (from_.kid mem) one) loop
+    exact .node (P := fun u : MeasuredTree μ lim => u.source.Each R) from_ kids
+
+/-- Giving places changes the nature of no view. -/
+theorem attach_each {t : MeasuredTree μ lim} {box : Box} {origin : Point} {ancestor : Option Rect}
+    {out : LaidOut μ lim} (from_ : t.Each R) (h : t.attach box origin ancestor = .ok out) : out.Each R := by
+  induction t using Nested.induct generalizing box origin ancestor out with | step t ih =>
+  rw [attach] at h
+  simp only [bind,Except.bind,pure,Except.pure] at h
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  rename_i loop
+  cases h
+  rw [← Array.forIn_toList] at loop
+  obtain ⟨_,_,_,kids⟩ := Nested.loop_front (fun _ (a : Array (LaidOut μ lim) × Subarray (Placed Box)) =>
+      ∀ c ∈ a.1.toList, c.Each R) (by simp) (by
+      intro front c a s _ h step
+      split at step
+      · cases step; exact .inl rfl
+      split at step <;> cases step
+      rename_i one
+      have mem : c.val ∈ Nested.kids t := Array.mem_toList_iff.mpr c.property
+      refine .inr ⟨_,rfl,fun n inside => ?_⟩
+      rw [Array.toList_push] at inside
+      rcases List.mem_append.mp inside with inside | inside
+      · exact h n inside
+      · cases List.mem_singleton.mp inside
+        exact ih c.val mem (from_.kid mem) one) loop
+  exact .node (P := fun u : LaidOut μ lim => u.source.Each R) from_.own kids
+
+end MeasuredTree
+
+/-- The layout of a tree keeps the natures of the tree. -/
+theorem Retained.toLayout_each {r : Retained μ} {fonts : LayoutFonts lim} {env : Env} {m : MeasuredTree μ lim}
+    {c : Constraints} {origin : Point} {clip : Option Rect} {out : LayoutResult μ lim} (from_ : r.Each R)
+    (measured : r.toLayout fonts env = .ok m) (placed : m.place c origin clip = .ok out) : out.root.Each R := by
+  simp only [toLayout,bind,Except.bind,pure,Except.pure] at measured
+  split at measured <;> try contradiction
+  rename_i done
+  cases measured
+  simp only [MeasuredTree.place,bind,Except.bind,pure,Except.pure] at placed
+  split at placed <;> try contradiction
+  rename_i put
+  split at placed <;> cases placed
+  exact MeasuredTree.attach_each (MeasuredTree.prepare_each from_ done) put
+
+end
+
 /-- Every declared view has handlers with this property. -/
 def Node.Every (P : Handlers μ → Prop) (n : Node μ) : Prop := Nested.Every (fun u => P u.handlers) n
 
 /-- The same for the views with their identities. -/
 def Retained.Every (P : Handlers μ → Prop) (r : Retained μ) : Prop := Nested.Every (fun u => P u.handlers) r
-
-/-- The same for the measured views. The tree in each of them counts too. -/
-def MeasuredTree.Every (P : Handlers μ → Prop) (t : MeasuredTree μ lim) : Prop :=
-  Nested.Every (fun u => u.source.Every P) t
 
 /-- The same for the views with their places. The tree in each of them counts too, because the lifetimes are taken
 from it. -/
@@ -115,88 +241,13 @@ theorem Retained.Every.root {r s : Retained μ} (h : r.Every P) (handlers : s.ha
 
 /-- Identities and states change no handler. -/
 theorem Reconcile.atPath_every (resolve : Resolver μ) (old : Option (Retained μ)) {n : Node μ} (path : IdPath)
-    (h : n.Every P) : (atPath resolve old n path).Every P := by
-  induction n using Nested.induct generalizing old path with | step n ih =>
-  refine .node (P := fun u : Retained μ => P u.handlers) ?_ fun c mem => ?_
-  · rw [atPath]
-    exact h.own
-  · obtain ⟨i,at'⟩ := Array.mem_iff_getElem?.mp (Array.mem_toList_iff.mp mem)
-    rw [atPath_child] at at'
-    obtain ⟨v,found,rfl⟩ := Option.map_eq_some_iff.mp at'
-    have mem := Node.mem_kids.mpr (Array.mem_of_getElem? found)
-    exact ih v mem _ _ (h.kid mem)
-
-namespace MeasuredTree
-
-/-- Measuring changes no handler. -/
-theorem prepare_every {fonts : LayoutFonts lim} {r : Retained μ} {parent : Env} {inherited : TreeStyle}
-    {level used total : Nat} {t : MeasuredTree μ lim} (from_ : r.Every P)
-    (h : prepare fonts r parent inherited level used = .ok (t,total)) : t.Every P := by
-  induction r using Nested.induct generalizing parent inherited level used total t with | step r ih =>
-  rw [prepare] at h
-  simp only [bind,Except.bind,pure,Except.pure] at h
-  repeat' split at h
-  all_goals first | contradiction | skip
-  all_goals
-    rename_i text shaped _ _ loop _ _ _
-    cases h
-    rw [← Array.forIn_toList] at loop
-    have kids := Nested.loop_ok (fun _ (a : Nat × Array (MeasuredTree μ lim)) => ∀ c ∈ a.2.toList, c.Every P)
-      (by simp) (by
-        intro front c a s _ h step
-        split at step <;> cases step
-        rename_i one
-        refine ⟨_,rfl,fun n mem => ?_⟩
-        rw [Array.toList_push] at mem
-        rcases List.mem_append.mp mem with mem | mem
-        · exact h n mem
-        · cases List.mem_singleton.mp mem
-          have mem : c.val ∈ Nested.kids r := Array.mem_toList_iff.mpr c.property
-          exact ih c.val mem (from_.kid mem) one) loop
-    exact .node (P := fun u : MeasuredTree μ lim => u.source.Every P) from_ kids
-
-/-- Giving places changes no handler. -/
-theorem attach_every {t : MeasuredTree μ lim} {box : Box} {origin : Point} {ancestor : Option Rect}
-    {out : LaidOut μ lim} (from_ : t.Every P) (h : t.attach box origin ancestor = .ok out) : out.Every P := by
-  induction t using Nested.induct generalizing box origin ancestor out with | step t ih =>
-  rw [attach] at h
-  simp only [bind,Except.bind,pure,Except.pure] at h
-  split at h <;> try contradiction
-  split at h <;> try contradiction
-  rename_i loop
-  cases h
-  rw [← Array.forIn_toList] at loop
-  obtain ⟨_,_,_,kids⟩ := Nested.loop_front (fun _ (a : Array (LaidOut μ lim) × Subarray (Placed Box)) =>
-      ∀ c ∈ a.1.toList, c.Every P) (by simp) (by
-      intro front c a s _ h step
-      split at step
-      · cases step; exact .inl rfl
-      split at step <;> cases step
-      rename_i one
-      have mem : c.val ∈ Nested.kids t := Array.mem_toList_iff.mpr c.property
-      refine .inr ⟨_,rfl,fun n inside => ?_⟩
-      rw [Array.toList_push] at inside
-      rcases List.mem_append.mp inside with inside | inside
-      · exact h n inside
-      · cases List.mem_singleton.mp inside
-        exact ih c.val mem (from_.kid mem) one) loop
-  exact .node (P := fun u : LaidOut μ lim => u.source.Every P) from_.own kids
-
-end MeasuredTree
+    (h : n.Every P) : (atPath resolve old n path).Every P := atPath_each (R := fun f => P f.handlers) resolve old path h
 
 /-- The layout of a tree has the handlers of the tree. -/
 theorem Retained.toLayout_every {r : Retained μ} {fonts : LayoutFonts lim} {env : Env} {m : MeasuredTree μ lim}
     {c : Constraints} {origin : Point} {clip : Option Rect} {out : LayoutResult μ lim} (from_ : r.Every P)
-    (measured : r.toLayout fonts env = .ok m) (placed : m.place c origin clip = .ok out) : out.root.Every P := by
-  simp only [toLayout,bind,Except.bind,pure,Except.pure] at measured
-  split at measured <;> try contradiction
-  rename_i done
-  cases measured
-  simp only [MeasuredTree.place,bind,Except.bind,pure,Except.pure] at placed
-  split at placed <;> try contradiction
-  rename_i put
-  split at placed <;> cases placed
-  exact MeasuredTree.attach_every (MeasuredTree.prepare_every from_ done) put
+    (measured : r.toLayout fonts env = .ok m) (placed : m.place c origin clip = .ok out) : out.root.Every P :=
+  toLayout_each (R := fun f => P f.handlers) from_ measured placed
 
 /-! ## Lifetimes -/
 

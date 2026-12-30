@@ -23,6 +23,10 @@ theorem login_route_keys : Spec.login_route_keys := by
   exact nativeKey_alike .same blind deaf same (left.mono fun _ h => h.speaks) (right.mono fun _ h => h.speaks) seated
     fielded now keys
 
+theorem login_route_run : Spec.login_route_run := fun _ _ _ _ _ _ _ host run brings o w here =>
+  have := Unicode.lineEndsAlone
+  ⟨((Login.keeps host run brings).windows o w here).1.1.1,run.seated here,Login.fielded run here⟩
+
 theorem login_route_refused_cut : Spec.login_route_refused_cut := fun cfg _ _ now k same =>
   ⟨cutTarget_alike same k,fun _ _ hit hit' => refusedCut_alike .same cfg same now k hit hit'⟩
 

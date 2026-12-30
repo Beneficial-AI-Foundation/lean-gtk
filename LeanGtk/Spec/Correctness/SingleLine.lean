@@ -41,14 +41,15 @@ def single_line_editor : Prop :=
 
 /-- PRIMARY SPEC
 H-5, H-10. **An editor of one line belongs to a focus.** In each window of each machine that a run of any program reaches, an
-editor of one line is there only while a view of the presented tree has the keyboard, and this view is alive. So no text
-stays in an editor that nobody sees. -/
+editor of one line is there only while a text field of the presented tree has the keyboard, and this view is alive. So no
+text stays in an editor that nobody sees. -/
 def single_line_seated : Prop :=
   ∀ {σ μ ε ρ : Type} {lim : Limits} (p : Program σ μ ε ρ) (profile : Option Restricted.Profile)
     (cfg : Runtime.Config μ lim) (serialize : Bool) (m : Machine σ μ ε ρ lim) (entries : List (History.Entry σ μ ε ρ lim)),
     History.Run profile p cfg .ordinary serialize m entries →
     ∀ (o : WindowRoster.Owner) (w : WindowState μ lim), m.state.windows[o]? = some w → w.host.route.editor.isSome = true →
-      ∃ view, Route.focused w.host.route = some view ∧ (Lifecycle.owner? w.host.route.session view.id).isSome = true
+      ∃ view, Route.focused w.host.route = some view ∧ view.node.source.kind = .textField ∧
+        (Lifecycle.owner? w.host.route.session view.id).isSome = true
 
 /-- PRIMARY SPEC
 X-6, H-10. **The password that the program gets is the text of the editor.** In each machine that a run of the sign-in

@@ -10,8 +10,7 @@ Both routes keep only views of the sign-in program (`Login.Held`), and the texts
 `login_origin` says that this is so in every run with quiet settings.
 
 **Not said.** The pointer, the clock, a new view, a new scale and the end of a window: these functions of the router are
-open. The statement about keys asks for `State.Fielded`, and that every run has this is not proved. That the runtime above
-the router keeps the relation is open too.
+open. That the runtime above the router keeps the relation is open too.
 -/
 
 namespace LeanGtk.Spec
@@ -49,15 +48,30 @@ the password field has the keyboard, the two keys may take each other's place th
 
 The settings have no shortcut on a key that types, and the program does not listen to keys (`Config.Deaf`).
 
-**Two conditions on the first route.** An editor of one line is there only while a view has the keyboard (`State.Seated`),
-which is so in every run (`single_line_seated`). And the view with the keyboard edits one text, and has no handler for taps
-if it is a password field (`State.Fielded`). Without that, Space would press the field and a letter would not. **It is not
-proved that every run has this second condition.** -/
+**Two conditions on the first route**, and every run of the sign-in program with quiet settings has both
+(`login_route_run`). An editor of one line is there only while a text field has the keyboard (`State.Seated`). And the view
+with the keyboard edits one text, and has no handler for taps if it is a password field (`State.Fielded`). Without that,
+Space would press the field and a letter would not. -/
 def login_route_keys : Prop :=
   ∀ {lim : Limits} {α : Type} (cfg : Config Login.Msg lim α) (s t : State Login.Msg lim α) (n : Nat)
     (o : WindowRoster.Owner) (now : Instant) (k l : KeyEvent), cfg.Blind → cfg.Deaf → s.Alike t →
     s.Every (Login.Held n o) → t.Every (Login.Held n o) → s.Seated → s.Fielded → EventAlike s t (.key k) (.key l) →
       (native cfg s now (.key k)).Alike (Login.Msg.Alike lim) (native cfg t now (.key l))
+
+/-- PRIMARY SPEC
+X-6, C-5. **What the statements here ask of a route is so in every run.** Take any run of the sign-in program, with quiet
+settings of the host, any profile, inputs and answers, where the host itself brings no edit of the password for a window
+or a field that never had one. In each window at the end, the views have the handlers of the program, an editor of one line
+belongs to the text field with the keyboard, this view has no editor of several lines, and a password field has no handler
+for taps. -/
+def login_route_run : Prop :=
+  ∀ {lim : Limits} (account : String) (check : String → Login.Outcome) (profile : Option Windows.Restricted.Profile)
+    (cfg : Runtime.Config Login.Msg lim) (serialize : Bool) (m : Login.Machine lim)
+    (entries : List (Windows.History.Entry Login.Model Login.Msg Empty Unit lim)), Login.Quiet lim cfg.host →
+    Windows.History.Run profile (Login.program account check) cfg .ordinary serialize m entries →
+    (∀ e ∈ entries, e.Brings fun model => Login.Sent model.shown.field) →
+    ∀ (o : WindowRoster.Owner) (w : Windows.WindowState Login.Msg lim), m.state.windows[o]? = some w →
+      w.host.route.Every (Login.Held m.state.model.shown.field o) ∧ w.host.route.Seated ∧ w.host.route.Fielded
 
 /-- PRIMARY SPEC
 X-6, C-5. **A cut that the clipboard refuses.** Both routes have a text to cut or neither has, and it is never that of the

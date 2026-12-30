@@ -266,8 +266,8 @@ theorem multiline_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Co
 /-- In a seated route the text of one line is that of the live field, or a field of several lines has the keyboard. -/
 theorem State.Seated.live {s : State μ lim α} (seated : s.Seated) {ed : Editor lim} (here : s.editor = some ed)
     (alone : activeEditor s = none) : ∃ f, s.liveField = some f ∧ f.text = .line ed := by
-  obtain ⟨o,found⟩ := Option.isSome_iff_exists.mp (seated (by rw [here]; rfl))
-  obtain ⟨t,view,owner⟩ := Option.bind_eq_some_iff.mp found
+  obtain ⟨t,view,_,alive⟩ := seated.1 (by rw [here]; rfl)
+  obtain ⟨o,owner⟩ := Option.isSome_iff_exists.mp alive
   have focus : s.focus = some t.id := by
     unfold focused at view
     simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at view

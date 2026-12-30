@@ -410,13 +410,18 @@ theorem State.live_worded (s : State) {src : Source μ lim} (few : src.root.Word
   · exact few
   · exact LaidOut.present_worded few _ _
 
-/-- A view that enters or leaves changes no handler (review/PLAN.md §4b.inv). -/
-theorem State.live_every {P : Handlers μ → Prop} (s : State) {src : Source μ lim} (from_ : src.root.Every P)
-    (time : Nat) (forceReduce : Bool) : (s.live src time forceReduce).Every P := by
+/-- A view that enters or leaves changes the nature of no view (review/PLAN.md §4b.inv). -/
+theorem State.live_each {R : Nature μ → Prop} (s : State) {src : Source μ lim} (from_ : src.root.Each R)
+    (time : Nat) (forceReduce : Bool) : (s.live src time forceReduce).Each R := by
   simp only [live]
   split
   · exact from_
-  · exact LaidOut.present_every from_ _ _
+  · exact LaidOut.present_each from_ _ _
+
+/-- A view that enters or leaves changes no handler (review/PLAN.md §4b.inv). -/
+theorem State.live_every {P : Handlers μ → Prop} (s : State) {src : Source μ lim} (from_ : src.root.Every P)
+    (time : Nat) (forceReduce : Bool) : (s.live src time forceReduce).Every P :=
+  s.live_each (R := fun f => P f.handlers) from_ time forceReduce
 
 /-- A composite is checked like an ordinary frame. Without one the ordinary frame is returned. -/
 theorem State.paint_fits (s : State) {src : Source μ lim} {time : Nat} {viewport : IRect}

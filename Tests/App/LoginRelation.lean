@@ -117,7 +117,7 @@ private def allSeated (face : Face lim) (u : User) : Result Bool := do
 private def tappable {α : Type} (s : Route.State Login.Msg lim α) : Bool :=
   (Route.focused s).any (·.handlers.onTap.isSome)
 
-/-- `Route.State.Fielded`, which `login_route_keys` asks for and no theorem gives yet. -/
+/-- `Route.State.Fielded`, which `login_route_keys` asks for and `login_route_run` proves. -/
 private def fielded {α : Type} (s : Route.State Login.Msg lim α) : Bool :=
   (s.editor.isNone || (Route.activeEditor s).isNone) && (s.secretField.isNone || !tappable s)
 

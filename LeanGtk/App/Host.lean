@@ -1008,7 +1008,7 @@ variable {P : Handlers μ → Prop} {Q : μ → Prop} {cfg : Config μ lim} {sub
 
 /-- A new host keeps nothing. -/
 theorem State.Every.initial : ({} : State μ lim).Every P Q :=
-  ⟨⟨.initial P _,fun no => (nomatch no)⟩,by simp,by simp⟩
+  ⟨⟨.initial P _,⟨fun no => (nomatch no),fun no => (nomatch no)⟩⟩,by simp,by simp⟩
 
 /-- Weaker properties. -/
 theorem State.Every.mono {P' : Handlers μ → Prop} {Q' : μ → Prop} (views : ∀ h, P h → P' h)

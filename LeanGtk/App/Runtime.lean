@@ -3862,20 +3862,29 @@ theorem update_every (p : Program σ μ ε ρ) {s : State σ μ lim} (h : s.Ever
   · exact heard.2.symm ▸ h.2.2.2
 
 /-- Preparing a frame, with every animation and transition, keeps the views. -/
-theorem State.prepare_every {s : State σ μ lim} {f : Snapshot.Frame σ μ ε lim} {a : Prepared σ μ ε lim}
-    (h : s.prepare f = .ok a) (from_ : f.layout.root.Every P) : (a.frame s).layout.root.Every P := by
+theorem State.prepare_each {s : State σ μ lim} {f : Snapshot.Frame σ μ ε lim} {a : Prepared σ μ ε lim}
+    {R : Nature μ → Prop} (h : s.prepare f = .ok a) (from_ : f.layout.root.Each R) : (a.frame s).layout.root.Each R := by
   obtain ⟨_,_,_,_,_,project⟩ := WindowAnimation.State.publish_ok _ _ _ _ _ (s.prepare_ok f a h).1
   obtain ⟨_,_,_,_,rest⟩ := WindowAnimation.State.project_ok _ _ _ _ _ project
-  have base : a.base.frame.layout.root.Every P := by
+  have base : a.base.frame.layout.root.Each R := by
     split at rest
     · rw [rest]; exact from_
-    · rw [rest.1]; exact LaidOut.present_every from_ _ _
-  exact a.layers.live_every (src := a.source s.cfg.context) base _ _
+    · rw [rest.1]; exact LaidOut.present_each from_ _ _
+  exact a.layers.live_each (src := a.source s.cfg.context) base _ _
 
 /-- The clip of the title strip changes no view. -/
+theorem guardRoot_each {R : Nature μ → Prop} (chrome : WindowChrome) {root : LaidOut μ lim} (h : root.Each R) :
+    (guardRoot chrome root).Each R :=
+  .node (P := fun u : LaidOut μ lim => u.source.Each R) h.own fun _ mem => h.kid mem
+
+/-- The same for the handlers alone. -/
+theorem State.prepare_every {s : State σ μ lim} {f : Snapshot.Frame σ μ ε lim} {a : Prepared σ μ ε lim}
+    (h : s.prepare f = .ok a) (from_ : f.layout.root.Every P) : (a.frame s).layout.root.Every P :=
+  prepare_each (R := fun f => P f.handlers) h from_
+
+/-- The same for the handlers alone. -/
 theorem guardRoot_every (chrome : WindowChrome) {root : LaidOut μ lim} (h : root.Every P) :
-    (guardRoot chrome root).Every P :=
-  .node (P := fun u : LaidOut μ lim => u.source.Every P) h.own fun _ mem => h.kid mem
+    (guardRoot chrome root).Every P := guardRoot_each (R := fun f => P f.handlers) chrome h
 
 private theorem focus_every [Unicode.LineEndsAlone] {s : State σ μ lim} (h : s.Every P Q) : (applyFocus s).1.Every P Q := by
   unfold applyFocus

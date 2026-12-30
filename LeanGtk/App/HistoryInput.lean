@@ -154,6 +154,17 @@ def staged (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
   | none => serve mode p m
   | some cfg => Restricted.stage cfg mode p m
 
+/-- An input declares no windows. -/
+theorem stage_declared (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
+    (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
+    (staged profile mode p m).1.state.declared = m.state.declared := by
+  simp only [staged,serve,Restricted.stage]
+  cases m.todo with
+  | nil => cases profile <;> rfl
+  | cons pair rest =>
+    obtain ⟨o,i⟩ := pair
+    cases profile <;> simp only <;> split <;> rfl
+
 /-- Only the actual head of the input queue can extend a lifetime's
 history. A stale entry without a stored window adds nothing. -/
 def stageActions (m : Machine σ μ ε ρ lim) (owner : Owner) : List Action :=

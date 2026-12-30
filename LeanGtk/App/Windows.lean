@@ -4303,6 +4303,7 @@ structure Issued (profile : Option Restricted.Profile) (m next : Machine σ μ �
   hosts : ∀ o : Owner, (next.state.windows[o]?).map (·.cfg.host) =
     (m.state.windows[o]?).map (·.cfg.host)
   slot : SlotFits lim m.clipboard → SlotFits lim next.clipboard
+  declared : next.state.declared = m.state.declared
 
 /-- Every successful issue, blocked suffix, policy refusal, retired command
 and slot placement preserves the per-owner routes, clocks and global allocator.
@@ -4320,7 +4321,7 @@ theorem issue_history (profile : Option Restricted.Profile) (m : Machine σ μ �
     have events := congrArg Output.events ran.rest
     have processed := congrArg Output.processed ran.rest
     refine ⟨ran.serial,ran.roster,ran.global,ran.clock,ran.route,
-      events,processed,fun dead => (ran.closed dead).1,?_,?_,ran.cfg,ran.hosts,ran.slot⟩
+      events,processed,fun dead => (ran.closed dead).1,?_,?_,ran.cfg,ran.hosts,ran.slot,ran.declared⟩
     · refine ⟨issued.map (fun x => (x.1,x.2.command,x.2)),rs,?_,records,?_,?_⟩
       · simpa [Function.comp_def,Machine.waiting] using order
       · rw [List.map_map]
@@ -4343,7 +4344,7 @@ theorem issue_history (profile : Option Restricted.Profile) (m : Machine σ μ �
     have processed := congrArg Output.processed ran.rest
     refine ⟨ran.serial,ran.roster,ran.global,ran.clock,ran.route,
       events,processed,fun dead => (ran.closed dead).1,⟨trace,rs,?_,records,delivered,?_⟩,?_,
-      ran.cfg,ran.hosts,ran.slot⟩
+      ran.cfg,ran.hosts,ran.slot,ran.declared⟩
     · simpa [Machine.waiting] using order
     · intro x mem
       exact ⟨checked x mem,ran.authorized _ (List.mem_map.mpr ⟨x,mem,rfl⟩)⟩
@@ -5752,6 +5753,47 @@ theorem seed_blank {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {seri
   exact ⟨rfl,openAll_fresh _ _ _ _ success (fun w => Blank w ∧ w.cfg.host = cfg.host)
     (fun _ same => ⟨⟨rfl,rfl,rfl,rfl,rfl,Nat.zero_max _⟩,same⟩) (by simp)⟩
 
+/-- The windows of a launch are those of the first model. -/
+theorem seed_declared {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {serialize : Bool}
+    {m : Machine σ μ ε ρ lim} (ok : seed p cfg serialize = .ok m) :
+    p.windows p.init.1 lim cfg.context.scale = .ok m.state.declared := by
+  simp only [seed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  cases ok
+  assumption
+
+/-- A slot that the publisher selects shows a declared window. The declared windows are those of the model of this
+moment, or those from before. -/
+theorem selection_declared (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
+    (∀ x ∈ (selection p m).2.2.1.toList, x.1.window ∈ (selection p m).1.windows) ∧
+      (p.windows m.state.model lim m.state.cfg.context.scale = .ok (selection p m).1 ∨
+        (selection p m).1 = m.state.declared) := by
+  have spec := decide_spec p m
+  refine ⟨fun x mem => (spec.2.1 x mem).1,?_⟩
+  have last := spec.2.2.2
+  split at last
+  · exact .inl last
+  · exact .inr last
+
+/-- The publisher declares the windows that it selected, or leaves the old ones. -/
+theorem publication_declared (profile : Option Restricted.Profile) (mode : Runtime.Mode μ) (p : Program σ μ ε ρ)
+    (m : Machine σ μ ε ρ lim) (a : Output μ ε) :
+    (publication profile mode p m a).1.state.declared = m.state.declared ∨
+      (publication profile mode p m a).1.state.declared = (selection p m).1 := by
+  simp only [publication,selection]
+  split
+  · exact .inl rfl
+  unfold publishWith
+  generalize decide p m = r
+  obtain ⟨ws,delta,slots,failed⟩ := r
+  dsimp only
+  repeat' split
+  all_goals first
+    | exact .inr rfl
+    | exact .inr (issue_history profile _ _).declared
+
 /-- Nothing holds the pointer before the first budget. -/
 theorem seed_free {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {serialize : Bool}
     {m : Machine σ μ ε ρ lim} (ok : seed p cfg serialize = .ok m) :
@@ -6894,7 +6936,7 @@ private theorem fresh_every {o : Owner} {cfg : Runtime.Config μ lim} (given : c
     (now : Instant) (a : Appearance) : Runtime.State.Every (P o) (Q o) (fresh cfg now a) :=
   ⟨⟨⟨⟨fun _ no => (nomatch no),Lifecycle.empty_every,fun _ no => (nomatch no),fun _ no => (nomatch no),
     fun _ no => (nomatch no),fun _ no => (nomatch no),fun _ no => (nomatch no)⟩,
-    fun no => (nomatch no)⟩,by simp [fresh],by simp [fresh]⟩,
+    ⟨fun no => (nomatch no),fun no => (nomatch no)⟩⟩,by simp [fresh],by simp [fresh]⟩,
     fun _ no => (nomatch no),fun _ no => (nomatch no),given⟩
 
 private def Posting.Every (P : Owner → Handlers μ → Prop) (Q : Owner → μ → Prop) (a : Posting μ ε ρ lim) : Prop :=

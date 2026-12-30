@@ -2406,45 +2406,138 @@ theorem cancelPointer_ends (cfg : Config μ lim α) (s : State μ lim α) (now :
 
 /-! ## An editor needs the keyboard (Plan.md §4.6 H-5, H-10, review/PLAN.md §4b.seat) -/
 
-/-- An editor of one line is there only while a view has the keyboard. `focusAt` makes the editor for the view with the
-keyboard and takes it away otherwise, and every operation of this module keeps this. -/
+/-- **Each editor has its view.** An editor of one line is there only while a view of the kind of a text field has the
+keyboard, and this view is alive. Editors of several lines are there only while the presented tree has a view for one.
+`focusAt` makes the editors for the views and takes them away otherwise, and every operation of this module keeps this. -/
 def State.Seated (s : State μ lim α) : Prop :=
-  s.editor.isSome = true → ((focused s).bind fun t => Lifecycle.owner? s.session t.id).isSome = true
+  (s.editor.isSome = true → ∃ t, focused s = some t ∧ t.node.source.kind = .textField ∧
+    (Lifecycle.owner? s.session t.id).isSome = true) ∧
+  (s.multiline.isEmpty = false → ∃ r, s.root = some r ∧ ∃ t ∈ HitTarget.frontToBack r, (editorBinding t).isSome = true)
 
 private theorem syncEditor_seat {s : State μ lim α} {m : Bool} {p : Option Point} {ed : Editor lim}
-    (ok : syncEditor s m p = .ok (some ed)) :
-    ((focused s).bind fun t => Lifecycle.owner? s.session t.id).isSome = true := by
+    (ok : syncEditor s m p = .ok (some ed)) : ∃ t, focused s = some t ∧ t.node.source.kind = .textField ∧
+      (Lifecycle.owner? s.session t.id).isSome = true := by
   unfold syncEditor at ok
   cases found : focused s with
   | none => rw [found] at ok; cases ok
   | some t =>
     rw [found] at ok
     dsimp only at ok
+    split at ok
+    · cases ok
+    rename_i kind
     cases owner : Lifecycle.owner? s.session t.id with
-    | none =>
-      rw [owner] at ok
-      split at ok <;> cases ok
-    | some o => simp [owner]
+    | none => rw [owner] at ok; cases ok
+    | some o => exact ⟨t,rfl,by simpa using kind,by rw [owner]; rfl⟩
 
-/-- After a choice of the focus the editor belongs to the view that has it, whatever was there before. -/
+private theorem Editors.filterMap_nonempty {f : Lifecycle.Owner → EditorInput.State lim → Option (EditorInput.State lim)}
+    {m : Editors lim} (some_ : (m.filterMap f).isEmpty = false) : ∃ o ed, (f o ed).isSome = true ∧ m.isEmpty = false := by
+  simp only [Editors.isEmpty,Editors.filterMap,List.isEmpty_eq_false_iff_exists_mem,List.mem_filterMap,
+    Option.map_eq_some_iff] at some_ ⊢
+  obtain ⟨_,⟨o,ed⟩,mem,x,eq,_⟩ := some_
+  exact ⟨o,ed,by rw [eq]; rfl,_,mem⟩
+
+/-- An editor that is found is one. -/
+theorem Editors.lookup_nonempty {m : Editors lim} {o : Lifecycle.Owner} {ed : EditorInput.State lim}
+    (found : m.lookup o = some ed) : m.isEmpty = false := by
+  cases eq : m.entries with
+  | nil => simp [Editors.lookup,eq] at found
+  | cons => simp [Editors.isEmpty,eq]
+
+private theorem syncMultiline_seat (s : State μ lim α) (m : Bool) (some_ : (syncMultiline s m).isEmpty = false) :
+    ∃ r, s.root = some r ∧ ∃ t ∈ HitTarget.frontToBack r, (editorBinding t).isSome = true := by
+  simp only [syncMultiline,Id.run,pure] at some_
+  cases tree : s.root with
+  | none => simp [tree,Editors.isEmpty,Editors.empty] at some_
+  | some r =>
+    refine ⟨r,rfl,?_⟩
+    simp only [tree] at some_
+    split at some_
+    · simp [Editors.isEmpty,Editors.empty] at some_
+    have old {f : Lifecycle.Owner → EditorInput.State lim → Option (EditorInput.State lim)} {m : Editors lim}
+        (each : ∀ o ed, (f o ed).isSome = true → ∃ t ∈ HitTarget.frontToBack r, (editorBinding t).isSome = true)
+        (some_ : (m.filterMap f).isEmpty = false) :
+        ∃ t ∈ HitTarget.frontToBack r, (editorBinding t).isSome = true := by
+      obtain ⟨o,ed,has,_⟩ := Editors.filterMap_nonempty some_
+      exact each o ed has
+    have view : ∀ (o : Lifecycle.Owner) (ed : EditorInput.State lim) (g : HitTarget μ lim → EditorBinding lim →
+        Option (EditorInput.State lim)), (do
+          guard (Lifecycle.owner? s.session o.id == some o)
+          let t ← (HitTarget.frontToBack r).find? fun t : HitTarget μ lim => t.id == o.id
+          let binding ← editorBinding t
+          g t binding).isSome = true → ∃ t ∈ HitTarget.frontToBack r, (editorBinding t).isSome = true := by
+      intro o ed g has
+      obtain ⟨x,has⟩ := Option.isSome_iff_exists.mp has
+      simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at has
+      obtain ⟨_,_,t,found,b,binding,_⟩ := has
+      exact ⟨t,List.mem_of_find?_eq_some found,by rw [binding]; rfl⟩
+    repeat' split at some_
+    all_goals first
+      | exact old (fun o ed has => view o ed _ has) some_
+      | (have found := ‹List.find? _ _ = some _›
+         have layout := ‹layoutOf _ = some _›
+         exact ⟨_,List.mem_of_find?_eq_some found,by rw [editorBinding_eq,layout]; rfl⟩)
+
+/-- After a choice of the focus the editors belong to their views, whatever was there before. -/
 private theorem focusAt_seated (s : State μ lim α) (f : Focus.State) (m : Bool) (p : Option Point) :
     (focusAt s f m p).state.Seated := by
   dsimp only [focusAt]
   split
   · rename_i editor ok
-    intro there
+    refine ⟨fun there => ?_,syncMultiline_seat _ m⟩
     obtain ⟨ed,rfl⟩ := Option.isSome_iff_exists.mp there
     have seat := syncEditor_seat ok
     exact seat
-  · intro no; cases no
+  · exact ⟨fun no => (nomatch no),syncMultiline_seat _ m⟩
 
-/-- A field with the keyboard is a seat for any editor. -/
-private theorem State.liveField_seat {s : State μ lim α} {f : LiveField μ lim} (live : s.liveField = some f) :
-    ((focused s).bind fun t => Lifecycle.owner? s.session t.id).isSome = true := by
+private theorem Except.map_ok {β γ : Type} {x : Result β} {f : β → γ} {z : γ} (ok : x.map f = .ok z) :
+    ∃ y, x = .ok y ∧ f y = z := by
+  cases x with
+  | error => cases ok
+  | ok y => cases ok; exact ⟨y,rfl,rfl⟩
+
+/-- A field of one line. -/
+private def FieldText.single : FieldText lim → Bool
+  | .line _ => true
+  | .area _ => false
+
+private theorem FieldText.endLocal_single (f : FieldText lim) : f.endLocal.single = f.single := by
+  cases f with
+  | line => rfl
+  | area => unfold FieldText.endLocal; dsimp only; try split
+            all_goals rfl
+
+private theorem FieldText.cut_single {f g : FieldText lim} (ok : f.cut = .ok g) : g.single = f.single := by
+  cases f <;> obtain ⟨_,_,rfl⟩ := Except.map_ok ok <;> rfl
+
+private theorem FieldText.paste_single {f g : FieldText lim} {c : Result Unit} {text : String}
+    (ok : f.guarded (do c; f.paste text) = .ok g) : g.single = f.single := by
+  have ok : f.paste text = .ok g := by
+    cases c with
+    | error e => unfold FieldText.guarded at ok; split at ok <;> cases ok
+    | ok =>
+      change f.guarded (f.paste text) = _ at ok
+      unfold FieldText.guarded at ok
+      split at ok
+      · split at ok <;> try contradiction
+        split at ok <;> cases ok
+        assumption
+      · exact ok
+  cases f <;> obtain ⟨_,_,rfl⟩ := Except.map_ok ok <;> rfl
+
+-- The text of a live field is that of the editor of the same kind.
+private theorem State.liveField_editor {s : State μ lim α} {f : LiveField μ lim} (live : s.liveField = some f) :
+    if f.text.single then s.editor.isSome = true else s.multiline.isEmpty = false := by
   unfold State.liveField at live
   simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at live
-  obtain ⟨t,view,o,owner,_⟩ := live
-  simp [view,owner]
+  obtain ⟨t,view,o,owner,live⟩ := live
+  split at live
+  · rename_i ed found
+    cases live
+    exact Editors.lookup_nonempty found
+  · obtain ⟨ed,here,eq⟩ := Option.bind_eq_some_iff.mp live
+    cases eq
+    simp [FieldText.single,here]
 
 /-! ## The owner of a grab stays in the presented tree (Plan.md §4.6 H-4, §4.7 V-5) -/
 
@@ -2462,7 +2555,12 @@ private theorem Tame.seated {a b : State μ lim α} (h : Tame a b) : b.Seated �
 -- Only the editor is new, and there was one before.
 private theorem Tame.edit {s : State μ lim α} {e : Option (Editor lim)} (old : e.isSome = true → s.editor.isSome = true) :
     Tame {s with editor := e} s :=
-  ⟨Eq.refl _,.inl (Eq.refl _),Eq.refl _,Eq.refl _,Eq.refl _,fun seated there => seated (old there)⟩
+  ⟨Eq.refl _,.inl (Eq.refl _),Eq.refl _,Eq.refl _,Eq.refl _,fun seated => ⟨fun there => seated.1 (old there),seated.2⟩⟩
+
+-- Only the editors of several lines are new, and there was one before.
+private theorem Tame.many {s : State μ lim α} {m : Editors lim} (old : m.isEmpty = false → s.multiline.isEmpty = false) :
+    Tame {s with multiline := m} s :=
+  ⟨Eq.refl _,.inl (Eq.refl _),Eq.refl _,Eq.refl _,Eq.refl _,fun seated => ⟨seated.1,fun some_ => seated.2 (old some_)⟩⟩
 
 private theorem Tame.trans {a b c : State μ lim α} (x : Tame a b) (y : Tame b c) : Tame a c :=
   ⟨x.1.trans y.1,x.2.1.elim (fun e => y.2.1.imp e.trans e.trans) .inr,
@@ -2509,7 +2607,9 @@ private theorem multiline_tame (cfg : Config μ lim α) (s : State μ lim α) (e
     (r : Option Lifecycle.Owner) : Tame (multilineInput cfg s e r).2.state s := by
   simp only [multilineInput,Id.run,pure]
   repeat' split
-  all_goals exact .rfl
+  all_goals first
+    | exact .rfl
+    | exact .many fun _ => Editors.lookup_nonempty (by assumption)
 
 private theorem notify_tame (cfg : Config μ lim α) (s : State μ lim α)
     (d : Grab.Delivery μ lim) : Tame (notify cfg s d).state s := by
@@ -2519,6 +2619,7 @@ private theorem notify_tame (cfg : Config μ lim α) (s : State μ lim α)
   all_goals first
     | exact .rfl
     | exact multiline_tame ..
+    | exact .many fun some_ => (Editors.filterMap_nonempty some_).elim fun _ h => h.elim fun _ h => h.2
 
 private theorem hover_tame (cfg : Config μ lim α) (s : State μ lim α)
     (n : Option (Grab.Recipient μ lim)) (m y : Bool) (p : Option Point) :
@@ -2698,12 +2799,12 @@ private theorem routeEvent_anchored (cfg : Config μ lim α) (s : State μ lim �
   · exact h
 
 private theorem setField_tame {s : State μ lim α} {f : LiveField μ lim} (live : s.liveField = some f)
-    (text : FieldText lim) : Tame (s.setField f.owner text) s := by
+    (text : FieldText lim) (same : text.single = f.text.single) : Tame (s.setField f.owner text) s := by
+  have editor := State.liveField_editor live
+  rw [← same] at editor
   cases text with
-  | line =>
-    have seat := State.liveField_seat live
-    exact ⟨rfl,.inl rfl,rfl,rfl,rfl,fun _ _ => seat⟩
-  | area => exact .rfl
+  | line => exact .edit fun _ => editor
+  | area => exact .many fun _ => editor
 
 private theorem fieldAnswer_tame (cfg : Config μ lim α) (token : Option UserActivation) (held : Bool)
     (s : State μ lim α) (f : LiveField μ lim) (action : TextField.Action) (live : s.liveField = some f) :
@@ -2713,7 +2814,8 @@ private theorem fieldAnswer_tame (cfg : Config μ lim α) (token : Option UserAc
   repeat' split
   all_goals first
     | exact .rfl
-    | exact set _
+    | exact set _ f.text.endLocal_single
+    | exact set _ (FieldText.cut_single (by assumption))
 
 private theorem deliver_anchored (cfg : Config μ lim α) (es : List Event) (o : Output μ lim α)
     (h : o.state.Anchored) : (es.foldl (deliver cfg) o).state.Anchored := by
@@ -4352,7 +4454,7 @@ private theorem pasted_tame (cfg : Config μ lim α) (s : State μ lim α) (tick
     repeat' split
     all_goals first
       | exact closed
-      | exact (setField_tame (s := s.answered) live _).trans closed
+      | exact (setField_tame (s := s.answered) live _ (FieldText.paste_single (by assumption))).trans closed
 
 /-- The text of the clipboard moves no pointer, no grab and no pinch. -/
 theorem pasted_anchored (cfg : Config μ lim α) (s : State μ lim α) (ticket : Nat) (text : String)
@@ -4395,11 +4497,16 @@ private theorem pointer_sits (cfg : Config μ lim α) (s : State μ lim α) (e :
 private theorem reset_sits (cfg : Config μ lim α) (s : State μ lim α) : Sits (reset cfg s).state s := by
   unfold reset lose
   simp only [merge]
-  refine Sits.trans (track_tame ..).sits ⟨?_,fun _ no => (nomatch no)⟩
-  refine (cancel_tame ..).2.2.2.2.1.trans ?_
-  split
-  · rfl
-  · exact (dispatch_tame ..).2.2.2.2.1
+  refine Sits.trans (track_tame ..).sits ?_
+  have before : Sits (cancelContest cfg (match context cfg (endPinch s).state with
+      | none => ({state := (endPinch s).state} : Output μ lim α)
+      | some ctx => dispatch cfg ctx (endPinch s).state (Grab.finish (endPinch s).state.grab)).state).state s := by
+    refine (cancel_tame ..).sits.trans ?_
+    split
+    · exact ⟨rfl,id⟩
+    · exact (dispatch_tame ..).sits
+  refine ⟨before.1,fun h => ⟨fun no => (nomatch no),fun some_ => ?_⟩⟩
+  exact (before.2 h).2 ((Editors.filterMap_nonempty some_).elim fun _ h => h.elim fun _ h => h.2)
 
 private theorem routeEvent_sits (cfg : Config μ lim α) (s : State μ lim α) (e : Event) :
     Sits (routeEvent cfg s e).state s := by
@@ -4441,8 +4548,8 @@ private theorem deliver_seated (cfg : Config μ lim α) (es : List Event) (o : O
         all_goals exact routeEvent_sits _ _ e
       · rw [eq]
         exact (fieldAnswer_tame _ _ _ _ _ _ live).sits
-    intro there
-    have seat := one.2 h there
+    have seat := one.2 h
+    unfold State.Seated at seat
     rw [one.1] at seat
     exact seat
 
@@ -4482,16 +4589,16 @@ theorem rescale_seated (cfg : Config μ lim α) (s : State μ lim α) (ratio : R
       exact ⟨t.1,.inl rfl,t.2.2⟩
   have all : Tame result.state {s' with grab := cancelled.state.grab} := (cancel_tame ..).trans ended
   have life : result.state.session = s'.session := all.2.2.2.2.1
-  intro there
-  have seat := all.seated h there
+  have seat := all.seated h
+  unfold State.Seated at seat
   rw [life] at seat
   exact seat
 
-/-- A closed window has no editor. -/
+/-- A closed window has no editors. -/
 theorem close_seated (cfg : Config μ lim α) (s : State μ lim α) : (close cfg s).state.Seated :=
-  fun no => (nomatch no)
+  ⟨fun no => (nomatch no),fun no => (nomatch no)⟩
 
-/-- After a presentation an editor belongs to a view of the new tree, whatever was there before. -/
+/-- After a presentation each editor belongs to a view of the new tree, whatever was there before. -/
 theorem present_seated (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) :
     (present cfg s now root).state.Seated := by
   let session := (Lifecycle.step s.session (some root.source)).1
@@ -4502,9 +4609,9 @@ theorem present_seated (cfg : Config μ lim α) (s : State μ lim α) (now : Ins
       let b := refreshContest cfg ctx a.state
       let c := track cfg b.state s.pointer
       let f := (focusAt {c.state with scope} s.focus true).state
-      ∀ out : State μ lim α, out.editor = f.editor → out.focus = f.focus → out.root = some root →
-        out.session = session → out.Seated := by
-    intro a b c f out editor focus tree lives there
+      ∀ out : State μ lim α, out.editor = f.editor → out.multiline = f.multiline → out.focus = f.focus →
+        out.root = some root → out.session = session → out.Seated := by
+    intro a b c f out editor many focus tree lives
     have one : Tame a.state {next with grab := result.state} := dispatch_tame ..
     have two : Tame b.state a.state := by
       dsimp only [b,refreshContest]
@@ -4514,15 +4621,15 @@ theorem present_seated (cfg : Config μ lim α) (s : State μ lim α) (now : Ins
         | exact cancel_tame ..
     have three : Tame c.state {next with grab := result.state} := (track_tame ..).trans (two.trans one)
     have four : Tame f {c.state with scope} := focusAt_tame ..
-    have seat := focusAt_seated {c.state with scope} s.focus true none (editor ▸ there)
-    unfold focused at seat ⊢
+    have seat := focusAt_seated {c.state with scope} s.focus true none
+    unfold State.Seated focused at seat ⊢
     rw [show (focusAt {c.state with scope} s.focus true).state.root = some root from
         four.1.trans (three.1.trans shown),
       show (focusAt {c.state with scope} s.focus true).state.session = session from
         four.2.2.2.2.1.trans (three.2.2.2.2.1.trans life)] at seat
-    rw [focus,tree,lives]
+    rw [editor,many,focus,tree,lives]
     exact seat
-  refine done _ ?_ ?_ _ _ _ rfl rfl rfl rfl <;> rfl
+  refine done _ ?_ ?_ _ _ _ rfl rfl rfl rfl rfl <;> rfl
 
 /-- Finished text for a field that edits a secret. If the new text is within the public limits, the field
 holds it and the program is told, whatever the old text was. Otherwise the field stays as it is, and the
