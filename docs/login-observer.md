@@ -336,9 +336,10 @@ def login_public_trace : Prop :=
 * **The router** (4b.route, [App/LoginRoute.lean](../LeanGtk/App/LoginRoute.lean)): two alike routes stay alike. This is
   proved for the answer to a paste (`login_route_paste`), a text event (`login_route_text`), a key (`login_route_keys`), a
   refused cut (`login_route_refused_cut`), a request for the focus (`login_route_request_focus`), the clock and the time of
-  the next wake-up (`login_route_time`), and a new view (`login_route_present`). The last one asks that the editor of the
-  password stays in both runs or in neither (`Route.State.keepsText`). That this follows from `settled` belongs to 4b.host.
-  Open are the pointer, a new scale and the end of a window. The statements about text and keys ask that an editor of
+  the next wake-up (`login_route_time`), a new view (`login_route_present`), a new scale (`login_route_rescale`) and the end
+  of a window (`login_route_close`). The one about a new view asks that the editor of the password stays in both runs or in
+  neither (`Route.State.keepsText`). That this follows from `settled` belongs to 4b.host. Open is the pointer. The
+  statements about text and keys ask that an editor of
   one line is there only while a text field has the keyboard. `single_line_seated` proves this for every run.
 * The statement about keys asks for two more things (`State.Fielded`). A view with an editor of one line has none of
   several lines, and a password field has no handler for taps. Otherwise Space would press the field and a letter would

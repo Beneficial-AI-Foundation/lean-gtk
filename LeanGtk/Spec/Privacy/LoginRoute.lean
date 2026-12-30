@@ -9,8 +9,8 @@ the same requests for the clipboard, and it sends equally many messages, which d
 Both routes keep only views of the sign-in program (`Login.Held`), and the texts of their editors have no line end.
 `login_origin` says that this is so in every run with quiet settings.
 
-**Not said.** The pointer, a new scale and the end of a window: these functions of the router are
-open. That the runtime above the router keeps the relation is open too.
+**Not said.** The pointer: scroll, pinch and window events and the loss of a pointing device belong to it. It is open. That
+the runtime above the router keeps the relation is open too.
 -/
 
 namespace LeanGtk.Spec
@@ -90,10 +90,24 @@ def login_route_request_focus : Prop :=
   ∀ {lim : Limits} {α : Type} (cfg : Config Login.Msg lim α) (s t : State Login.Msg lim α) (id : NodeId), s.Alike t →
     (requestFocus cfg s id).Alike (Login.Msg.Alike lim) (requestFocus cfg t id)
 
+/-- PRIMARY SPEC
+X-6, C-5. **The window gets another scale.** The press, the gesture and the pinch that go on are broken off, and the views
+hear of it. Nobody can tell the two routes apart after it, nor what the router has sent. -/
+def login_route_rescale : Prop :=
+  ∀ {lim : Limits} {α : Type} (cfg : Config Login.Msg lim α) (s t : State Login.Msg lim α) (ratio : Rat), cfg.Blind →
+    cfg.Unread → s.Alike t → (rescale cfg s ratio).Alike (Login.Msg.Alike lim) (rescale cfg t ratio)
+
+/-- PRIMARY SPEC
+X-6, C-5. **The window ends.** Everything that goes on is broken off, the editor is gone, and each view hears that it has
+left. Nobody can tell the two routes apart after it, nor what the router has sent. -/
+def login_route_close : Prop :=
+  ∀ {lim : Limits} {α : Type} (cfg : Config Login.Msg lim α) (s t : State Login.Msg lim α), cfg.Blind → cfg.Unread →
+    s.Alike t → (close cfg s).Alike (Login.Msg.Alike lim) (close cfg t)
+
 /-- SECONDARY SPEC
 X-6. Quiet settings of the host are blind for the router, whatever the program listens to, and they decide about the
-pointer and about the keyboard without a look at a private text (`Config.Unread`, `Config.FocusBlind`). So the statements here about such settings
-apply to them. And nothing hears a key that types, because the sign-in program listens to nothing. -/
+pointer and about the keyboard without a look at a private text (`Config.Unread`, `Config.FocusBlind`). So the statements
+here about such settings apply to them. And nothing hears a key that types, because the sign-in program listens to nothing. -/
 def login_route_settings : Prop :=
   ∀ {lim : Limits} (cfg : Host.Config Login.Msg lim), Login.Quiet lim cfg →
     (∀ subs : List (Sub Login.Msg), (Host.routing cfg subs).Blind ∧ (Host.routing cfg subs).Unread ∧

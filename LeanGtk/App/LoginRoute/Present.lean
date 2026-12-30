@@ -1,4 +1,4 @@
-import LeanGtk.App.LoginRoute.Dispatch
+import LeanGtk.App.LoginRoute.End
 import LeanGtk.App.LoginRoute.Focus
 
 /-! # A new view in two runs (Plan.md §4.6 H-5, §4.7 V-2, §4.9 X-6, review/PLAN.md §4b.route)
@@ -121,24 +121,6 @@ theorem roster_alike {x y : Retained μ} (trees : x.veil lim = y.veil lim) :
   have q := roster_cover (veiled lim) (some y)
   simp only [Option.map_some,trees] at p q
   exact ⟨p.1.symm.trans q.1,fun i => (p.2 i).symm.trans (q.2 i)⟩
-
-/-- **The same views come and go**, and say the same. -/
-theorem events_alike {a b c d : Roster μ} (old : a.ids = c.ids) (new : b.ids = d.ids)
-    (olds : ∀ i : NodeId, a.callbacks[i]?.map (Handlers.veil lim) = c.callbacks[i]?.map (Handlers.veil lim))
-    (news : ∀ i : NodeId, b.callbacks[i]?.map (Handlers.veil lim) = d.callbacks[i]?.map (Handlers.veil lim)) :
-    events a b = events c d := by
-  have says {x y : Option (Handlers μ)} (same : x.map (Handlers.veil lim) = y.map (Handlers.veil lim))
-      (f : Handlers μ → Option μ) (public_ : ∀ h, f (h.veil lim) = f h) : x.bind f = y.bind f := by
-    have one (x : Option (Handlers μ)) : (x.map (Handlers.veil lim)).bind f = x.bind f := by
-      cases x with
-      | none => rfl
-      | some h => exact public_ h
-    rw [← one x,same,one]
-  have gone (i : NodeId) : event a .disappear i = event c .disappear i :=
-    congrArg (Event.mk i .disappear) (says (olds i) _ fun _ => rfl)
-  have came (i : NodeId) : event b .appear i = event d .appear i :=
-    congrArg (Event.mk i .appear) (says (news i) _ fun _ => rfl)
-  simp only [events,old,new,alive_same old,alive_same new,funext gone,funext came]
 
 end Lifecycle
 
@@ -365,7 +347,7 @@ theorem present_alike {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Conf
     ⟨trees,next.session,rfl,rfl,rfl⟩
   have pinches := Magnify.repair_alike contexts same.pinch
   have says : (Lifecycle.step s.session (some x.source)).2 = (Lifecycle.step t.session (some y.source)).2 :=
-    Lifecycle.events_alike same.ids next.ids same.callbacks next.callbacks
+    Lifecycle.events_alike same.ids same.callbacks next.ids next.callbacks
   -- the press
   have repaired := Grab.repair_alike unread.accept contexts same.grab
   have grabs : (regrabbed cfg s x).state.map (fun h => {h with recipient := h.recipient.veil}) =
