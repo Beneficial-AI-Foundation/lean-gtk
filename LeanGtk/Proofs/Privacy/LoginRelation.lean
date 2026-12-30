@@ -1,4 +1,5 @@
 import LeanGtk.Spec.Privacy.LoginRelation
+import LeanGtk.Text.Unicode.TableFacts
 
 /-! # Proofs for `Spec.Privacy.LoginRelation` (Plan.md §4.9 X-6, §4.11 C-5, review/PLAN.md §4b) -/
 
@@ -44,7 +45,7 @@ theorem login_relation_reflexive : Spec.login_relation_reflexive :=
   fun _ m => ⟨.refl m,.refl m,.refl m⟩
 
 theorem login_relation_plain : Spec.login_relation_plain := by
-  refine ⟨?_,by decide,by decide⟩
+  refine ⟨?_,by decide,by decide,Unicode.ascii_plain⟩
   intro lim a b s t room char left right shape new new' long
   obtain ⟨text,back,forward⟩ := Login.plain_alike left right shape new new' long room char
   refine ⟨text,back,forward,fun e next kind ok => ?_⟩
