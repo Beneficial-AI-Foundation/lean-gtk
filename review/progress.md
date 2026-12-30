@@ -345,9 +345,12 @@ toolkit publication and display acknowledgment disagree.
 | 6.native | Carry the results of 6a.run and 6c.gate to the native drivers: the pointer path of Wayland, the staged scale of macOS, Win32 and Wayland, and the reset of the gate after merged input on macOS (docs/publications.md). Also the grabs of 6b.grab, with the loss of a pointing device on Wayland | 6a.run, 6c.press | Backend/Wayland/,Backend/Mac/,Backend/Win/ | wt | done (2026-12-29) |
 | 6c.late | A press on a protected button must not count if it happened before the rest was over, also if the program was busy and read it later. Today both ends of the rest are times at which the loop read an event. Use the time stamps of the display besides the clock of the loop, fail closed, on X11, Wayland, macOS and Windows, or record per system why not | 6.native | Event/SecureAction,App/Route,App/Host,Security/PresentedInput,Security/PresentedNative,docs/publications.md | wt | done (2026-12-29) |
 | 6c.late.stamps | The part of 6c.late that macOS and Windows still miss: the pointer records of both shims carry no time stamp, so a press that waited is judged by the time of reading alone. Add GetMessageTime() (tags 8 to 13) and [NSEvent timestamp] as ms modulo 2^32 to the records, fill gestureTimeMs, ask SecureAction.anyLate in both loops and prove the same as wayland_made for them | 6c.late | c/,Backend/{Win,Mac}/{Event,Presented,Loop},Security/PresentedNative,Tests/{Win,Mac} | wt | done (2026-12-29) |
-| 6.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 6a.exists, 6.native, 6c.late, 6a, 6a.init, 6a.step, 6a.run, 6b, 6b.grab, 6c, 6c.gate, 6c.press, 6c.test, 6c.late.stamps | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | done (2026-12-29) |
+| 6d.hold | Answer of the human, 2026-12-30: a press on a protected button is cancelled if it is held too long, and if the message of the button changes meanwhile. The time is a new value of `Limits`. A message has no equality in general, so say first how a change is noticed; if it cannot be noticed exactly, cancel in the doubtful case and say when | 6.native | App/Route,Event/Grab,Event/SecureAction,Core/Limits,Security/PresentedInput | wt | todo |
+| 6d.cover | Answer of the human, 2026-12-30: anything that covers a held protected button cancels the press, also a layer that takes no input. Prove it for the published view in every run, and that an uncovered press still clicks | 6.native | App/Route,Event/Grab,Security/PresentedInput | wt | todo |
+| 6d.test | Test 6d.hold and 6d.cover on the loops of X11, Wayland, Win32 and AppKit, just before and at the time, each with a press that counts. By someone who did not write the code | 6d.hold, 6d.cover | Tests/Event/SecureAction,Tests/App/Frames | wt | todo |
+| 6.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 6a.exists, 6.native, 6c.late, 6a, 6a.init, 6a.step, 6a.run, 6b, 6b.grab, 6c, 6c.gate, 6c.press, 6c.test, 6c.late.stamps, 6d.hold, 6d.cover, 6d.test | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
 
-Exit criterion checked: [x] (2026-12-29, evidence below; CI run 52589784551 of 3ed3f8e, wave 65, is green on Linux, macOS and Windows)
+Exit criterion checked: [ ] (reopened on 2026-12-30 for 6d, two stricter rules that the human asked for. Before them it was checked on 2026-12-29, evidence below; CI run 52589784551 of 3ed3f8e, wave 65, is green on Linux, macOS and Windows)
 
 ### Frames and input exit evidence
 
@@ -364,8 +367,8 @@ Collected on 2026-12-29 by Claude Code. The acceptance tests are by a worker who
 | Just before and at the threshold | All of these, and `latePress` in the loops of X11, Wayland, Win32 and AppKit |
 | Publication and display disagree | `docs/publications.md` §8. One case has no test: `BitBlt` fails on Win32 |
 
-H-1 and H-8 stay PARTLY PROVED: no display system says when the user sees a view. H-9 is PROVED. Two choices about covers and long presses wait for
-the human under "Blocked / questions for the human"; today's behaviour is documented.
+H-1 and H-8 stay PARTLY PROVED: no display system says when the user sees a view. H-9 is PROVED. The human has decided on
+2026-12-30 that covers, long presses and changed messages cancel a press (6d); until then the old behaviour is documented.
 
 ## Phase 5 — Resource bounds
 
@@ -878,12 +881,15 @@ DemoHello → App.simple (initial and update command lists empty) → App.run �
 * 2026-12-30 — L5, found while 4b was designed: a host that sets the value of a password field with `Windows.Input.assist` sees by the caret whether the value was the whole password. No bridge of the toolkit gets there. Repair in wave 72: a secret field refuses `setValue`, always with the same error.
 * 2026-12-30 — L5 is repaired: a field for a secret refuses `setValue` of assistive technology with one error for every value (`secret_assist`). `control_edit` says so now, and says the same as before for every other field.
 * 2026-12-30 — The relation of two sign-in runs assumes about an edit only that the shape after it (count, caret, selection) is equal, which the bullets show. Two different checks are allowed, with equal answers at each attempt. That the printable ASCII characters join no neighbour is computed by a test and not proved, so no theorem names two different passwords yet. 4c has to give one.
+* 2026-12-30 — The human answered both open questions about protected buttons with yes: a press is cancelled when it is held too long, when the message of the button changes during it, and when anything covers the button. Milestone 4 is open again until 6d is done, although its written criterion does not ask for this.
 
 ## Blocked / questions for the human
-None of these blocks a row. The present behaviour stays until there is an answer.
+None open.
 
-* 2026-12-29 (6c.test) — An approved press on a protected button has no time limit since #68: it counts whenever it ends over the button. If the button gets another message during the press but keeps its key, the release sends the new message. Should a press on a protected button be cancelled when its message changes, or after some time?
-* 2026-12-29 (6b.grab, 6c.test) — A layer that appears over a protected button during a press does not cancel the press. If the layer takes no input, the release still clicks. Should anything that covers a held protected button cancel the press?
+Answered:
+
+* 2026-12-30 (asked 2026-12-29, 6c.test) — Should a press on a protected button be cancelled when its message changes, or after some time? **Yes**, both. Row 6d.hold.
+* 2026-12-30 (asked 2026-12-29, 6b.grab and 6c.test) — Should anything that covers a held protected button cancel the press, also a layer that takes no input? **Yes.** Row 6d.cover.
 
 ## Log (append-only)
 * 2026-12-28 — wave 0 (phase 1, PR pending). Gate allowed 1% weekly, no 300-minute window reported, both thresholds 95%. Validated 167 task IDs and acyclic dependencies. Next 1a, 10a and 8a.format. Commit "wave 0: ledger".
