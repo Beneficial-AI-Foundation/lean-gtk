@@ -10980,6 +10980,147 @@ theorem selection_apart (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) 
       ∀ x ∈ (selection p m).2.2.1.toList, x.1.window.key = x.1.owner.key :=
   ⟨(decide_spec p m).1,fun x mem => ((decide_spec p m).2.1 x mem).2⟩
 
+/-- What an open window answers to an action of assistive technology: the view that is asked, its message or its request for the
+keyboard, and the animation. -/
+def answer (w : WindowState μ lim) (a : Assist) : Option (Lifecycle.Owner × A11y.Reply μ × Option Animation) :=
+  if w.closing || w.closed then none else
+  w.host.route.root.bind fun root =>
+    let token := Lifecycle.Owner.mk a.expected.id a.birth
+    if Lifecycle.owner? w.host.route.session token.id == some token then
+      ((A11y.nodes root).find? (·.id == token.id)).bind fun node =>
+        if A11y.describe w.host.route.focus w.accessibilityPolicy node == a.expected then
+          (A11y.performTransaction root token.id a.request w.accessibilityPolicy).toOption.map (token,·)
+        else none
+    else none
+
+/-- **What an action of assistive technology does to the machine**, by the answer of the window. -/
+theorem accept_answer (m : Machine σ μ ε ρ lim) (o : Owner) (a : Assist) :
+    accept m (.assist o a) = match m.state.roster.owners.head? with
+      | none => .error (.notFound "application has exited")
+      | some _ => .ok (match m.state.windows[o]?.filter (fun _ => !m.state.stopping && m.state.roster.live o) with
+        | none => m
+        | some w => match answer w a with
+          | none => m
+          | some (token,.message msg,animation) => {m with todo := [(o,.retry [⟨msg,some token,animation⟩])]}
+          | some (_,.focus id,_) => {m with state.windows := m.state.windows.insert o {w with focus := some id,dirty := true}},[]) := by
+  have whole : assistReply m o a = (m.state.windows[o]?.filter (fun _ => !m.state.stopping && m.state.roster.live o)).bind fun w =>
+      (answer w a).map (w,·) := by
+    unfold assistReply answer
+    dsimp only
+    cases m.state.windows[o]? with
+    | none => split <;> rfl
+    | some w =>
+      cases idle : m.state.stopping || !m.state.roster.live o with
+      | true =>
+        have shut : (!m.state.stopping && m.state.roster.live o) = false := by
+          cases a : m.state.stopping <;> cases b : m.state.roster.live o <;> simp [a,b] at idle ⊢
+        simp [Option.filter,shut]
+      | false =>
+        have open_ : (!m.state.stopping && m.state.roster.live o) = true := by
+          cases a : m.state.stopping <;> cases b : m.state.roster.live o <;> simp [a,b] at idle ⊢
+        simp only [Option.filter,open_,↓reduceIte,Bool.false_eq_true,Option.bind_some]
+        cases w.closing || w.closed with
+        | true => rfl
+        | false =>
+          simp only [Bool.false_eq_true,↓reduceIte]
+          cases w.host.route.root with
+          | none => rfl
+          | some root =>
+            simp only [bind,Option.bind_some,guard]
+            cases Lifecycle.owner? w.host.route.session a.expected.id == some ⟨a.expected.id,a.birth⟩ with
+            | false => rfl
+            | true =>
+              simp only [↓reduceIte,pure,Option.bind_some]
+              cases (A11y.nodes root).find? (·.id == a.expected.id) with
+              | none => rfl
+              | some node =>
+                simp only [Option.bind_some]
+                cases A11y.describe w.host.route.focus w.accessibilityPolicy node == a.expected with
+                | false => rfl
+                | true =>
+                  simp only [↓reduceIte,Option.bind_some]
+                  cases (A11y.performTransaction root a.expected.id a.request w.accessibilityPolicy).toOption <;> rfl
+  unfold accept
+  dsimp only
+  cases m.state.roster.owners.head? with
+  | none => rfl
+  | some first =>
+    refine congrArg (fun t => (Except.ok (t,[]) : Result (Machine σ μ ε ρ lim × List Error))) ?_
+    unfold assist
+    rw [whole]
+    cases m.state.windows[o]?.filter (fun _ => !m.state.stopping && m.state.roster.live o) with
+    | none => rfl
+    | some w =>
+      dsimp only [Option.bind_some]
+      cases answer w a with
+      | none => rfl
+      | some r => obtain ⟨_,reply,_⟩ := r; cases reply <;> rfl
+
+/-- What a declaration changes: the windows of a program that ends all close, and so does one that has asked for it. -/
+def change (s : State σ μ lim) (declared : WindowSet μ) (reopen : List WindowKey) : Delta μ :=
+  WindowRoster.reconcile s.roster (if s.stopping then s.declared else declared)
+    {close := s.roster.owners.filter fun o => s.stopping || (s.windows[o]?.any (·.closing))
+     reopen := if s.stopping then [] else reopen}
+
+/-- The state of a window that has just been declared. It depends on the options of the declaration, not on its view. -/
+def newborn (s : State σ μ lim) (options : WindowOptions) : Result (WindowState μ lim) :=
+  (opening s.cfg {title := "",options,content := (pure ⟨⟩ : ViewM μ PUnit)}).map fun cfg => fresh cfg s.global.clock.now s.appearance
+
+/-- **The windows after a declaration**, `selection` in other words: a window that stays keeps its state, and a new one is opened.
+If the declaration or an opening is refused, everything stays as it was declared before. -/
+theorem selection_eq (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
+    selection p m = match (do
+        let ws ← if m.changed && !m.state.stopping then p.windows m.state.model lim m.state.cfg.context.scale else .ok m.state.declared
+        let live ← (change m.state ws m.reopen).slots.mapM fun slot =>
+          (m.state.windows[slot.owner]?.elim (newborn m.state slot.window.options) .ok).map (slot,·)
+        return (ws,live) : Result (WindowSet μ × List (Slot μ × WindowState μ lim))) with
+      | .ok (ws,live) => (ws,change m.state ws m.reopen,live.toArray,none)
+      | .error e => (m.state.declared,change m.state m.state.declared [],
+          ((change m.state m.state.declared []).slots.filterMap fun slot => m.state.windows[slot.owner]?.map (slot,·)).toArray,
+          some e) := by
+  have one (slot : Slot μ) : (do
+      let w ← match m.state.windows[slot.owner]? with
+        | some prev => pure prev
+        | none => do
+          let cfg ← opening m.state.cfg slot.window
+          pure (fresh cfg m.state.global.clock.now m.state.appearance)
+      return (slot,w) : Result (Slot μ × WindowState μ lim)) =
+        (m.state.windows[slot.owner]?.elim (newborn m.state slot.window.options) .ok).map (slot,·) := by
+    cases m.state.windows[slot.owner]? with
+    | some => rfl
+    | none =>
+      have eq : newborn m.state slot.window.options =
+        (opening m.state.cfg slot.window).map fun cfg => fresh cfg m.state.global.clock.now m.state.appearance := rfl
+      dsimp only [Option.elim]
+      rw [eq]
+      cases opening m.state.cfg slot.window <;> rfl
+  have all (d : Delta μ) : arrange m.state d = (d.slots.mapM fun slot =>
+      (m.state.windows[slot.owner]?.elim (newborn m.state slot.window.options) .ok).map (slot,·)).map List.toArray := by
+    unfold arrange Delta.attach
+    rw [List.mapM_map,← funext one]
+    rfl
+  have named (ws : WindowSet μ) (r : List WindowKey) : nextDelta m.state ws r = change m.state ws r := rfl
+  have kept : (change m.state m.state.declared []).attach m.state.windows =
+      (change m.state m.state.declared []).slots.map fun slot => (slot,m.state.windows[slot.owner]?) := rfl
+  unfold selection decide candidate
+  simp only [named,all,kept,List.filterMap_map]
+  cases m.changed && !m.state.stopping with
+  | false =>
+    simp only [Bool.false_eq_true,↓reduceIte,bind,Except.bind,pure,Except.pure]
+    cases (change m.state m.state.declared m.reopen).slots.mapM fun slot =>
+      (m.state.windows[slot.owner]?.elim (newborn m.state slot.window.options) .ok).map (slot,·) <;> rfl
+  | true =>
+    simp only [↓reduceIte,bind,Except.bind,pure,Except.pure]
+    cases p.windows m.state.model lim m.state.cfg.context.scale with
+    | error => rfl
+    | ok ws =>
+      dsimp only
+      cases (change m.state ws m.reopen).slots.mapM fun slot =>
+        (m.state.windows[slot.owner]?.elim (newborn m.state slot.window.options) .ok).map (slot,·) <;> rfl
+
+/-- What the application does when it hears other subscriptions: timers and frames start and stop. -/
+def registering (s : State σ μ lim) (subs : List (Sub μ)) : State σ μ lim × List Error := register s subs
+
 end History
 
 end LeanGtk.Windows
