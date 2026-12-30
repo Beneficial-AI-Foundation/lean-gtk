@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 74 (its workers started during wave 73) — done and merged: 10b, 10b.check, 10b.pin, 10c, 10c.ci, 10c.test, 10c.gap, 10.audit.done, 5c.live.service, 5c.reason, 5c.live.prompt, 5c.after, 5c.after.run, 4b.inv, 4b.line, 4b.route.text, 4b.seat, 4b.kind, 4b.route.keys, 4b.route.focus, 4b.route.time, 4b.route.present, 4b.route.pointer, 4b.route.batch, 4b.stale, 4b.host.step. Running: 7c.depth.hosts, 10.fix.guards and 10.fix.docs, then 3.scoped and 4b.kept.scoped (wt, v81-audit-fixes), 4b.stale.focus and then 4b.host.publish (wt, v77-host), 4b.host.run and 4b.turn.parts (wt, v79-turn). 6d.message waits for the human
+Wave 74 (its workers started during wave 73) — done and merged: 10b, 10b.check, 10b.pin, 10c, 10c.ci, 10c.test, 10c.gap, 10.audit.done, 10.fix.guards, 10.fix.docs, 7c.depth.hosts, 5c.live.service, 5c.reason, 5c.live.prompt, 5c.after, 5c.after.run, 4b.inv, 4b.line, 4b.route.text, 4b.seat, 4b.kind, 4b.route.keys, 4b.route.focus, 4b.route.time, 4b.route.present, 4b.route.pointer, 4b.route.batch, 4b.stale, 4b.host.step. Running: 3.scoped, 10.launches, then 4b.kept.scoped (wt, v82-scoped), 4b.stale.focus and then 4b.host.publish (wt, v77-host), 4b.host.run and 4b.turn.parts (wt, v79-turn). 6d.message waits for the human
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -83,10 +83,11 @@ The [audit](../docs/capability-audit.md) predates the repairs recorded in
 waves 12–14. See [safety](../docs/safety.md) for the current profile. The
 proofs constrain the pure path. The display can send events. Raw drivers
 and deployment still require separate evidence. Host input after a granted
-but cancelled transfer is tracked by 2b.cancel. CI run 52364078202 passed
-the installer step following the earlier HTTP 503.
+but cancelled transfer is tracked by 2b.cancel. In CI run 52364078202 (3f13f1d)
+the installer step passed after the earlier HTTP 503, but the run as a whole was
+cancelled, so it is no evidence for anything else.
 
-**Checked again for 1.exit on 2026-12-29** (wave 59, 931081d, gate 53 of 53, by Claude Code). Each point of the acceptance criterion:
+**Checked again for 1.exit on 2026-12-29** (wave 59, 931081d, gate 53 of 53, by Claude Code; the green CI run 52506659097 is of the commit before it, 003913c, wave 58). Each point of the acceptance criterion:
 
 | Point | Evidence |
 |---|---|
@@ -318,7 +319,7 @@ Collected on 2026-12-29 at ef5f036 (gate 55 of 55, Boundary) by Claude Code. The
 | Legacy demo | Same script: UTF-8, INCR, reversed ownership, 40 vanished requestors OK |
 | Embedding and other hosts | Refuse the restricted mode before any action: `embed_restricted_refused`, `runRestricted_refused` |
 
-B-7, C-1 and C-5 stay PARTLY PROVED: the last write is `IO` or C code, and the bounds of the macOS pasteboard are not in B-7 yet. X-6 is PROVED.
+B-7, C-1 and C-5 stay PARTLY PROVED: the last write is `IO` or C code. The macOS pasteboard is bounded since section 8 (`mac_pasteboard_bounded`, `mac_pasteboard_caller`), and `mac_transfer_time` assumes that the driver and its clock are on time. X-6 is PROVED.
 
 ## Phase 4 — Frames and input
 
@@ -393,7 +394,7 @@ showing any remaining unbounded component before updating S-4, S-6 or S-7.
 | 7b.total | Bound total simultaneous window storage with shared object accounting, separating logical bytes and RSS | 7b.app, 7a.run, 7b.Display.proof, 7b.OutputBytes.proof, 7b.PartialWrites.proof, 7b.SharedMemory.proof, 7b.Commands.proof, 7b.Tasks.proof, 7b.Effects.proof, 7b.Ledger.proof, 7b.native, 7b.embed, 7b.lists, 7b.wl, 7b.rest, 7b.x11 | Stability/WindowBounds | wt | done (2026-12-30) |
 | 7b.after | Close two holes that 7b.total found: the input that the X11 driver has read and not handed on, and the turns after the last output or a lost connection. Also the test of a stalled sound server | 7b.total | Driver/X11,Backend/X11/,Stability/Total | wt | done (2026-12-30) |
 | 7b.bus | A step of the program that exceeds the budget of the queue for the bus service is refused before its commands are appended. This changes how failed commands are answered. Not needed for the exit: the table of docs/resource-bounds.md names it | 7b.after | Backend/X11/Loop,Stability/Total | wt | todo |
-| 7c.depth.hosts | The depth of the kept view and the steps of a hit test are bounded for every start: the restricted launch on X11 with a grant for each transfer, and the loops of Wayland, Win32 and AppKit. Today `accepted_tree_depth`, `accepted_tree_depth_hosts` and `hit_work_reachable` leave these out (finding 1 of review/audit.md) | 7c.hit | Spec/Stability,Proofs/Stability | wt | doing (2026-12-30) |
+| 7c.depth.hosts | The depth of the kept view and the steps of a hit test are bounded for every start: the restricted launch on X11 with a grant for each transfer, and the loops of Wayland, Win32 and AppKit. Today `accepted_tree_depth`, `accepted_tree_depth_hosts` and `hit_work_reachable` leave these out (finding 1 of review/audit.md) | 7c.hit | Spec/Stability,Proofs/Stability | wt | done (2026-12-30) |
 | 7c | Check treeDepth before descent and prove accepted_tree_depth at construction | 7a.inventory | Tree/Depth,Stability/TreeDepth | wt | done (2026-12-29) |
 | 7c.rec.view | Check descent and prove recursion and fuel bounds for outline, mapped nodes, inherited environments and builder folds per inventory | 7a.inventory | Widgets/Disclosure,View/Map,Tree/Env,Core/Fold | wt | done (2026-12-29) |
 | 7c.rec.frame | Check descent and prove recursion and fuel bounds for snapshot walks, presentation, paint and transition storage per inventory | 7a.inventory | App/Runtime,Tree/Presentation,Tree/Fast/Paint | wt | done (2026-12-29) |
@@ -450,7 +451,7 @@ Collected on 2026-12-30 by Claude Code.
 
 | Point | Evidence |
 |---|---|
-| Targets `multi_pending_input_bounded`, `window_backlog_bounded`, `accepted_tree_depth`, `hit_work_bound` | Proved for every reachable run, except that `accepted_tree_depth`, `accepted_tree_depth_hosts` and `hit_work_reachable` leave out the restricted launch on X11 with a grant for each transfer, and the loops of Wayland, Win32 and AppKit (7c.depth.hosts) |
+| Targets `multi_pending_input_bounded`, `window_backlog_bounded`, `accepted_tree_depth`, `hit_work_bound` | Proved for every reachable run. `kept_tree_depth` and `kept_hit_work` cover the starts that `accepted_tree_depth`, `accepted_tree_depth_hosts` and `hit_work_reachable` leave out: the restricted launch on X11 with a grant for each transfer, and the loops of Wayland, Win32 and AppKit (7c.depth.hosts). Not covered: a test with several windows and no display that changes the runtime mode between two calls. No product does that |
 | Total across windows with an accounting rule | `program_total_bounded` and the sums for each driver (`Spec/Stability/Total`). Records, nodes, glyph records, text bytes and picture bytes are summed apart. The numbers for the default limits are far above any real use and are not the size of the process |
 | After the end | `last_output_final`, `x11_turn_checked`, `native_turn_checked` |
 | Limit minus one, limit, limit plus one | `core.limit-triples` for all 37 limits: 25 refuse, 1 keeps the newest, 11 bound a time or a quality |
@@ -558,7 +559,7 @@ Collected on 2026-12-29 by Claude Code. All acceptance tests are by workers who 
 | Work bounds | `randr_reply_work`, `xsettings_work`, `wayland_keymap_work`, `seat_event_work`, `ibus_reader_work`, `ibus_adapter_work`, `mac_pasteboard_work`, `mac_service_work`, `mac_ax_request_work` |
 | End of transfers under stated assumptions | `mac_transfer_time`, assumes `Timely driver clock D` |
 | Valid fixture and malformed variants for each reader | `Tests/X11/{RandRReader,XSettingsReader,XSettingsCaller}`, `Tests/Wayland/{XkbKeymap,Seat}`, `Tests/IBus/{WireReader,WireStream,AdapterReader,AdapterStream}`, `Tests/Mac/{Transfers,Ax}` and the suites of the macOS records |
-| Planted faults | X11 and IBus: 201 planted, 192 caught. The worker judged the other 9 to be implied by other checks. Wayland and macOS: 48 of 48 |
+| Planted faults | X11 and IBus: 201 planted, 192 caught. The nine others, planted again on 2026-12-30: five are implied by other checks (the editor is secret; the view is hidden, is disabled, or both; a RandR output is left over), and so is the ticket of the second half of a key, because `sync` runs first. The limit of ten bytes behind the stem of a context path only bounds work, `Decimal.nat?` has the value. A window that is closing has no test, only the theorem `focused_public`. One was a gap: what waits is dropped when no window is active. It has a test in `ibus.adapter-stream` since 10.fix.docs. Reasons: finding 14 of `review/audit.md`. Wayland and macOS: 48 of 48 |
 | Seeds and regressions | 211 corpus inputs, 0 failures; `fuzz x11ext`, `wayland`, `desktop`, `macwire` in the gate |
 
 ## Phase 7 — Native boundary
@@ -583,13 +584,13 @@ systems. Record what was skipped. Reject a report that substitutes another execu
 | 9c.pin | Pin executable, launcher, dependencies, config and policy. Reject substitution and record platform results, sanitizer and skips | 9c.test, 10a | scripts/profile-evidence.py | wt | done (2026-12-29) |
 | 9.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 9a, 9b, 9b.shim, 9b.test, 9c, 9c.launch, 9c.test, 9c.pin | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | done (2026-12-30) |
 
-Exit criterion checked: [x]
+Exit criterion checked: [x] (2026-12-30, evidence below; CI run 52643030965 of a22b3c4, wave 70, is green on Linux, macOS and Windows, but it skips the sandbox)
 
 | Point | Evidence |
 |---|---|
 | Target `native_plan_permitted` | Proved, with `native_start_permitted` and `native_start_refused` for the whole start on X11 |
 | Startup and a permitted render | `scripts/test-sealed-hello.sh`: 75 checks, two exact frames, a click, 100 starts |
-| Denied requests with a control that succeeds | `scripts/test-restricted.sh`: 49 attempts after the seal on two threads, and before it from a constructor and an initializer. A device in the messages of the display and three mock brokers, each of which logs its control |
+| Denied requests with a control that succeeds | `scripts/test-restricted.sh`: 48 attempts after the seal on two threads, and before it from a constructor and an initializer. A device in the messages of the display and three mock brokers, each of which logs its control |
 | Inherited handles, failed policy load, interruption, normal end | The same script: seven descriptor numbers, 12 kinds of streams, 17 injected failures, about 250 points of interruption, cleanup after each |
 | Unapproved caller and disallowed argument | `scripts/test-hygiene.sh`, `Tests/Backend/NativeRequest`, `scripts/x11-native-request.sh` |
 | Sanitizers | `scripts/sanitize.sh`: 78 functions run, 97 skipped here because they need macOS or Windows |
@@ -697,8 +698,9 @@ raw secrets, host paths from test machines or live session contents.
 | 10c.test | Verify byte-identical runs, all §10 mutations, valid narrower claims, link resolution and absence of host paths, secrets or session data | 10c, 10b.pin | scripts/test-security-report.py | wt | done (2026-12-30) |
 | 10c.gap | A review becomes void when a named denial test, a helper that it uses, or the docstring or label of a statement changes after it. The claim is then "unknown", which is no refusal | 10c.test | scripts/security-report.py,scripts/test-security-report-attacks.py,docs/security.md | wt | done (2026-12-30) |
 | 10.audit.done | The audit for the milestones that are verified (sections 1, 2, 3, 7, 8 and 9 of PLAN.md): each requirement against the actual statement, negative controls, unsupported paths, trust boundaries | 1.exit, 2.exit, 3.exit, 7.exit, 8.exit, 9.exit | review/audit.md | wt | done (2026-12-30) |
-| 10.fix.guards | Findings 2, 3 and 4 of review/audit.md: a check that the restricted Hello is started restricted, two mutations or an honest sentence for the Landlock rules `scopes` and `network`, and the documents say that CI does not test the sandbox | 10.audit.done | scripts/test-capability-coverage.py,scripts/test-sealed-hello.sh,docs/restricted-linux.md,docs/safety.md | wt | doing (2026-12-30) |
-| 10.fix.docs | Findings 5 to 17 of review/audit.md: stale documents, evidence in the ledger, descriptions that say more than their statements, and the cause of the failure of `test-restricted.sh` in its part `supplied` | 10.fix.guards | docs,LeanGtk/Spec (descriptions only),review/audit.md | wt | todo |
+| 10.fix.guards | Findings 2, 3 and 4 of review/audit.md: a check that the restricted Hello is started restricted, two mutations or an honest sentence for the Landlock rules `scopes` and `network`, and the documents say that CI does not test the sandbox | 10.audit.done | scripts/test-capability-coverage.py,scripts/test-sealed-hello.sh,docs/restricted-linux.md,docs/safety.md | wt | done (2026-12-30) |
+| 10.fix.docs | Findings 5 to 17 of review/audit.md: stale documents, evidence in the ledger, descriptions that say more than their statements, and the cause of the failure of `test-restricted.sh` in its part `supplied` | 10.fix.guards | docs,LeanGtk/Spec (descriptions only),review/audit.md | wt | done (2026-12-30) |
+| 10.launches | A guard that lists for each PRIMARY statement over a run relation which starts of a program it mentions, compared with a committed table, so that a new statement without the default restricted launch is seen in review. It shows what a statement mentions, not what it covers | 10.fix.docs | scripts,docs/launches.tsv | wt | todo |
 | 10c.ci | Require report and fixtures in gate and platform CI | 10c.test | scripts/gate.sh,.github/workflows/ci.yml | wt | done (2026-12-30) |
 | 10.audit | Independent audit every PLAN requirement against actual statements, negative controls, unsupported paths and trust boundaries | 10.audit.done, 10.fix.guards, 10.fix.docs, 10b, 10b.check, 10b.pin, 10c, 10c.test, 10c.gap, 10c.ci, 10a, 1.exit, 3.exit, 2.exit, 6.exit, 7.exit, 8.exit, 9.exit, 4.exit, 5.exit | review/progress.md | wt | todo |
 | 10.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 10b, 10b.check, 10b.pin, 10c, 10c.test, 10c.gap, 10c.ci, 10.audit | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
@@ -892,6 +894,7 @@ The task table maps requirements to implementation and fixtures. Record checked 
 * `(kernel) deterministic timeout` in a long proof goes away when the function is split into small private definitions with one lemma each.
 * A worker can finish without its report arriving. Look at the last commit of each branch when a small row takes longer than an hour.
 * "In every run" in a description is worth what the run relation covers. List the starts of a program (ordinary, restricted, embedded, each platform) and ask for each whether the relation has it.
+* A program that never uses a channel looks the same from outside with and without a restriction on it. State its launch as a theorem about `main` (`theorem main_restricted : main = App.runRestricted … := rfl`), beside `main`, with every default written out.
 
 ## Decisions and deviations from the design document
 * 2026-12-28 — During wave 8 the user requested one PR for the entire campaign. This supersedes stacked delivery and per-phase readiness in next-wave §§1b and 5b. Keep #58 against main, merge upstream forward, preserve history and retain separate milestone checks. Verified the original #57 commit b873802 and unchanged review snapshot in published #58. Closed #57 as superseded at the user’s request, retaining its branch. No additional campaign PRs. #56 and #62 remain separate.
