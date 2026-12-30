@@ -9,7 +9,7 @@ the same requests for the clipboard, and it sends equally many messages, which d
 Both routes keep only views of the sign-in program (`Login.Held`), and the texts of their editors have no line end.
 `login_origin` says that this is so in every run with quiet settings.
 
-**Not said.** The pointer, the clock, a new view, a new scale and the end of a window: these functions of the router are
+**Not said.** The pointer, a new view, a new scale and the end of a window: these functions of the router are
 open. That the runtime above the router keeps the relation is open too.
 -/
 
@@ -98,5 +98,16 @@ def login_route_settings : Prop :=
   ∀ {lim : Limits} (cfg : Host.Config Login.Msg lim), Login.Quiet lim cfg →
     (∀ subs : List (Sub Login.Msg), (Host.routing cfg subs).Blind ∧ (Host.routing cfg subs).Unread) ∧
       (Host.routing cfg []).Deaf
+
+/-- PRIMARY SPEC
+X-6, C-5. **The clock.** Both routes ask to be woken at the same time, or neither does (`Route.deadline`). So the time at
+which the program wakes up tells nothing. And when the clock is read, a long press is recognized, the wait for a second
+press ends, and a press on a protected view that lasts too long is broken off, in both routes or in neither. Then nobody can
+tell the two routes apart, nor what the router has sent. -/
+def login_route_time : Prop :=
+  ∀ {lim : Limits} {α : Type} (cfg : Config Login.Msg lim α) (s t : State Login.Msg lim α), s.Alike t →
+    deadline s = deadline t ∧ (cfg.Blind → cfg.Unread →
+      (expired cfg s).Alike (Login.Msg.Alike lim) (expired cfg t) ∧
+      ∀ now : Instant, (clock cfg s now).Alike (Login.Msg.Alike lim) (clock cfg t now))
 
 end LeanGtk.Spec

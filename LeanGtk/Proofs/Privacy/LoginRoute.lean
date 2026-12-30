@@ -35,4 +35,8 @@ theorem login_route_request_focus : Spec.login_route_request_focus := fun cfg _ 
 theorem login_route_settings : Spec.login_route_settings := fun _ quiet =>
   ⟨fun subs => ⟨quiet.blind subs,quiet.unread subs⟩,quiet.deaf⟩
 
+theorem login_route_time : Spec.login_route_time := fun _ _ _ same =>
+  ⟨deadline_alike same,fun blind unread =>
+    ⟨expired_alike .same unread blind.tells same,clock_alike .same unread blind.tells same⟩⟩
+
 end LeanGtk.Proofs
