@@ -1,4 +1,5 @@
 import LeanGtk.Spec.Privacy.LoginStep
+import LeanGtk.Text.Unicode.TableFacts
 
 /-! # Proofs for `Spec.Privacy.LoginStep` (Plan.md §4.9 X-6, §4.11 C-5, review/PLAN.md §4b.step) -/
 
@@ -28,5 +29,33 @@ theorem login_step_changes : Spec.login_step_changes := by
     | ok => rw [x] at both; cases both
 
 theorem login_changes_exact : Spec.login_changes_exact := fun m n c => Login.changes_iff m n c
+
+theorem login_step_window : Spec.login_step_window := by
+  have := Unicode.lineEndsAlone
+  intro lim account c d profile m n o v w k i j drive same left right quiet deaf ready ready' inputs
+  have windows := same.single left right
+  have ready : (m.single v).host.route.Ready (Login.Held k o) := ⟨ready.every,ready.seated,ready.plain⟩
+  have ready' : (n.single w).host.route.Ready (Login.Held k o) := ⟨ready'.every,ready'.seated,ready'.plain⟩
+  have inputs := inputs.reserve m.state.serial n.state.serial
+  refine ⟨(Login.intake_alike profile windows quiet deaf ready ready' inputs).1,fun answer => ?_⟩
+  obtain ⟨work,shown,secret⟩ := Login.taken_alike profile windows same.shown same.secret quiet deaf ready ready' inputs drive answer
+  exact ⟨work,Login.windowAlike work.state,shown,secret⟩
+
+theorem login_step_level : Spec.login_step_level := by
+  have := Unicode.lineEndsAlone
+  intro lim account c d profile m n o v w i j later later' drive same left right quiet deaf ready ready' tell tell' inputs kept
+    kept' rest plain timely free current current' before
+  exact Login.taken_level (o := o) profile (same.single left right) same.shown quiet deaf
+    ⟨ready.every,ready.seated,ready.plain⟩ ⟨ready'.every,ready'.seated,ready'.plain⟩ tell tell'
+    (inputs.reserve m.state.serial n.state.serial) kept kept' rest plain free timely current current' before drive
+
+theorem login_step_telling : Spec.login_step_telling := fun _ _ _ _ _ _ _ run _ _ here _ root => Login.telling_run run here root
+
+theorem login_step_end : Spec.login_step_end := by
+  have := Unicode.lineEndsAlone
+  intro lim s t k o same
+  refine ⟨fun quiet ready ready' => ?_,Runtime.keepView_alike .same same,fun _ _ rest => Runtime.schedule_alike same rest⟩
+  exact Runtime.shutdown_alike .same same ⟨quiet.blind [],quiet.unread [],quiet.focusBlind [],quiet.deaf⟩
+    ⟨ready.every.mono fun _ h => h.speaks,ready.seated,ready.plain⟩ (ready'.every.mono fun _ h => h.speaks)
 
 end LeanGtk.Proofs

@@ -423,6 +423,10 @@ the field with the keyboard is the one whose edits it takes. -/
 def Current (m : Model) (h : Host.State Msg lim) (more : List (Host.Pending Msg)) : Prop :=
   ahead m h more = .empty ∨ m.shown.phase = .signedOut ∧ (h.route.editor.isSome = true → number h.route = some m.shown.field)
 
+/-- **No waiting message belongs to a view or a task**, so the host drops none of them. The program has no task. -/
+def Unowned (h : Host.State Msg lim) (more : List (Host.Pending Msg)) : Prop :=
+  ∀ x ∈ h.queue.items.toList ++ more, x.owner = none
+
 /-- The inputs for which it is proved here that the editor and the secret stay in step: a text, a key other than Tab, the answer
 to a paste, and what does not reach the router. -/
 def Kept (s : Route.State Msg lim SecureAction.State) : HostInput Msg Unit → Prop
@@ -432,23 +436,28 @@ def Kept (s : Route.State Msg lim SecureAction.State) : HostInput Msg Unit → P
   | _ => True
 
 /-- What one input adds to the messages, and what becomes of the editor. -/
-private structure Took (k : Nat) (h : Host.State Msg lim) (i : HostInput Msg Unit) (out : Host.Output Msg lim)
+private structure Took (top k : Nat) (h : Host.State Msg lim) (i : HostInput Msg Unit) (out : Host.Output Msg lim)
     (new : List (Host.Pending Msg)) : Prop where
   order : out.state.queue.items.toList ++ out.retry = h.queue.items.toList ++ (i.unread ++ new)
   free : ∀ x ∈ new, x.owner = none
+  timely : Timely top (new.map (·.message))
   editor : ∀ ed, h.route.editor = some ed → ∃ next, out.state.route.editor = some next ∧
     Follows k ed.input.buffer.text next.input.buffer.text (new.map (·.message)) ∧ Lined next.input.buffer.text
   none : h.route.editor = none → out.state.route.editor = none
 
-private theorem routed_took {k : Nat} {h : Host.State Msg lim} {i : HostInput Msg Unit} {r : Route.Output Msg lim SecureAction.State}
+private theorem routed_took {top k : Nat} {o : WindowRoster.Owner} {h : Host.State Msg lim} {i : HostInput Msg Unit} {r : Route.Output Msg lim SecureAction.State}
     (own : i.unread = []) (editor : ∀ ed, h.route.editor = some ed → Route.Kept Msg.Plain (EditOf k) ed.input.buffer.text r)
     (none : h.route.editor = none → r.state.editor = none)
-    (line : ∀ ed, r.state.editor = some ed → ed.input.history.Lined) {out : Host.Output Msg lim}
+    (line : ∀ ed, r.state.editor = some ed → ed.input.history.Lined)
+    (sent : ∀ m ∈ r.messages, Sent top o m) {out : Host.Output Msg lim}
     (eq : out.state = (Host.enqueueTransactions {h with route := r.state} r.emissions).state)
     (eq' : out.retry = (Host.enqueueTransactions {h with route := r.state} r.emissions).retry) :
-    Took k h i out (r.emissions.map fun x => ⟨x.1,.none,x.2⟩) where
+    Took top k h i out (r.emissions.map fun x => ⟨x.1,.none,x.2⟩) where
   order := by rw [eq,eq',own]; exact Host.offer_order ..
   free x mem := by obtain ⟨_,_,rfl⟩ := List.mem_map.mp mem; rfl
+  timely m mem field s eq := by
+    refine (sent m ?_ field s eq).2
+    simpa [Route.Output.messages] using mem
   editor ed here := by
     have route : out.state.route = r.state := by rw [eq]; rfl
     have said : (r.emissions.map fun x => (⟨x.1,.none,x.2⟩ : Host.Pending Msg)).map (·.message) = r.messages := by
@@ -463,12 +472,13 @@ private theorem routed_took {k : Nat} {h : Host.State Msg lim} {i : HostInput Ms
       exact ⟨next,has,.inr ⟨a,m,b,split,early,late,edit⟩,(line next has).current⟩
   none here := by rw [eq]; exact none here
 
-private theorem still {k : Nat} {h : Host.State Msg lim} {i : HostInput Msg Unit} {out : Host.Output Msg lim}
+private theorem still {top k : Nat} {h : Host.State Msg lim} {i : HostInput Msg Unit} {out : Host.Output Msg lim}
     (order : out.state.queue.items.toList ++ out.retry = h.queue.items.toList ++ i.unread)
     (line : ∀ ed, h.route.editor = some ed → ed.input.history.Lined)
-    (route : out.state.route.editor = h.route.editor) : Took k h i out [] where
+    (route : out.state.route.editor = h.route.editor) : Took top k h i out [] where
   order := by rw [order,List.append_nil]
   free := by simp
+  timely := by simp [Timely]
   editor ed here := ⟨ed,route.trans here,.inl ⟨rfl,by simp⟩,(line ed here).current⟩
   none here := route.trans here
 
@@ -476,7 +486,7 @@ private theorem still {k : Nat} {h : Host.State Msg lim} {i : HostInput Msg Unit
 private theorem took {account : String} {check : String → Outcome} {s : Runtime.State Model Msg lim} (quiet : Quiet lim s.cfg.host)
     (deaf : s.subscriptions = []) [Unicode.LineEndsAlone] {k : Nat} {o : WindowRoster.Owner} (ready : s.host.route.Ready (Held k o))
     (tell : ∀ r, s.host.route.root = some r → r.Each Telling) {i : HostInput Msg Unit} (kept : Kept s.host.route i) :
-    ∃ new, Took ((number s.host.route).getD 0) s.host i (Runtime.receiveInput (program account check) s i) new := by
+    ∃ new, Took k ((number s.host.route).getD 0) s.host i (Runtime.receiveInput (program account check) s i) new := by
   have say := (said quiet ready tell).other (t := s.dispatchHost.route) rfl rfl rfl rfl rfl
   have plain := quiet.plain
   have line := ready.every.2.2.2.2.2.2
@@ -501,15 +511,17 @@ private theorem took {account : String} {check : String → Outcome} {s : Runtim
       (r := Route.native (Host.routing s.cfg.host []) s.dispatchHost.route s.dispatchHost.clock.now e) rfl
       (fun ed here => Route.native_kept plain say here _ kind) (fun none => Route.native_none _ none _ kind)
       (Route.native_says given (fun _ h => h.gives) every _ e).1.2.2.2.2.2.2
+      (Route.native_says given (fun _ h => h.gives) every _ e).2
       (out := Host.native s.cfg.host [] s.dispatchHost e) rfl rfl
-    exact ⟨_,this.order,this.free,this.editor,this.none⟩
+    exact ⟨_,this.order,this.free,this.timely,this.editor,this.none⟩
   | pasted ticket x =>
     have := routed_took (h := s.dispatchHost) (i := .pasted ticket x)
       (r := Route.pasted (Host.routing s.cfg.host []) s.dispatchHost.route ticket x) rfl
       (fun ed here => Route.pasted_kept plain say here _ _) (fun none => Route.pasted_none _ none _ _)
       (Route.pasted_says given (fun _ h => h.gives) every _ _).1.2.2.2.2.2.2
+      (Route.pasted_says given (fun _ h => h.gives) every _ _).2
       (out := Host.pasted s.cfg.host [] s.dispatchHost ticket x) rfl rfl
-    exact ⟨_,this.order,this.free,this.editor,this.none⟩
+    exact ⟨_,this.order,this.free,this.timely,this.editor,this.none⟩
   | clock | taskDone => exact kept.elim
   | retry xs => exact ⟨[],still (Host.offer_order ..) line rfl⟩
   | effectDone id response =>
@@ -543,7 +555,7 @@ private theorem took_cut {account : String} {check : String → Outcome} (profil
     (quiet : Quiet lim s.cfg.host) (deaf : s.subscriptions = []) [Unicode.LineEndsAlone] {k : Nat} {o : WindowRoster.Owner}
     (ready : s.host.route.Ready (Held k o)) (tell : ∀ r, s.host.route.root = some r → r.Each Telling) {i : HostInput Msg Unit}
     (kept : Kept s.host.route i) :
-    ∃ new, Took ((number s.host.route).getD 0) s.host i (Restricted.cutInput profile (program account check) s i) new := by
+    ∃ new, Took k ((number s.host.route).getD 0) s.host i (Restricted.cutInput profile (program account check) s i) new := by
   unfold Restricted.cutInput
   split
   · exact took quiet deaf ready tell kept
@@ -572,7 +584,7 @@ private theorem took_any {account : String} {check : String → Outcome} (profil
     (quiet : Quiet lim s.cfg.host) (deaf : s.subscriptions = []) [Unicode.LineEndsAlone] {k : Nat} {o : WindowRoster.Owner}
     (ready : s.host.route.Ready (Held k o)) (tell : ∀ r, s.host.route.root = some r → r.Each Telling) {i : HostInput Msg Unit}
     (kept : Kept s.host.route i) :
-    ∃ new, Took ((number s.host.route).getD 0) s.host i (intake profile account check s i) new := by
+    ∃ new, Took k ((number s.host.route).getD 0) s.host i (intake profile account check s i) new := by
   cases profile with
   | none => exact took quiet deaf ready tell kept
   | some => exact took_cut _ quiet deaf ready tell kept
@@ -626,8 +638,8 @@ theorem intake_level [Unicode.LineEndsAlone] {account : String} {c d : String �
     rw [left.order,right.order,← List.append_assoc,← List.append_assoc] at all
     have := all.drop (s.host.queue.items.toList ++ i.unread).length
     rwa [List.drop_left,waits.1,List.drop_left] at this
-  have order {h : Host.State Msg lim} {i : HostInput Msg Unit} {out : Host.Output Msg lim} {k : Nat}
-      {new : List (Host.Pending Msg)} (took : Took k h i out new) (later : List (Host.Pending Msg)) :
+  have order {h : Host.State Msg lim} {i : HostInput Msg Unit} {out : Host.Output Msg lim} {top k : Nat}
+      {new : List (Host.Pending Msg)} (took : Took top k h i out new) (later : List (Host.Pending Msg)) :
       waiting out.state (out.retry ++ later) =
         (h.queue.items.toList ++ i.unread).map (·.message) ++ new.map (·.message) ++ later.map (·.message) := by
     unfold waiting
@@ -702,5 +714,152 @@ theorem portion_level {account : String} {check : String → Outcome} (s : Runti
   change _ = (model no s.model (waiting incoming.state later)).secret
   rw [whole] at timely ⊢
   exact taken_secret check s.model _ _ timely
+
+/-! ## Two windows of the program -/
+
+/-- The two forms of the relation of hosts say the same. -/
+theorem hostAlike_iff {a b : Host.State Msg lim} : HostAlike a b ↔ a.Alike (Msg.Alike lim) b :=
+  ⟨fun h => ⟨h.route,h.queue.mono fun _ _ x => ⟨x.message,x.owner,x.animation⟩,h.rest⟩,
+    fun h => ⟨h.route,h.queue.mono fun _ _ x => ⟨x.message,x.owner,x.animation⟩,h.rest⟩⟩
+
+/-- Two alike windows, each with its model. -/
+theorem WindowAlike.with_ {v w : Windows.WindowState Msg lim} (same : WindowAlike v w) (a b : Model) :
+    ({v with model := a} : Runtime.State Model Msg lim).Alike (Msg.Alike lim) {w with model := b} where
+  host := hostAlike_iff.mp same.host
+  tree := same.tree
+  rest := by
+    have := congrArg (fun u : Windows.WindowState Msg lim =>
+      ({u with host := v.host,tree := v.tree,model := a} : Runtime.State Model Msg lim)) same.rest
+    exact this
+
+/-- And back. -/
+theorem windowAlike {s t : Runtime.State Model Msg lim} (same : s.Alike (Msg.Alike lim) t) :
+    WindowAlike {s with model := ()} {t with model := ()} where
+  host := hostAlike_iff.mpr same.host
+  tree := same.tree
+  rest := by
+    have := congrArg (fun u : Runtime.State Model Msg lim =>
+      ({u with host := {},tree := none,model := ()} : Windows.WindowState Msg lim)) same.rest
+    exact this
+
+/-- The two windows in two related machines, as a turn takes them. -/
+theorem Related.single {m n : Machine lim} (same : Related m n) {o : WindowRoster.Owner} {v w : Windows.WindowState Msg lim}
+    (left : m.state.windows[o]? = some v) (right : n.state.windows[o]? = some w) :
+    (m.single v).Alike (Msg.Alike lim) (n.single w) := by
+  have windows := same.windows o
+  rw [left,right] at windows
+  have serial : m.state.serial = n.state.serial := congrArg (·.state.serial) (same.rest m.state.declared)
+  cases windows with
+  | some windows =>
+    unfold Windows.Machine.single
+    rw [serial]
+    exact (windows.with_ m.state.model n.state.model).reserve _
+
+/-- The next serial number for an action of the user changes nothing about the inputs. -/
+theorem _root_.LeanGtk.Host.InputAlike.reserve {r : Msg → Msg → Prop} {s t : Route.State Msg lim SecureAction.State}
+    {i j : HostInput Msg Unit} (h : Host.InputAlike r s t i j) (a b : Nat) :
+    Host.InputAlike r {s with activation := s.activation.reserve a} {t with activation := t.activation.reserve b} i j := by
+  cases h with
+  | native event => exact .native (event.at_ s.stream t.stream (s.activation.reserve a) (t.activation.reserve b))
+  | pasted ticket paste => exact .pasted ticket ⟨paste.1,paste.2⟩
+  | retry messages => exact .retry messages
+  | same i event paste => exact .same i event paste
+
+/-- One window takes an input and one portion of messages. The commands that copy and cut ask for wait outside of the window, as
+in `Windows`. -/
+def taken (profile : Option Restricted.Profile) (account : String) (check : String → Outcome) (s : Runtime.State Model Msg lim)
+    (i : HostInput Msg Unit) (drive : Scheduler.Drive) : Runtime.Work Model Msg Empty lim :=
+  Runtime.update .ordinary (program account check) s {intake profile account check s i with clips := []} [] i drive
+
+private theorem calm (account : String) (check : String → Outcome) (m : Model) (xs : List Msg) :
+    Snapshot.fold (program account check) m xs = ⟨model check m xs,[]⟩ := by
+  rw [Snapshot.fold_eq]
+  induction xs generalizing m with
+  | nil => rfl
+  | cons x xs ih => exact ih _
+
+variable [Unicode.LineEndsAlone] {account : String} {c d : String → Outcome} {s t : Runtime.State Model Msg lim} {k : Nat}
+  {o : WindowRoster.Owner} {i j : HostInput Msg Unit}
+
+/-- **One input in two windows** -/
+theorem intake_alike (profile : Option Restricted.Profile) (same : s.Alike (Msg.Alike lim) t) (quiet : Quiet lim s.cfg.host)
+    (deaf : s.subscriptions = []) (ready : s.host.route.Ready (Held k o)) (ready' : t.host.route.Ready (Held k o))
+    (inputs : Host.InputAlike (Msg.Alike lim) s.host.route t.host.route i j) :
+    (intake profile account c s i).Alike (Msg.Alike lim) (intake profile account d t j) ∧
+      (intake profile account c s i).events.map Event.kind = (intake profile account d t j).events.map Event.kind := by
+  have discreet : s.cfg.host.Discreet s.subscriptions := by
+    rw [deaf]
+    exact ⟨quiet.blind [],quiet.unread [],quiet.focusBlind [],quiet.deaf⟩
+  have speaks : s.host.route.Ready (Route.Speaks lim (Msg.Alike lim)) :=
+    ⟨ready.every.mono fun _ h => h.speaks,ready.seated,ready.plain⟩
+  cases profile with
+  | none => exact Runtime.receiveInput_alike .same (fun _ _ => rfl) same discreet speaks (ready'.every.mono fun _ h => h.speaks) inputs
+  | some p => exact Restricted.cutInput_alike .same p (fun _ _ => rfl) same discreet speaks (ready'.every.mono fun _ h => h.speaks) inputs
+
+/-- **One input and one portion of messages in two windows** -/
+theorem taken_alike (profile : Option Restricted.Profile) (same : s.Alike (Msg.Alike lim) t)
+    (shown : s.model.shown = t.model.shown) (secret : s.model.secret.Alike lim t.model.secret) (quiet : Quiet lim s.cfg.host)
+    (deaf : s.subscriptions = []) (ready : s.host.route.Ready (Held k o)) (ready' : t.host.route.Ready (Held k o))
+    (inputs : Host.InputAlike (Msg.Alike lim) s.host.route t.host.route i j) (drive : Scheduler.Drive)
+    (answer : answers c s.model (taken profile account c s i drive).processed =
+      answers d t.model (taken profile account d t j drive).processed) :
+    (taken profile account c s i drive).Alike (Msg.Alike lim) (taken profile account d t j drive) ∧
+      (taken profile account c s i drive).state.model.shown = (taken profile account d t j drive).state.model.shown ∧
+      (taken profile account c s i drive).state.model.secret.Alike lim (taken profile account d t j drive).state.model.secret := by
+  obtain ⟨out,events⟩ := intake_alike (c := c) (d := d) (account := account) profile same quiet deaf ready ready' inputs
+  have into : Host.Output.Alike (Msg.Alike lim) {intake profile account c s i with clips := []}
+      {intake profile account d t j with clips := []} := {out with clips := rfl}
+  have work := Runtime.update_alike (p := program account c) (q := program account d) (fun m ms => by rw [calm])
+    (fun m ms => by rw [calm]) same into events rfl inputs drive
+  refine ⟨work,?_⟩
+  have made (check : String → Outcome) (s : Runtime.State Model Msg lim) (i : HostInput Msg Unit) :
+      (taken profile account check s i drive).state.model = model check s.model (taken profile account check s i drive).processed := by
+    change (Snapshot.fold (program account check) s.model _).model = _
+    rw [calm]; rfl
+  rw [made,made]
+  exact ⟨steps_alike c d _ _ _ _ work.processed shown answer,model_secret c d work.processed shown secret answer⟩
+
+/-- **After an input and one portion the editors are in step with the secrets in both windows or in neither**, if they were
+before. -/
+theorem taken_level (profile : Option Restricted.Profile) (same : s.Alike (Msg.Alike lim) t)
+    (shown : s.model.shown = t.model.shown) (quiet : Quiet lim s.cfg.host) (deaf : s.subscriptions = [])
+    (ready : s.host.route.Ready (Held s.model.shown.field o)) (ready' : t.host.route.Ready (Held s.model.shown.field o))
+    (tell : ∀ r, s.host.route.root = some r → r.Each Telling) (tell' : ∀ r, t.host.route.root = some r → r.Each Telling)
+    (inputs : Host.InputAlike (Msg.Alike lim) s.host.route t.host.route i j) (kept : Kept s.host.route i)
+    (kept' : Kept t.host.route j) {later later' : List (Host.Pending Msg)}
+    (rest : Pairs (Host.Pending.Alike (Msg.Alike lim)) later later') (plain : ∀ x ∈ later, x.message.Plain)
+    (free : Unowned s.host i.unread)
+    (timely : Timely s.model.shown.field (waiting s.host i.unread))
+    (current : Current s.model s.host i.unread) (current' : Current t.model t.host j.unread)
+    (before : level s.model s.host (i.unread ++ later) = level t.model t.host (j.unread ++ later')) (drive : Scheduler.Drive) :
+    level (taken profile account c s i drive).state.model (taken profile account c s i drive).state.host
+        ((intake profile account c s i).retry ++ later) =
+      level (taken profile account d t j drive).state.model (taken profile account d t j drive).state.host
+        ((intake profile account d t j).retry ++ later') := by
+  have out := (intake_alike (c := c) (d := d) (account := account) profile same quiet deaf ready ready' inputs).1
+  obtain ⟨new,left⟩ := took_any (check := c) (account := account) profile quiet deaf ready tell kept
+  have all : (intake profile account c s i).state.queue.items.toList ++ (intake profile account c s i).retry =
+      s.host.queue.items.toList ++ i.unread ++ new := left.order.trans (List.append_assoc ..).symm
+  have free (x) (mem : x ∈ (intake profile account c s i).state.queue.items.toList) : x.owner = none := by
+    have mem := all ▸ List.mem_append_left _ mem
+    exact (List.mem_append.mp mem).elim (free x) (left.free x)
+  have timely : Timely s.model.shown.field (waiting (intake profile account c s i).state ((intake profile account c s i).retry ++ later)) := by
+    unfold waiting
+    rw [← List.append_assoc,all,List.map_append,List.map_append]
+    intro m mem
+    rcases List.mem_append.mp mem with mem | mem
+    · exact (List.mem_append.mp mem).elim (timely m) (left.timely m)
+    · obtain ⟨x,own,rfl⟩ := List.mem_map.mp mem
+      exact fun field s eq => absurd eq (plain x own field s)
+  have moved := intake_level (c := c) (d := d) (account := account) profile same shown quiet deaf ready ready' tell tell' inputs kept kept'
+    rest plain timely current current' before
+  have free' (y) (mem : y ∈ (intake profile account d t j).state.queue.items.toList) : y.owner = none := by
+    obtain ⟨n,at_⟩ := List.getElem?_of_mem mem
+    have small := out.state.queue.1 ▸ (List.getElem?_eq_some_iff.mp at_).1
+    exact (out.state.queue.2 n _ _ (List.getElem?_eq_getElem small) at_).owner.symm.trans (free _ (List.getElem_mem small))
+  have timely' : Timely t.model.shown.field (waiting (intake profile account d t j).state ((intake profile account d t j).retry ++ later')) :=
+    shown ▸ timely.alike (pending_pairs (out.state.queue.append (out.retry.append rest)))
+  exact (portion_level s {intake profile account c s i with clips := []} i drive _ free timely).trans
+    (moved.trans (portion_level t {intake profile account d t j with clips := []} j drive _ free' timely').symm)
 
 end LeanGtk.Login

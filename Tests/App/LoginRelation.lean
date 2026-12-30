@@ -1,4 +1,5 @@
 import LeanGtk.App.LoginObserver
+import LeanGtk.App.LoginHost
 import LeanGtk.App.LoginRelation
 import LeanGtk.App.LoginRoute.Present
 import LeanGtk.App.LoginRoute.Whole
@@ -380,6 +381,32 @@ private def together (face : Face lim) (u v : User) : Result (Bool × Bool) := d
 private def rough (first last : Nat) : List Nat :=
   (List.range' first (last+1-first)).filter fun n => !decide (PlainChar (Char.ofNat n))
 
+/-! ## What `login_step_level` asks of a window
+
+No theorem gives these three for every run. -/
+
+/-- `Login.Current` for the messages that wait. -/
+private def current (m : Login.Model) (h : Host.State Login.Msg lim) (more : List (Host.Pending Login.Msg)) : Bool :=
+  (Login.ahead m h more).release (fun t => if t = "" then .accepted else .refused) == .accepted ||
+    m.shown.phase == .signedOut && (h.route.editor.isNone || Login.number h.route == some m.shown.field)
+
+/-- `Login.Unowned` -/
+private def unowned (h : Host.State Login.Msg lim) (more : List (Host.Pending Login.Msg)) : Bool :=
+  (h.queue.items.toList ++ more).all (·.owner.isNone)
+
+/-- Both hold in each window of each machine of the run, with all that waits, and no window hears a subscription. The second
+answer is the controls: the program is one field ahead of the screen, and a message belongs to a view. -/
+private def asked (face : Face lim) (u : User) (answer : Login.Outcome) : Result (Bool × Bool) := do
+  let a ← run face (fun _ => answer) u.acts
+  let found := a.flatMap fun m => [main,session].filterMap fun o => m.state.windows[o]?.map fun w =>
+    (m.state.model,w,m.todo.flatMap (·.2.unread))
+  let ahead (m : Login.Model) : Login.Model := {m with shown.field := m.shown.field + 1}
+  return (found.all (fun (m,w,more) => current m w.host more && unowned w.host more && w.subscriptions.isEmpty),
+    found.any (fun (m,w,more) => !current (ahead m) w.host more) &&
+      found.any fun (_,w,more) => match w.host.route.editor with
+        | some ed => !unowned w.host (more ++ [⟨.submit,some ed.owner,none⟩])
+        | none => false)
+
 /-- The suite. -/
 def suite : Suite where
   name := "app.login.relation"
@@ -418,6 +445,8 @@ def suite : Suite where
     let x19 ← expect "control: one more character is seen by a press at the end of the field" (good (longer face ada bob))
     let x20 ← expect "a group of events does the same in both runs, and a longer text in it does not"
       ((together face ada bob).toOption == some (true,false))
-    return x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11+x12+x13+x14+x15+x16+x17+x18+x19+x20
+    let x21 ← expect "the field with the keyboard is that of the program, and no waiting message belongs to a view"
+      ([ada,bob].all fun u => [.accepted,.refused].all fun answer => (asked face u answer).toOption == some (true,true))
+    return x21+x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11+x12+x13+x14+x15+x16+x17+x18+x19+x20
 
 end Tests.App.LoginRelation
