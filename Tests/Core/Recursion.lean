@@ -695,7 +695,8 @@ private def tree : List (String × Bound) := [
   ("Transitions.scan",.levels),("TreeArena.pack",.levels)]
 
 private def app : List (String × Bound) := [
-  ("LaidOut.veil",.statement),("Latency.play",.statement),("Node.veil",.statement),("Retained.veil",.statement),
+  ("LaidOut.veil",.statement),("Latency.play",.statement),("Login.changes",.statement),("Node.veil",.statement),
+  ("Retained.veil",.statement),
   ("Route.dealt",.statement),("Route.tellKeys",.replaced),
   ("Runtime.needsCapture",.levels),("ScrollMotion.install",.levels),("Storage.Memory.run",.bucket),
   ("Vsync.run",.statement),("Vsync.timerRun",.statement),("WindowAnimation.Controls.stage",.bucket),
