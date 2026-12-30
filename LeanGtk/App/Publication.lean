@@ -746,7 +746,7 @@ theorem publication_presented (profile : Option Restricted.Profile) (mode : Runt
     | true =>
       have eq : post mode p t x = _ := paint_published _ _ _ _ x pub
       rw [eq] at pub
-      obtain ⟨_,f,y,built,made,root,session⟩ := Runtime.publishWindow_installed _ _ _ _ pub
+      obtain ⟨_,f,y,built,made,root,session,_⟩ := Runtime.publishWindow_installed _ _ _ _ pub
       have same := Runtime.State.framed_tree (offeredWindow (remodelled p t) x.2) x.1.window
       rw [← same.1,← same.2] at built
       refine ⟨_,.drawn found (by rw [eq]; exact pub) ⟨_,⟨f,y,built,made,rfl⟩,rfl⟩,?_⟩
