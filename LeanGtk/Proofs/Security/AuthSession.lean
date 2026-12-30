@@ -53,4 +53,26 @@ theorem auth_reply_once : Spec.auth_reply_once := by
       exact ⟨asked,List.mem_append_left _ there,a,by rw [o,e]; exact input,n.trans p.number⟩
     · exact ⟨turn,List.mem_append_right _ (List.mem_singleton_self _),a,input,n⟩
 
+/-- The step that accepts gives the matches, the history gives the request. -/
+theorem auth_owner_live : Spec.auth_owner_live := by
+  intro lim cfg log s run pre turn post eq
+  obtain ⟨before,out⟩ := run.prior eq
+  rw [out]
+  refine ⟨fun ⟨x,mem,good⟩ => step_success cfg _ _ _ x mem good,fun ok => ?_⟩
+  obtain ⟨r,x,o,waits,input,m,means,told⟩ := step_accepted cfg _ _ _ ok
+  obtain ⟨asked,there,sent,a,wrote,p⟩ := before.asked waits
+  obtain ⟨ledger,record,pressed⟩ := p.pressed
+  have time := Nat.max_le.mp m.time
+  exact ⟨r,x,o,waits,input,m.live,m.channel,m.connected,m.purpose,m.number,time.1,time.2,means,told,
+    asked,there,sent,a,ledger,wrote,p.purpose.symm,p.purpose ▸ p.listed,p.connected,p.live,record,pressed,
+    p.deadline⟩
+
+/-- The first unspent press only grows, and a sent request needs one at or above it. -/
+theorem auth_press_once : Spec.auth_press_once := by
+  intro lim cfg log s run pre turn post r eq sent
+  obtain ⟨before,out⟩ := run.prior eq
+  obtain ⟨a,input,p,_⟩ := step_sent cfg _ _ _ r (out ▸ sent)
+  refine ⟨p.purpose ▸ p.listed,r.owner,r.effect,a,input,fun earlier there q was owner id b wrote => ?_⟩
+  exact Nat.lt_of_lt_of_le (before.spent earlier there q was owner id b wrote) p.fresh
+
 end LeanGtk.Proofs

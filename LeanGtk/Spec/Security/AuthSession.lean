@@ -28,6 +28,40 @@ def auth_reply_once : Prop :=
   ∃ (cfg : Config) (log : List (Turn .default)) (s : State .default), Run cfg log s ∧
     ∃ x ∈ told log, x.outcome = .success
 
+/-- PRIMARY SPEC
+Success is told only when a reply is accepted. An accepted reply belongs to the request that waits: the window
+of the request is live, the service, the application and the address of the sender are those that the host had
+when it sent the request and still has, the purpose and the number are the same, and the deadline has not
+passed. That request was sent earlier in the session, for a purpose that the host listed, after a press of
+the user in that window that still counted, and with the deadline that the host allows (C-1, C-5, extension). -/
+def auth_owner_live : Prop :=
+  ∀ (lim : Limits) (cfg : Config) (log : List (Turn lim)) (s : State lim), Run cfg log s →
+    ∀ pre (turn : Turn lim) post, log = pre ++ turn :: post →
+      ((∃ x ∈ turn.output.told, x.outcome = .success) → turn.output.decision = .accepted) ∧
+      (turn.output.decision = .accepted → ∃ r reply o,
+        turn.before.phase = .outstanding r ∧ turn.input = .reply reply ∧
+        turn.env.roster.live r.owner = true ∧
+        reply.channel = r.channel ∧ turn.env.channel = some r.channel ∧
+        reply.purpose = r.purpose ∧ reply.number = r.number ∧
+        turn.before.now ≤ r.deadline ∧ turn.env.now ≤ r.deadline ∧
+        reply.answer.outcome? = some o ∧ turn.output.told = [⟨r.number,r.owner,r.effect,o⟩] ∧
+        ∃ asked ∈ pre, asked.output.send = some r ∧ ∃ a ledger,
+          asked.input = .effect r.owner r.effect (.ask a) ∧ a.purpose = r.purpose ∧
+          r.purpose ∈ cfg.purposes ∧ asked.env.channel = some r.channel ∧
+          asked.env.roster.live r.owner = true ∧ asked.env.ledger r.owner = some ledger ∧
+          (ledger.tick lim (max asked.before.now asked.env.now)).accepts lim a.press = true ∧
+          r.deadline = max asked.before.now asked.env.now + cfg.patience)
+
+/-- SECONDARY SPEC
+One press of the user opens at most one prompt, and prompts are opened only for purposes that the host listed.
+A host that lists none never opens one (C-1, extension). -/
+def auth_press_once : Prop :=
+  ∀ (lim : Limits) (cfg : Config) (log : List (Turn lim)) (s : State lim), Run cfg log s →
+    ∀ pre (turn : Turn lim) post (r : Request lim), log = pre ++ turn :: post → turn.output.send = some r →
+      r.purpose ∈ cfg.purposes ∧ ∃ owner id a, turn.input = .effect owner id (.ask a) ∧
+        ∀ earlier ∈ pre, ∀ q, earlier.output.send = some q → ∀ owner' id' b,
+          earlier.input = .effect owner' id' (.ask b) → b.press.serial < a.press.serial
+
 /-- SECONDARY SPEC
 An ordinary request is served. In every reachable session without an open request, a live window with a new
 press that still counts, a listed purpose and a supported service gets its prompt. If the window and the
