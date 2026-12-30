@@ -721,6 +721,40 @@ private def prices (board : Board) : List (String × Bool) :=
     ("a button that is not protected keeps nothing",
       (go (Runtime.start program (cfg board false)).1 first).host.route.pressed.isNone) ]
 
+/-- Press and release with these stamps of the display, read together or `read` nanoseconds apart. -/
+private def stamps (board : Board) : List (String × Bool) :=
+  let click (first last : Option UInt32) (safe := true) (read : Nat := 0) : List Nat :=
+    let act (a : PointerAction) (gestureTimeMs : Option UInt32) : Act :=
+      .input (.native (.pointer {action := a,position := inside,gestureTimeMs}))
+    taps board [at' 0,point .enter,at' rest,act (.down 1) first,at' (rest+read),act (.up 1) last] safe
+  let limit : UInt32 := .ofNat (shallow.secureHold / 1000000)
+  -- The counter wraps during the hold, 1 ms after the press.
+  let edge : UInt32 := 0xffffffff
+  let state (acts : List Act) := (go (Runtime.start program (cfg board)).1 ([at' 0,point .enter,at' rest] ++ acts)).host.route
+  let at'' (a : PointerAction) (t : UInt32) : Act := .input (.native (.pointer {action := a,position := inside,gestureTimeMs := some t}))
+  [ ("11 s apart and read together is too long",click (some 500) (some 11500) == []),
+    ("9 s apart is a click",click (some 500) (some 9500) == [1]),
+    ("so is one millisecond before the limit",click (some 500) (some (500+limit-1)) == [1]),
+    ("at the limit it is none",click (some 500) (some (500+limit)) == []),
+    ("the counter wraps between: 11 s",click (some edge) (some (edge+11000)) == []),
+    ("the counter wraps between: 9 s",click (some edge) (some (edge+9000)) == [1]),
+    ("a clock that went back says nothing",click (some 11500) (some 500) == [1]),
+    ("then the time of the reading counts",click (some 11500) (some 500) (read := shallow.secureHold) == []),
+    -- Half a turn is the border between long and back.
+    ("almost half a turn is long",click (some 0) (some 0x7fffffff) == []),
+    ("half a turn is back",click (some 0) (some 0x80000000) == [1]),
+    ("no stamp on the press",click none (some 11500) == [1]),
+    ("no stamp on the release",click (some 500) none == [1]),
+    ("without a stamp the time of the reading counts",click none none (read := shallow.secureHold) == []),
+    ("a button that is not protected has no limit",click (some 500) (some 11500) false == [1]),
+    ("nothing is held afterwards",
+      (state [at'' (.down 1) 500]).grab.isSome && (state [at'' (.down 1) 500,at'' (.up 1) 11500]).grab.isNone),
+    ("the next press counts",taps board [at' 0,point .enter,at' rest,at'' (.down 1) 500,at'' (.up 1) 11500,
+      at' (3*rest),at'' (.down 1) 11600,at'' (.up 1) 11700] == [1]),
+    -- A limit of zero is no limit.
+    ("the rule itself, with a limit of zero",
+      !Grab.tooLong {shallow with secureHold := 0} (some 500) (some 11500) && Grab.tooLong shallow (some 500) (some 11500)) ]
+
 /-- The buttons have a gesture recognizer too. It says 10 more than the button. -/
 private def gestures (board : Board) : List (String × Bool) :=
   let run (kind : Gesture.Press.Kind) (safe : Bool) (acts : List Act) : List Nat :=
@@ -790,6 +824,7 @@ def suite : Suite where
                                      target := board.target} do
       bad := bad + (← expect s!"a delayed frame: {name}" ok)
     for (name,ok) in Guarded.prices board do bad := bad + (← expect s!"the message of a protected press: {name}" ok)
+    for (name,ok) in Guarded.stamps board do bad := bad + (← expect s!"the stamps of a protected press: {name}" ok)
     for (name,ok) in Guarded.gestures board do bad := bad + (← expect s!"a gesture on a protected button: {name}" ok)
     for (name,ok) in Guarded.during board ⟨2,by decide⟩ do bad := bad + (← expect s!"during a protected press: {name}" ok)
     return bad

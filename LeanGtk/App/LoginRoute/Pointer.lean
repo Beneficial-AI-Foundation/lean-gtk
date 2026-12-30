@@ -342,7 +342,7 @@ private theorem grasp_alike (same : s.Alike t) {c d : Grab.Context μ lim} (cont
     unfold takes
     rw [id,HitTarget.veil_part target (Grab.Press.of · p.gestureTimeMs) fun t => by rw [HitTarget.veil_cover,Grab.Press.of_cover]]
     split
-    · cases p : s.grab <;> cases q : t.grab <;> rw [p,q] at grabs <;>
+    · cases was : s.grab <;> cases old : t.grab <;> rw [was,old] at grabs <;>
         simp only [Option.map_none,Option.map_some,Option.some.injEq,reduceCtorEq] at grabs
       exact congrArg (fun h : Grab.Held μ lim => some {h with recipient := {h.recipient with press := some (.of y.target p.gestureTimeMs)}}) grabs
     · exact grabs

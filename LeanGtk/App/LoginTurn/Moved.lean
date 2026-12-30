@@ -486,7 +486,7 @@ private theorem delivery_turns (mute : cfg.Mute P Q) (ctx : Grab.Context μ lim)
         have second : Calm P Q f.state a := begin_calm mute first.views first.lone own.1 q
         have third : Calm P Q a.state g := advance_calm mute second.views second.lone i
         exact first.merge (second.merge (third.merge (notify_calm mute third.views third.lone own typed (fun ⟨_,_,_,no⟩ => (nomatch no)))))
-      have took : Grab.Holds (HitTarget.Every P) (takes cfg r p.gestureTimeMs s.grab) := by
+      have took : Grab.Holds (HitTarget.Every P) (takes cfg r sample.gestureTimeMs s.grab) := by
         unfold takes
         split
         · exact views.grab.keep own.1 _

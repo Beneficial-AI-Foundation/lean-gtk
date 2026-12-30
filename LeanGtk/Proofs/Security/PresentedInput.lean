@@ -432,8 +432,8 @@ private theorem held_short {μ : Type} {lim : Limits} {watch : Watch μ lim} {no
     (h : ∃ p, r.press = some p ∧ Grab.tooLong lim p.stamp stamp = false ∧ (∃ v, watch.screen = .shown v ∧ SecureAction.Stands v.root r.owner.id p) ∧
       ∃ time, watch.Pressed ⟨r.owner,b⟩ time p ∧ (0 < lim.secureHold → now < time + lim.secureHold)) :
     Spec.HeldShort watch now b r stamp := by
-  obtain ⟨p,kept,shown,_,⟨before,press,rest,seen,made,rfl,first,⟨t,mem,own,eq⟩,all⟩,soon⟩ := h
-  exact ⟨p,kept,shown,before,press,rest,seen,made,soon,first,⟨t,mem,own,by rw [eq]; rfl,by rw [eq]; rfl⟩,all⟩
+  obtain ⟨p,kept,near,shown,_,⟨before,press,rest,seen,made,rfl,first,⟨t,mem,own,eq⟩,all⟩,soon⟩ := h
+  exact ⟨p,kept,near,shown,before,press,rest,seen,made,soon,first,⟨t,mem,own,by rw [eq]; rfl,by rw [eq]; rfl⟩,all⟩
 
 /-- `Run.entryOf` finds the entry of the release, and `Watch.Holds.released` what the notices say there. -/
 theorem secure_hold_reachable : Spec.secure_hold_reachable := by

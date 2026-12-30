@@ -13,7 +13,8 @@
   thread does not. A `match` on every case of `LimitKind` needs one more. All other drivers answer `unavailable`. The host can learn why (`Grant.report`),
   the program cannot. It was tested with the real polkit 126 and the prompt of GNOME Shell 48.7. [What it promises, and how to use it](docs/authentication.md).
 * **Changed, protected buttons** (`secureDefault`, or named by `routing.secure`): a press that lasts 10 seconds is cancelled, and its
-  release sends nothing. The new `Limits.secureHold` sets the time. A press is also refused or cancelled if another layer lies over
+  release sends nothing. The new `Limits.secureHold` sets the time. On X11 and Wayland the time stamps of the display count too, so a
+  long press is also cancelled if the program was stuck meanwhile. A press is also refused or cancelled if another layer lies over
   any part of the button, even one that takes no input. So a badge over a corner of such a button now blocks it: put it inside
   the button. The click sends the message that the button had when it was pressed, also if the program has changed it since. If the
   visible text of the button changes during the press, the press is cancelled, so put a countdown beside the button and not in it.
