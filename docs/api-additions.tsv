@@ -20360,7 +20360,6 @@ LeanGtk.Spec.Security.PresentedInput	LeanGtk.Spec.Unpainted
 LeanGtk.Spec.Security.PresentedInput	LeanGtk.Spec.secure_unpainted
 LeanGtk.Tree.Composition	LeanGtk.Composition
 LeanGtk.Tree.Composition	LeanGtk.Composition.Bare
-LeanGtk.Tree.Composition	LeanGtk.Composition.area
 LeanGtk.Tree.Composition	LeanGtk.Composition.canvas
 LeanGtk.Tree.Composition	LeanGtk.Composition.live
 LeanGtk.Tree.Composition	LeanGtk.Composition.mk
@@ -20383,3 +20382,18 @@ LeanGtk.Tree.ToLayout	LeanGtk.LaidOut.drawn_id
 LeanGtk.Tree.Transition	LeanGtk.Transitions.State.compose
 LeanGtk.Tree.Transition	LeanGtk.Transitions.State.compose_canvas
 LeanGtk.Tree.Transition	LeanGtk.Transitions.State.compose_cover
+LeanGtk.Backend.X11.Hosted	LeanGtk.X11.Multi.Hosted
+LeanGtk.Backend.X11.Hosted	LeanGtk.X11.Multi.Hosted.ordinary
+LeanGtk.Backend.X11.Hosted	LeanGtk.X11.Multi.Hosted.restricted
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.Installation.negotiated_host
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.Iteration.complete_host
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.State.fixed
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.admitted_host
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.iteration_host
+LeanGtk.Backend.X11.Multi	LeanGtk.X11.Multi.step_host
+LeanGtk.Tree.Composition	LeanGtk.Composition.after
+LeanGtk.Tree.Composition	LeanGtk.PaintedTree.after
+LeanGtk.Tree.Composition	LeanGtk.PaintedTree.within
+LeanGtk.Tree.Composition	LeanGtk.PaintedTree.within_contains
+LeanGtk.Tree.Transition	LeanGtk.Transitions.State.Entering
+LeanGtk.Tree.Transition	LeanGtk.Transitions.State.compose_moving

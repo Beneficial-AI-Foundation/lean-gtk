@@ -82,7 +82,7 @@ private def give {μ : Type} (mode : Runtime.Mode μ) (p : Program Model μ Empt
 private def run {μ : Type} (face : Face lim) (mode : Runtime.Mode μ) (p : Program Model μ Empty Unit)
     (acts : List (Input μ Unit)) : Option (Trace μ) := do
   let cfg : Runtime.Config μ lim :=
-    {context := {fonts := .single face,constraints := .tight ⟨280,120⟩},target := {w := 280,h := 120}
+    {context := {fonts := .single face,constraints := .tight ⟨280,160⟩},target := {w := 280,h := 160}
      host.routing.secure := fun id => id.kind == .button}
   let (m,_) ← (History.launch none p cfg mode true).toOption
   acts.foldlM (give mode p) ⟨m,[],0⟩

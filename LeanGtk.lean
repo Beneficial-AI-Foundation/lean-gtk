@@ -674,6 +674,7 @@ import LeanGtk.Backend.X11.Scoped
 import LeanGtk.Backend.X11.FrameHistory
 import LeanGtk.Backend.X11.PortalHistory
 import LeanGtk.Backend.X11.SingleHistory
+import LeanGtk.Backend.X11.Hosted
 import LeanGtk.Backend.X11.HandoffHistory
 import LeanGtk.Backend.X11.AuthorizedHistory
 import LeanGtk.Driver.WriteHistory
