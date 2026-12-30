@@ -118,6 +118,13 @@ theorem mem_ofTree (root : LaidOut μ lim) (accept : Retained μ → Bool) (id :
   · rintro ⟨t, ht, he⟩
     exact ⟨entry accept t, List.mem_map.mpr ⟨t, ht, rfl⟩, by simpa [entry, and_assoc] using he⟩
 
+/-- The composition of the picture has no part in the order of the focus. -/
+theorem ofTree_drawn (root : LaidOut μ lim) (c : Option Composition) (accept : Retained μ → Bool) :
+    ofTree {root with composition := c} accept = ofTree root accept := by
+  obtain ⟨rest,one,two⟩ := A11y.nodes_drawn root c
+  rw [ofTree,ofTree,nodes,nodes,one,two]
+  rfl
+
 /-- A scope has one entry for each node of its tree, and the order of the focus has at most as many stops. -/
 theorem ofTree_size (root : LaidOut μ lim) (accept : Retained μ → Bool) :
     (ofTree root accept).entries.length = (nodes root).length ∧

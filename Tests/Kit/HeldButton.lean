@@ -68,6 +68,10 @@ inductive Face where
   | follows (text : String) (tap : Nat)
   /-- The button "Pay 5", and beside it a layer that moves away for five seconds when `moves` follows. -/
   | still | moves
+  /-- Another stock button touches the button. It says 9. -/
+  | pair
+  /-- The button moves 10 pixels to the right for two seconds when `slid` follows. -/
+  | home | slid
   deriving DecidableEq
 
 /-- What the user or the system does. The pointer is always at half the height of the window. -/
@@ -114,6 +118,8 @@ structure Story where
   /-- The host has a recognizer for a double tap on the buttons. It says 30. -/
   double : Bool := false
   needs : List Need := []
+  /-- The looks of the buttons change with an animation. -/
+  motion : Bool := false
 
 /-- What a loop made of a story: the messages, and when it let go of a button, each with its time. -/
 structure Played where
@@ -171,6 +177,10 @@ def view {μ : Type} (say : Nat → μ) (f : Face) : View μ :=
   | .still | .moves => ZStack do
       HStack (spacing := 0) do button; half "nobody" View.Spacer
       layer 10 60 |>.offset ⟨if f == .moves then 34 else 20,0⟩ |>.id "slide" |>.animation slow (value := decide (f = .moves))
+  | .pair => HStack (spacing := 0) do button; half "other" (Button "" (say 9))
+  | .home | .slid => ZStack do
+      button |>.offset ⟨if f == .slid then -10 else -20,0⟩ |>.id "place"
+        |>.animation (.linear (2000*ms)) (value := decide (f = .slid))
   | .over | .aside => ZStack do
       HStack (spacing := 0) do button; half "nobody" View.Spacer
       layer 80 60 |>.offset ⟨if f == .aside then 40 else 0,0⟩ |>.id "slide" |>.animation slow (value := decide (f = .aside))
@@ -300,26 +310,42 @@ def moving : List Story :=
     press "a layer that was always under the button" [(0,.under)] pressed [1] ]
 
 /-- What is painted on the button counts, also if no frame of the tree is over it. A protected button counts as shown
-only while it and everything around it is fully opaque. A gap beside its harmless twin. -/
+only while it and everything around it is fully opaque. Each refused story stands beside a harmless twin. -/
 def painted : List Story :=
-  let gap := fun (s : Story) (today : List Nat) => {s with today := some today}
   let during := fun name (faces : List (Nat × Face)) taps => held name (4000*ms) taps faces
-  [ gap (during "accents without a letter come over the button" [(3000*ms,.ink)] []) [1],
-    gap (held "they are there before the press" (1050*ms) [] [(200*ms,.ink)]) [1],
+  [ during "accents without a letter come over the button" [(3000*ms,.ink)] [],
+    held "they are there before the press" (1050*ms) [] [(200*ms,.ink)],
     during "a text beside the button with room" [(3000*ms,.words)] [1],
     held "it is there before the press" (1050*ms) [1] [(200*ms,.words)],
-    gap (press "a layer over the button still fades out" [(0,.curtain),(200*ms,.opened)] pressed []) [1],
-    gap (during "a layer under the button fades out over it" [(0,.under),(3000*ms,.opened)] []) [1],
-    gap (during "a layer beside the button leaves across it" [(0,.crossing),(1500*ms,.opened)] []) [1],
+    press "a layer over the button still fades out" [(0,.curtain),(200*ms,.opened)] pressed [],
+    during "a layer under the button fades out over it" [(0,.under),(3000*ms,.opened)] [],
+    during "a layer beside the button leaves across it" [(0,.crossing),(1500*ms,.opened)] [],
     during "a layer beside the button fades out" [(0,.fading),(3000*ms,.opened)] [1],
     press "it still fades out at the press" [(0,.fading),(200*ms,.opened)] pressed [1],
-    gap (during "the button becomes half transparent" [(3000*ms,.pale)] []) [1],
-    gap (during "everything becomes half transparent" [(3000*ms,.dimmed)] []) [1],
-    gap (press "the button is half transparent at the press" [(200*ms,.pale)] pressed []) [1],
-    gap (press "the button still fades in" [(0,.absent),(200*ms,.arriving)] (3000*ms) []) [1],
+    during "the button becomes half transparent" [(3000*ms,.pale)] [],
+    during "everything becomes half transparent" [(3000*ms,.dimmed)] [],
+    press "the button is half transparent at the press" [(200*ms,.pale)] pressed [],
+    press "the button still fades in" [(0,.absent),(200*ms,.arriving)] (3000*ms) [],
     -- It is opaque at 5.2 s. The rest begins there.
-    gap (press "it has faded in, too late for a rest" [(0,.absent),(200*ms,.arriving)] (5500*ms) []) [1],
+    press "it has faded in, too late for a rest" [(0,.absent),(200*ms,.arriving)] (5500*ms) [],
     press "it has faded in, and the rest is over" [(0,.absent),(200*ms,.arriving)] (5800*ms) [1] ]
+
+/-- Presses that must count although much is painted: the button's own focus ring and looks with their animation, a button
+beside it that has the focus ring, and a button that has moved. -/
+def good : List Story :=
+  let moved := fun name (at_ : Nat) taps => press name [(0,.home),(2000*ms,.slid)] at_ taps
+  let twice : List (Nat × Act) := [(100*ms,.enter),(pressed,.down),(1050*ms,.up),(1700*ms,.down),(1750*ms,.up)]
+  [ {held "the looks change with an animation" (1050*ms) [1] with motion := true},
+    {held "also in a long press" (5000*ms) [1] with motion := true},
+    {held "the focused button is pressed again" 0 [1,1] with acts := twice},
+    {held "and with an animation of the focus ring" 0 [1,1] with acts := twice,motion := true},
+    {held "a button that touches another one with the focus" 0 [9,1] [(0,.pair)] with
+      acts := [(100*ms,.enter),(200*ms,.move 60),(pressed,.down),(1050*ms,.up),(1200*ms,.move 20),(2000*ms,.down),(2050*ms,.up)]
+      motion := true},
+    moved "before the button moves" pressed [1],
+    moved "while the button moves under the pointer" (3000*ms) [1],
+    held "it moves while it is held" (5000*ms) [1] [(0,.home),(2000*ms,.slid)],
+    moved "after the button has moved" (5000*ms) [1] ]
 
 /-- The hold is too long by the time of the reading or by the stamps of the device. -/
 def stamps : List Story :=
@@ -407,7 +433,7 @@ def message : List Story :=
     twice "only the message changes between the taps" [(1100*ms,.label "Pay 5" 50)] [30] ]
 
 /-- All stories that are played today. -/
-def stories : List Story := time ++ cover ++ moving ++ painted ++ stamps ++ ways ++ message
+def stories : List Story := time ++ cover ++ moving ++ painted ++ good ++ stamps ++ ways ++ message
 
 /-- Plays stories, and prints what differs. -/
 def checks (loop : String) (can : List Need) (play : Story → Except String Played) (stories : List Story := stories) :

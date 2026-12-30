@@ -54,7 +54,8 @@ structure NodeId where
   deriving DecidableEq, Repr, Inhabited
 
 /-- The default button of an alert always requires a secure press (H-8).
-Only a button can carry this reserved identity. Stateful containers may
+It has to be shown whole and fully opaque for the time of the rest: a button that is always translucent, or in a
+translucent view, can never be pressed (`docs/publications.md` §8). Only a button can carry this reserved identity. Stateful containers may
 independently use any tag without affecting their descendants. -/
 def NodeId.secureDefault (id : NodeId) : Bool :=
   id.kind == .button && id.stateTag == some "LeanGtk.Alert.default"

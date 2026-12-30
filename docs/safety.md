@@ -67,6 +67,14 @@ The reasons, and what protects you meanwhile, are in
     visible text ends the press with its gesture and drag (`secure_change_ends`), and that the press was
     shorter than `Limits.secureHold` (10 s) with no published view over a part of the button
     (`secure_hold_reachable`, `native_secure_hold`).
+    A view that enters, leaves or fades on or around the button makes it wait: when the transition is over, the full rest
+    begins. A button that is always translucent can never be pressed. Leave room around a protected button: ink of a
+    neighbouring text that reaches it blocks it as long as it is there. The usual 8 pixels are enough for the stock fonts; borders and focus rings
+    of the stock widgets stay inside their frames. [The rules](publications.md#covers-and-long-presses). Proved is that at each
+    publication nothing is painted over the button (`secure_unpainted`), and that every tree on a screen has its picture
+    (`screen_composed`). That nothing is drawn between two publications was found by reading.
+    In a protected view that is not a button (a stack with a tap), a press on a child without a handler is refused,
+    because `SecureAction.candidate` asks only the frontmost layer. That is on the safe side and stays.
   * V-9 and A-5, rest when idle: a hidden Wayland window still draws.
   * B-1, B-6, B-7: some readers of display and desktop messages; Wayland input; the macOS pasteboard.
     For RandR the first pending request expecting a reply fixes the operation and

@@ -152,8 +152,8 @@ private theorem draws_window {μ : Type} {lim : Limits} {mode : Runtime.Mode μ}
   unfold Runtime.State.bounded
   dsimp only
   split
-  · exact records_le (Runtime.guardRoot_worded _ few) (by
-      rw [Nested.nodes_congr (t := Runtime.guardRoot s.chrome (a.frame (s.framed w)).layout.root)
+  · exact records_le (Runtime.guardRoot_worded _ _ few) (by
+      rw [Nested.nodes_congr (t := Runtime.guardRoot s.chrome (a.frame (s.framed w)).layout.root _)
         (u := (a.frame (s.framed w)).layout.root) rfl]
       exact nodes)
   · exact records_le few nodes

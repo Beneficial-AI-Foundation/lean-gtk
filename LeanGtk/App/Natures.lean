@@ -32,7 +32,7 @@ theorem Runtime.DrawsWindow.natures {s : State Unit μ lim} {w : WindowSpec μ} 
   have whole := State.prepare_each made views.2
   dsimp only [State.bounded]
   split
-  · exact guardRoot_each _ whole
+  · exact guardRoot_each _ _ whole
   · exact whole
 
 namespace Windows.History

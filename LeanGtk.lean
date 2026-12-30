@@ -258,6 +258,7 @@ import LeanGtk.Proofs.Stability.ListBounds
 import LeanGtk.Spec.Stability.WaylandDisplayBounds
 import LeanGtk.Proofs.Stability.WaylandDisplayBounds
 import LeanGtk.Graphics.Png.Fuel
+import LeanGtk.Graphics.Spares
 import LeanGtk.App.Login.Secret
 import LeanGtk.App.Login
 import LeanGtk.Spec.Stability.RecursionAudio
@@ -882,6 +883,7 @@ import LeanGtk.Spec.Privacy.EmbeddedFootprint
 import LeanGtk.Proofs.Privacy.EmbeddedFootprint
 import LeanGtk.Event.KeyState
 import LeanGtk.Tree.PixelStore
+import LeanGtk.Tree.Composition
 import LeanGtk.Widgets.TileCache
 import LeanGtk.Widgets.TiledCanvas
 import LeanGtk.Widgets.Lazy
@@ -1115,10 +1117,12 @@ import LeanGtk.Proofs.Security.PresentedInput
 import LeanGtk.Spec.Security.PresentedGrab
 import LeanGtk.Proofs.Security.PresentedGrab
 import LeanGtk.Proofs.Security.ScopedLedger
+import LeanGtk.Proofs.Security.PaintedScreen
 import LeanGtk.Spec.Correctness.EditorRenewed
 import LeanGtk.Spec.Correctness.RestrictedRuntime
 import LeanGtk.Spec.Correctness.ScopedEditor
 import LeanGtk.Spec.Security.ScopedLedger
+import LeanGtk.Spec.Security.PaintedScreen
 
 /-!
 # lean-gtk umbrella module

@@ -94,7 +94,7 @@ private theorem rested_start {σ μ : Type} {lim : Limits} {s : Runtime.State σ
   change SecureAction.permit (SecureAction.observe (SecureAction.replay watch.seen) press.ctx press.time
     press.point) press.ctx s.host.clock.now r.target place.position = true at permitted
   rw [step] at permitted
-  obtain ⟨o,pre,first,rest,dwell,id,⟨_,t,_,_,_,_,_,_,found,live⟩,split',delay,all⟩ :=
+  obtain ⟨o,pre,first,rest,dwell,id,⟨_,t,_,_,_,_,_,_,found,live,_⟩,split',delay,all⟩ :=
     secure_press_start _ _ _ _ _ permitted
   have it : o = r.owner := by
     rw [found,← id] at live

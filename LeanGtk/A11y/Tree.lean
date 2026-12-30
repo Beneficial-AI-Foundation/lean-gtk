@@ -148,6 +148,21 @@ def Tree.lookup (tree : Tree) (id : NodeId) : Option Entry :=
   | [e] => some e
   | _ => none
 
+/-! ## No entry depends on the composition of the picture -/
+
+/-- A composition at the root changes no other view of the traversal. -/
+theorem nodes_drawn (t : LaidOut μ lim) (c : Option Composition) :
+    ∃ rest, nodes t = t :: rest ∧ nodes {t with composition := c} = {t with composition := c} :: rest := by
+  refine ⟨_,by rw [nodes_eq,preorder],?_⟩
+  rw [nodes_eq,preorder]
+
+/-- The accessible tree of a picture that is drawn is that of its layout. -/
+theorem derive_drawn (t : LaidOut μ lim) (c : Option Composition) (focus : Option NodeId) (policy : Policy μ) :
+    derive {t with composition := c} focus policy = derive t focus policy := by
+  obtain ⟨rest,one,two⟩ := nodes_drawn t c
+  rw [derive,derive,one,two]
+  rfl
+
 /-! ## No entry depends on a private text (review/PLAN.md §4b) -/
 
 private theorem preorder_cover (g : String → String) (t : LaidOut μ lim) :

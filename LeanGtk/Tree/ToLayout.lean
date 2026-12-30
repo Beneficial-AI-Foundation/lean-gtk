@@ -3,6 +3,7 @@ import LeanGtk.Tree.Field
 import LeanGtk.Style.Typography
 import LeanGtk.Tree.Env
 import LeanGtk.Tree.Cover
+import LeanGtk.Tree.Composition
 import LeanGtk.Layout.TextLeaf
 import LeanGtk.Layout.Overlay
 import LeanGtk.Layout.Target
@@ -81,6 +82,9 @@ structure LaidOut (μ : Type) (lim : Limits) where
   paragraph : Option (Paragraph lim)
   textOrigin : Point
   children : Array (LaidOut μ lim)
+  /-- The picture that was drawn with this tree. A window puts it at the root of every view that it shows, so that the
+  router of the pointer judges by what is really painted. Layout leaves it out. -/
+  composition : Option Composition := none
 
 /-- The already resolved identity, including any duplicate-key fallback. -/
 def LaidOut.id (t : LaidOut μ lim) : NodeId := t.source.id
@@ -408,7 +412,7 @@ def attach (t : MeasuredTree μ lim) (box : Box) (origin : Point)
   for child in t.children.attach, p in box.children do
     let next ← attach child.val p.box (child.val.displace (origin + p.origin)) clip
     children := children.push next
-  return ⟨t.source,t.env,t.style,box,origin,clip,paragraph,origin + offset,children⟩
+  return ⟨t.source,t.env,t.style,box,origin,clip,paragraph,origin + offset,children,none⟩
 termination_by sizeOf t
 decreasing_by
   have h := Array.sizeOf_lt_of_mem child.property
@@ -790,6 +794,19 @@ variable (g : String → String) (t : LaidOut μ lim)
 @[simp] theorem LaidOut.cover_clip : (t.cover g).clip = t.clip := by rw [LaidOut.cover_eq]
 @[simp] theorem LaidOut.cover_textOrigin : (t.cover g).textOrigin = t.textOrigin := by rw [LaidOut.cover_eq]
 @[simp] theorem LaidOut.cover_paragraph : (t.cover g).paragraph = t.paragraph := by rw [LaidOut.cover_eq]
+/-- A composition changes no path and no identity. -/
+theorem LaidOut.drawn_id (c : Option Composition) (path : List Nat) :
+    (({t with composition := c} : LaidOut μ lim).locate path).map LaidOut.id = (t.locate path).map LaidOut.id := by
+  cases path <;> rfl
+/-- A composition adds no view. -/
+theorem LaidOut.drawn_depth (c : Option Composition) :
+    Nested.depth ({t with composition := c} : LaidOut μ lim) = Nested.depth t ∧
+      Nested.nodes ({t with composition := c} : LaidOut μ lim) = Nested.nodes t :=
+  ⟨Nested.depth_congr rfl,Nested.nodes_congr rfl⟩
+/-- The composition of a view has no private text. -/
+theorem LaidOut.cover_drawn (c : Option Composition) : ({t with composition := c} : LaidOut μ lim).cover g = {t.cover g with composition := c} := by
+  rw [LaidOut.cover_eq,LaidOut.cover_eq]
+@[simp] theorem LaidOut.cover_composition : (t.cover g).composition = t.composition := by rw [LaidOut.cover_eq]
 @[simp] theorem LaidOut.cover_frame : (t.cover g).frame = t.frame := by simp [LaidOut.frame]
 @[simp] theorem LaidOut.cover_visibleFrame : (t.cover g).visibleFrame = t.visibleFrame := by
   simp [LaidOut.visibleFrame]
@@ -956,6 +973,11 @@ theorem LaidOut.Worded.node {t : LaidOut μ lim} (own : ∀ p, t.paragraph = som
 /-- A child of such a tree is such a tree. -/
 theorem LaidOut.Worded.child {t c : LaidOut μ lim} (h : t.Worded) (mem : c ∈ t.children) : c.Worded :=
   fun u part => h u (part.up (Array.mem_toList_iff.mpr mem))
+
+/-- A composition changes no text. -/
+theorem LaidOut.Worded.drawn {t : LaidOut μ lim} (few : t.Worded) (c : Option Composition) :
+    ({t with composition := c} : LaidOut μ lim).Worded :=
+  .node (fun p eq => few t .self p eq) fun _ mem => few.child mem
 
 namespace MeasuredTree
 

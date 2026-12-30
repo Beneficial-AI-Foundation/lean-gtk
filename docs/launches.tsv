@@ -120,6 +120,7 @@ scoped_secure_press_reachable	scoped profile
 scoped_secure_release_reachable	scoped profile
 scoped_serial_unique	scoped profile
 scoped_transport	scoped profile x11-scoped x11-turns
+screen_composed	ordinary-or-class profile x11-ordinary x11-profile x11-kept x11-turns one-window-native
 screen_text_bounded	ordinary-or-class profile one-window
 screen_text_bounded_hosts	ordinary-or-class profile x11-recorded
 secure_hold_reachable	ordinary-or-class profile

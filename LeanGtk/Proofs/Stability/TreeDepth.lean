@@ -77,8 +77,8 @@ private theorem draws_window {μ : Type} {lim : Limits} {mode : Runtime.Mode μ}
   unfold PictureFits Runtime.State.bounded
   dsimp only
   split
-  · exact ⟨Nested.depth_congr (t := content.root) (u := Runtime.guardRoot s.chrome content.root) rfl ▸ fits.1,
-      Nested.nodes_congr (t := content.root) (u := Runtime.guardRoot s.chrome content.root) rfl ▸ fits.2.1,
+  · exact ⟨Nested.depth_congr (t := content.root) (u := Runtime.guardRoot s.chrome content.root _) rfl ▸ fits.1,
+      Nested.nodes_congr (t := content.root) (u := Runtime.guardRoot s.chrome content.root _) rfl ▸ fits.2.1,
       fits.2.2⟩
   · exact fits
 

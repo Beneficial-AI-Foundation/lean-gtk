@@ -121,6 +121,11 @@ def MeasuredTree.Each (R : Nature μ → Prop) (t : MeasuredTree μ lim) : Prop 
 def LaidOut.Each (R : Nature μ → Prop) (t : LaidOut μ lim) : Prop :=
   Nested.Every (fun u => u.source.Each R) t
 
+/-- A composition changes the nature of no view. -/
+theorem LaidOut.Each.drawn {t : LaidOut μ lim} (h : t.Each R) (c : Option Composition) :
+    ({t with composition := c} : LaidOut μ lim).Each R :=
+  .node (P := fun u : LaidOut μ lim => u.source.Each R) h.own fun _ mem => h.kid mem
+
 /-- Another state and other colours at the root change the nature of no view. -/
 theorem Retained.Each.root {r s : Retained μ} (h : r.Each R) (same : s.nature = r.nature)
     (children : s.children = r.children) : s.Each R :=

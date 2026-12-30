@@ -585,9 +585,9 @@ private def Run.readers {l : Limits} (r : Run l) (n : Nat) : Check (Run l) := do
 /-- A window with the keyboard, on a compositor with a clipboard. -/
 private def boot {l : Limits} (fonts : LayoutFonts l) (texts : Texts := {long := ""})
     (p : Program Model Msg String Unit := program texts) (host : Host.Config Msg l := {}) (devices : UInt32 := 2)
-    (width height : Nat := 32) (more : List (UInt32 × String) := []) : Check (Run l) := do
+    (width height : Nat := 32) (more : List (UInt32 × String) := []) (motion := false) : Check (Run l) := do
   let cfg : Config Msg l := {
-    backend := {fonts,width,height,controlMotion := false,host}
+    backend := {fonts,width,height,controlMotion := motion,host}
     path := "/tmp/wayland-test",poolBudget := 8*width*height}
   let s ← (start p cfg).mapError toString
   let r ← Run.go {s}
@@ -1066,7 +1066,7 @@ private def Held.play (fonts : LayoutFonts lim) (story : Kit.HeldButton.Story) :
     secure := Kit.HeldButton.secure,recognizers := Kit.HeldButton.recognizers story
     onGesture := fun _ _ => Kit.HeldButton.recognized (fun n => .heard (toString n)) story}}
   let mut r ← boot fonts (p := Held.program story) (host := host) (devices := 3) (width := 80) (height := 60)
-    (more := [(46,"wp_viewporter"),(47,"wp_fractional_scale_manager_v1")])
+    (more := [(46,"wp_viewporter"),(47,"wp_fractional_scale_manager_v1")]) (motion := story.motion)
   -- A window that gets the keyboard later does not have it at first.
   if (story.acts.find? fun a => a.2 matches .focus _).any (·.2 == .focus true) then
     r ← r.show (← packet (← r.id "wl_keyboard") 2 [.uint,.object false] [.uint 3,.object (← r.id "wl_surface")])

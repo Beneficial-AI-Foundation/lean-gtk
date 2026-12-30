@@ -48,6 +48,18 @@ def candidate (ctx : Grab.Context μ lim) (point : Option Point) : Option Lifecy
         Lifecycle.owner? ctx.session t.id
       else none
 
+/-- The picture that was drawn with this tree shows the whole view (`Composition.shows`): it and everything around it is opaque
+and in its place, and nothing that is painted later touches its frame, also no text that leaves the frame of its own view and
+no view that is just leaving. A tree without a picture was not drawn by a window. For it only the frames count. No router of a run gets such a tree
+(`Spec.screen_composed`). -/
+def Pictured (root : LaidOut μ lim) (id : NodeId) : Prop := root.composition.all (·.shows id) = true
+
+instance (root : LaidOut μ lim) (id : NodeId) : Decidable (Pictured root id) := inferInstanceAs (Decidable (_ = _))
+
+/-- The view on which the pointer rests: the frontmost one at this place, if the picture shows it. -/
+def rests (ctx : Grab.Context μ lim) (point : Option Point) : Option Lifecycle.Owner :=
+  (candidate ctx point).filter fun o => decide (Pictured ctx.root o.id)
+
 /-- A layer that is drawn at all. -/
 private def drawn (t : LaidOut μ lim) : Bool :=
   !t.style.hidden && !t.source.props.hidden && t.source.props.opacity != 0
@@ -66,19 +78,22 @@ def overlaps (r : Rect) (t : HitTarget μ lim) : Bool :=
 
 /-- The view with this identity is in the tree once, and no other layer lies over any part of it. A layer
 counts if it is painted later and `covers` some place of the visible frame, whether it takes input or not.
-What is inside the view belongs to it and does not count. -/
+What is inside the view belongs to it and does not count. Besides, the picture on the screen shows the whole view
+(`Pictured`). -/
 def Uncovered (root : LaidOut μ lim) (id : NodeId) : Prop :=
-  ∃ before t after, HitTarget.paintOrder root = before ++ t :: after ∧ t.id = id ∧
+  (∃ before t after, HitTarget.paintOrder root = before ++ t :: after ∧ t.id = id ∧
     (∀ x ∈ before ++ after, x.id ≠ id) ∧
     ∀ x ∈ after, (∃ a ∈ x.ancestors, a.id = id) ∨
-      ∀ p, t.node.visibleFrame.contains p → covers p x = false
+      ∀ p, t.node.visibleFrame.contains p → covers p x = false) ∧
+  Pictured root id
 
-/-- The check of `Uncovered`, in one pass over the layers. -/
+/-- The check of `Uncovered`, in one pass over the layers and one over the picture. -/
 def clear (root : LaidOut μ lim) (id : NodeId) : Bool :=
   let layers := HitTarget.frontToBack root
   layers.countP (·.id == id) == 1 &&
-    (layers.find? (·.id == id)).any fun t => (layers.takeWhile (·.id != id)).all fun x =>
-      x.ancestors.any (·.id == id) || !overlaps t.node.visibleFrame x
+    ((layers.find? (·.id == id)).any fun t => (layers.takeWhile (·.id != id)).all fun x =>
+      x.ancestors.any (·.id == id) || !overlaps t.node.visibleFrame x) &&
+    decide (Pictured root id)
 
 private theorem visible_split (p : Point) (t : LaidOut μ lim) (r : Rect) :
     ((clipped r t).contains p ∧ drawn t = true) ↔ (r.contains p ∧ visible p t = true) := by
@@ -128,6 +143,9 @@ theorem clear_iff (root : LaidOut μ lim) (id : NodeId) :
   have order : HitTarget.paintOrder root = (HitTarget.frontToBack root).reverse := by
     rw [HitTarget.frontToBack_eq,List.reverse_reverse]
   unfold clear Uncovered
+  dsimp only
+  rw [Bool.and_eq_true,decide_eq_true_eq]
+  refine and_congr_left fun _ => ?_
   rw [order]
   generalize HitTarget.frontToBack root = layers
   have none (xs : List (HitTarget μ lim)) (no : ∀ x ∈ xs, x.id ≠ id) :
@@ -198,7 +216,7 @@ structure State where
 
 /-- A gap, replacement, or clock regression restarts the qualifying interval. -/
 def observe (s : State) (ctx : Grab.Context μ lim) (time : Nat) (point : Option Point) : State :=
-  match candidate ctx point with
+  match rests ctx point with
   | none => ⟨time,none⟩
   | some o =>
     match s.dwell with
@@ -291,6 +309,9 @@ theorem sinceReset_suffix (xs : List (Observation μ lim)) :
     rfl
   | reset => exact ⟨xs ++ [.reset],by simp [sinceReset],.inr ⟨xs,rfl⟩⟩
 
+private theorem pictured_same {a b : LaidOut μ lim} (same : a.composition = b.composition) (id : NodeId) :
+    decide (Pictured a id) = decide (Pictured b id) := decide_eq_decide.mpr (by simp only [Pictured,same])
+
 /-- Whether something lies over a view does not depend on a private text (review/PLAN.md §4b). -/
 theorem clear_cover (g : String → String) (root : LaidOut μ lim) (id : NodeId) : clear (root.cover g) id = clear root id := by
   have name (t : HitTarget μ lim) : (t.cover g).id = t.id := LaidOut.cover_id ..
@@ -301,7 +322,7 @@ theorem clear_cover (g : String → String) (root : LaidOut μ lim) (id : NodeId
       simp only [clipped,LaidOut.cover_box,LaidOut.cover_frame,LaidOut.cover_clip]
     simp only [overlaps,HitTarget.cover,← List.map_cons (f := LaidOut.cover g),List.all_map,List.foldl_map,
       Function.comp_def,drawn_same,clipped_same,LaidOut.cover_frame]
-  simp only [clear,HitTarget.frontToBack_cover,List.countP_map,List.find?_map,List.takeWhile_map,Function.comp_def,name,
+  simp only [clear,pictured_same (root.cover_composition g),HitTarget.frontToBack_cover,List.countP_map,List.find?_map,List.takeWhile_map,Function.comp_def,name,
     Option.any_map,List.all_map,area]
   simp only [HitTarget.cover,List.any_map,Function.comp_def,LaidOut.cover_id,LaidOut.cover_visibleFrame]
 
@@ -327,6 +348,14 @@ theorem candidate_same {g : String → String} {a b : Grab.Context μ lim} (root
           List.countP_map,Function.comp_def]
     rw [one a accept,one b rfl,root]
     simp only [candidate,accept,session.owner]
+
+/-- Where the pointer rests does not depend on a private text. -/
+theorem rests_same {g : String → String} {a b : Grab.Context μ lim} (root : a.root.cover g = b.root.cover g)
+    (session : a.session.Same b.session) (accept : a.accept = b.accept)
+    (blind : ∀ r, b.accept (r.cover g) = b.accept r) (p : Option Point) : rests a p = rests b p := by
+  have drawn : a.root.composition = b.root.composition := by
+    rw [← LaidOut.cover_composition g a.root,root,LaidOut.cover_composition]
+  simp only [rests,candidate_same root session accept blind,pictured_same drawn]
 
 /-- A press on a protected view is permitted or not, whatever the private texts are. -/
 theorem permit_same {g : String → String} {a b : Grab.Context μ lim} (root : a.root.cover g = b.root.cover g)

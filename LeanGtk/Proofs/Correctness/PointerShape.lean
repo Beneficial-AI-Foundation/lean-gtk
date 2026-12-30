@@ -125,10 +125,10 @@ theorem pointer_shape_arrow : Spec.pointer_shape_arrow := by
           · rfl
       rw [over]
       split <;> rfl
-    refine ⟨silent,fun chrome content eq strip => silent fun n hit => ?_⟩
+    refine ⟨silent,fun chrome content bars eq strip => silent fun n hit => ?_⟩
     have : front = none := by
       subst eq
-      exact guardRoot_strip chrome content p _ strip
+      exact guardRoot_strip chrome content bars p _ strip
     rw [this] at hit
     cases hit
 

@@ -9,7 +9,7 @@ open SecureAction
 variable {μ : Type} {lim : Limits}
 
 private theorem geometry {x : Sample μ lim} {o : Lifecycle.Owner}
-    (h : candidate x.ctx x.point = some o) : Spec.SecureAt x o := by
+    (h : candidate x.ctx x.point = some o) (shown : Pictured x.ctx.root o.id) : Spec.SecureAt x o := by
   unfold candidate at h
   split at h
   · contradiction
@@ -29,7 +29,7 @@ private theorem geometry {x : Sample μ lim} {o : Lifecycle.Owner}
           · cases h; rfl
           · contradiction
         refine ⟨p,t,b.reverse,a.reverse,hp,?_,
-          (HitTarget.accepts_iff _ _ _).mp accepts.1.1,?_,id,h⟩
+          (HitTarget.accepts_iff _ _ _).mp accepts.1.1,?_,id,h,shown⟩
         · simpa using congrArg List.reverse e
         · intro later hl
           simpa using hb later (List.mem_reverse.mp hl)
@@ -53,7 +53,8 @@ private theorem recorded (rev : List (Sample μ lim)) (o : Lifecycle.Owner) (sta
     split at h
     · contradiction
     next current hc =>
-      have ok := geometry (x := z) hc
+      have both := Option.filter_eq_some_iff.mp hc
+      have ok := geometry (x := z) both.1 (of_decide_eq_true both.2)
       have fresh : ∃ (pre : List (Sample μ lim)) (first : Sample μ lim) (rest : List (Sample μ lim)),
           rev.reverse ++ [z] = pre ++ first :: rest ∧ first.time = z.time ∧
           ∀ x ∈ first :: rest, Spec.SecureAt x current ∧ z.time ≤ x.time ∧ x.time ≤ z.time :=
@@ -89,11 +90,12 @@ theorem secure_press_start (xs : List (Sample μ lim)) (ctx : Grab.Context μ li
   · contradiction
   next o start hs =>
     simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at ok
-    obtain ⟨⟨⟨⟨⟨le,delay⟩,id⟩,_⟩,hit⟩,_⟩ := ok
+    obtain ⟨⟨⟨⟨⟨le,delay⟩,id⟩,_⟩,hit⟩,over⟩ := ok
+    have shown : Pictured ctx.root o.id := id ▸ ((clear_iff ..).mp over).2
     have hh := recorded xs.reverse o start (by simpa using hs)
     rw [List.reverse_reverse] at hh
     obtain ⟨pre,first,rest,split,rfl,all⟩ := hh
-    refine ⟨o,pre,first,rest,hs,id,geometry hit,split,delay,?_⟩
+    refine ⟨o,pre,first,rest,hs,id,geometry hit shown,split,delay,?_⟩
     intro x hx
     obtain ⟨atX,a,b⟩ := all x hx
     exact ⟨atX,a,Nat.le_trans b le⟩
@@ -114,9 +116,9 @@ theorem secure_replacement : Spec.secure_replacement := by
   apply Bool.eq_false_iff.mpr
   intro hp
   simp only [permit,h,Bool.and_eq_true,beq_iff_eq] at hp
-  obtain ⟨⟨⟨⟨_,id⟩,_⟩,hit⟩,_⟩ := hp
-  obtain ⟨_,t,_,_,_,_,_,_,tid,live⟩ :=
-    geometry (x := ⟨ctx,time,some p⟩) hit
+  obtain ⟨⟨⟨⟨_,id⟩,_⟩,hit⟩,over⟩ := hp
+  obtain ⟨_,t,_,_,_,_,_,_,tid,live,_⟩ :=
+    geometry (x := ⟨ctx,time,some p⟩) hit (id ▸ ((clear_iff ..).mp over).2)
   exact changed (by rw [id,← tid]; exact live)
 
 end LeanGtk.Proofs
