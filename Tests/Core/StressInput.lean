@@ -1,3 +1,4 @@
+import LeanGtk.App.Route
 import LeanGtk.Audio.Clip
 import LeanGtk.Audio.Voices
 import LeanGtk.Audio.Wav
@@ -174,7 +175,13 @@ private def display : List Entry := [
   ("display, lines of a copied text",100000,3000000,fun n =>
     return (Win.Clipboard.bytes (String.ofList (List.replicate n '\n'))).size == 4 * n)]
 
+private def app : List Entry := [
+  ("app, shortcuts of a program",100000,1000000,fun n =>
+    let keys := List.replicate n (⟨{key := .character 'a'},0,.window,true,false⟩ : Shortcut.Binding Nat)
+    let told := Route.tellKeys none (keys ++ keys) (List.replicate n (some fun _ => 1))
+    return told.length == 2 * n && told.all (·.message == 0))]
+
 /-- Every case of this file. -/
-def cases : List Entry := sound ++ bus ++ display
+def cases : List Entry := sound ++ bus ++ display ++ app
 
 end Tests.Core.StressInput

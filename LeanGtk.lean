@@ -266,6 +266,12 @@ import LeanGtk.Spec.Stability.RecursionDisplay
 import LeanGtk.Proofs.Stability.RecursionAudio
 import LeanGtk.Proofs.Stability.RecursionBus
 import LeanGtk.Proofs.Stability.RecursionDisplay
+import LeanGtk.Event.SecretInput
+import LeanGtk.App.LoginObserver
+import LeanGtk.Spec.Security.SecretEdits
+import LeanGtk.Proofs.Security.SecretEdits
+import LeanGtk.Spec.Privacy.LoginChannels
+import LeanGtk.Proofs.Privacy.LoginChannels
 import LeanGtk.App.Activation
 import LeanGtk.App.ActivationReplay
 import LeanGtk.App.Cmd

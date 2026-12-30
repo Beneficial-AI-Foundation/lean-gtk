@@ -72,6 +72,7 @@ import Tests.App.Program
 import Tests.App.ActivationHistory
 import Tests.App.Bounds
 import Tests.App.Login
+import Tests.App.LoginObserver
 import Tests.Wayland.DisplayBounds
 import Tests.Core.Recursion
 import Tests.Backend.NativeRequest
@@ -522,6 +523,7 @@ def registry : List Suite := [
   App.Bounds.suite,
   App.Login.suite,
   App.Login.Channels.suite,
+  App.LoginObserver.suite,
   Wayland.DisplayBounds.suite,
   Core.Recursion.suite,
   Tests.Backend.NativeRequest.suite,
