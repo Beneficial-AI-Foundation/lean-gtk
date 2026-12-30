@@ -4,8 +4,8 @@ This is the specification for [section 4](../review/PLAN.md#4-password-confident
 campaign (X-6, C-5). It was written before the proofs. It says what an observer of a sign-in program sees,
 what he may learn from it, and which of this is proved, tested or open. The program is
 [App/Login.lean](../LeanGtk/App/Login.lean). The observer is
-[App/LoginObserver.lean](../LeanGtk/App/LoginObserver.lean). The tests are in [Tests/App/Login.lean](../Tests/App/Login.lean)
-and [Tests/App/LoginObserver.lean](../Tests/App/LoginObserver.lean).
+[App/LoginObserver.lean](../LeanGtk/App/LoginObserver.lean). The tests are in [Tests/App/Login.lean](../Tests/App/Login.lean),
+[Tests/App/LoginObserver.lean](../Tests/App/LoginObserver.lean) and [Tests/App/LoginRelation.lean](../Tests/App/LoginRelation.lean).
 
 **The claim that the milestone aims at:**
 
@@ -88,7 +88,7 @@ holds the secret, and must be shown to reach none of the other lines.
 | Retained view | `Handlers.secretInput`, a function in `State.tree`, `Route.State.root`, `State.declared` | The whole text | Trusted. All other properties are masked: `secret_values`, `Secret.field_props`. |
 | Editor and undo history | `Route.State.editor` | Every former text, up to `Limits.undo` steps | Trusted. Every command records a step, also one that changes nothing, so the number of steps is public. It goes when the field loses the keyboard or its identity. |
 | Composition and dead keys | `TextInput.composition`, `Editor.compose` | Unfinished text. No field of one line draws it. | Trusted. Preedit is not in the picture, so its length is not visible either. |
-| Pressed keys | `Route.State.stream` | The key that is held now | Trusted. It goes with the release. |
+| Pressed keys | `Route.State.keyboard` | Nothing: only the Enter or Space that pressed a control, never a key for the field | Equal |
 | Validated events | `Windows.Output.events` | Keys and texts | Trusted: in this library only functions that serve statements read it, and no driver does. [A check](probes/login-observer.lean) goes through all definitions and finds planted readers. What an embedding host does with it is its own matter. |
 | Rest of an input | `Machine.todo`, message queue | Messages with the text | Trusted, empty after the last turn of an input. |
 | Logical histories | `Windows.History`, `X11/History` | Everything | Exist in proofs only. No production code writes them. |
@@ -133,18 +133,34 @@ holds the secret, and must be shown to reach none of the other lines.
 
 | Input | May differ in related runs | Must be the same |
 |---|---|---|
-| `text (.commit _)` | the text | the window |
-| `text (.preedit _ _)`, `text (.replace _ _)` | text and cursor | the window |
-| `key` of a character or of Space, without Control, Alt or Meta | the character, the physical key, Shift as a modifier | press or release, repeat, the part in a dead-key sequence |
-| `pasted` | the text | window and ticket |
+| `text (.commit _)` | the text | the window, and the number of characters and the caret after it |
+| `text (.preedit _ _)` | text and cursor | the window, and whether the field takes it |
+| `text (.replace _ _)` | both texts. A field for a secret ignores them. | the window |
+| `key` of a character or of Space, without Control, Alt or Meta | the character, the physical key, Shift as a modifier | press or release, repeat, the part in a dead-key sequence and the kind of step it makes there |
+| `key` for Backspace or Delete | nothing | everything, and the number of characters after it |
+| `pasted` | the text | window and ticket, whether it is above `Limits.clipboard`, and the number of characters after it |
 | `assist` with a new value for the field | nothing: the value does not matter, as every value is refused (L5) | everything |
 | everything else | nothing | everything |
 
 This holds **only while the password field has the keyboard**. On a button, Space presses and "x" does not. So the
-relation on inputs needs the public state. An input for any other view has to be the same in both runs.
+relation on inputs reads the focus from the machine (`Login.typing`). An input for any other view has to be the same
+in both runs. There are two exceptions. The release of a key that types may differ also after the focus has moved.
+And an answer to a paste that nobody waits for any more may have any text.
 
-The validator remembers which physical keys are held, and treats a second press of a held key in another way than a
-press of a new one. So the physical keys of the two runs have to correspond one to one while they are held.
+**What is assumed.** Two lines above speak about the number of characters **after** an edit: one for an insertion
+(`Shape.insert`) and one for a deletion (`Shape.delete`). Both are assumptions about the reference editor
+`TextBuffer.apply`, and not about an output of the runtime. They do not follow from the lengths of the texts, because an
+accent joins the letter before it. They say what the observer learns from an edit. For texts of **plain** characters
+(`PlainChar`: joins no neighbour, ends no line) both hold as soon as the lengths are equal, up to the limits
+(`login_relation_plain`). A test computes that the 95 printable ASCII characters are plain. It is not a theorem, because
+the tables of Unicode are too large for the kernel.
+
+**A paste above the limit of the clipboard** (`Limits.clipboard`, in bytes) is refused and visible as such. So of two
+long texts with equally many characters one may be refused and the other not.
+
+**Physical keys.** The validator remembers pressed buttons of the pointer and no keys. One key alone is remembered, the
+Enter or Space that pressed a control (`Route.State.keyboard`), until its release. So the physical keys of the two runs
+need not correspond. A key may differ only if no control waits for its release.
 
 ## What section 4 can claim, and what it cannot
 
@@ -178,6 +194,7 @@ the reader, not a boundary.
 | Requests by class | `profile_*`, `launch_handoff_allowed`, and for the sign-in program `login_channels` | – |
 | The observer | `observe`, `login_observer_complete`, `login_observer_trusted` | – |
 | One update | `Login.step_public`, `forgets`, `signOut_forgets` | – |
+| Two runs | `login_relation_start`, `login_relation_focus`, `login_relation_reflexive`, `login_relation_plain`, `login_answers` | – |
 | The editor in two runs | – | equal caret, count and success for related edits (4b.edit) |
 | One turn of the runtime | – | `login_public_step` |
 | A whole run | `Windows.History.Run` gives the runs | `login_public_trace` |
@@ -206,38 +223,43 @@ program, and a refused request.
 display server, is not in it. The check above shows that no driver looks at the events. How the visible parts of an
 output become requests is reviewed, not proved.
 
-## Proposed types for 4b
+## The relation of two runs
+
+[App/LoginRelation.lean](../LeanGtk/App/LoginRelation.lean) and [Event/SecretShape.lean](../LeanGtk/Event/SecretShape.lean)
+have the definitions. No running code uses them.
+
+* `Login.Related m n`: the two machines differ in the characters of the password alone. The secret can be in the
+  model, in the views that are kept, in the editor, and in messages or a paste that wait. The views are equal after
+  bullets have been put in the place of the private text. The editors have equal outlines: the number of characters, the
+  caret and the selection, for the text and for every step of the undo history. Everything else is equal,
+  also what the definition does not name (`rest`).
+* `Login.Input.Related m n i j`: the table above. `Login.Change.Related` is the same for what the host does between two
+  turns.
+* `Login.answers check model messages`: what the check says at each attempt. Two runs need **equal answers at every
+  attempt**. They need not have equal passwords, and the two checks may be different functions. This is stronger than a
+  theorem for one check, and it speaks about these runs and not about all texts.
+
+One clause of `Login.Related` is not obvious. The runtime keeps an editor if its text is that of the new view, and
+else makes a new one with the caret at the end. So the relation asks whether the editor is up to date in both runs or in
+neither (`settled`). This is part of the relation, so 4b.step has to show that every turn keeps it.
+
+**Still to prove:**
 
 ```lean
-/-- What an edit does to the visible part of a text. Defined with `TextBuffer.apply`, so it speaks about
-the reference editor and not about an output of the runtime. -/
-structure Shape where
-  count : Nat
-  anchor : Nat
-  caret : Nat
-  fits : Bool
-
-/-- The inputs of the table above. The first argument says whether the password field has the keyboard. -/
-inductive Input.Related : Bool → Windows.Input Msg Unit → Windows.Input Msg Unit → Prop
-
-/-- Equal public parts, and equal shapes of the editors and of all steps of their undo histories. -/
-structure Related (m n : Windows.Machine Model Msg Empty Unit lim) : Prop
-
 def login_public_step : Prop :=
-  -- related machines, related inputs, equal shapes of the edit, equal answers of the check:
+  -- related machines, related inputs, equal answers of the check:
   -- both steps succeed or both fail with the same error, the observations are equal, and the
-  -- new machines are related. The same for `resume` and each host change.
+  -- new machines are related. The same for `resume` and each change of the host.
 
 def login_public_trace : Prop :=
   -- two values of `Windows.History.Run (some Login.profile) (Login.program account check)` with pairwise
   -- related inputs and equal answers have `es.map observe = fs.map observe`.
 ```
 
-* The relation assumes something about **inputs** (equal shapes), and nothing about outputs. For texts of printable
-  ASCII characters within the limit the shape depends on the lengths alone. This gives the example that
-  related and different inputs exist.
+* The relation assumes something about **inputs**, and nothing about outputs.
 * `Shape` has no field "the text has changed". It would hide a return of L3.
-* `check` is the same function in both runs. The runs need equal answers at every `submit`, not equal passwords.
+* 4b.step needs something about the settings of the host: no shortcut on a plain letter and no function of the host that
+  sees keys or messages.
 * Turns without a visible result stay in the trace. This is stricter, and is the reason why the number of inputs
   is public.
 * The order is: 4b, 4b.edit, 4b.frame, 4b.step, 4c.

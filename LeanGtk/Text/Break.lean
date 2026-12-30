@@ -59,6 +59,15 @@ def opportunity (a b : Cluster) : Bool :=
 def mandatory (a : Segment) (_ : Segment) : Bool :=
   a.getLast?.any fun c => hard (lb c.text)
 
+/-- One character ends a line exactly if its first scalar has one of the four classes of a line end. -/
+theorem mandatory_single (text : String) (advance : Nat) : mandatory [⟨text,advance⟩] [] = true ↔
+    ∃ c, text.toList.head? = some c ∧ (Unicode.lineBreak c.toNat = "BK" ∨ Unicode.lineBreak c.toNat = "CR" ∨
+      Unicode.lineBreak c.toNat = "LF" ∨ Unicode.lineBreak c.toNat = "NL") := by
+  simp only [mandatory,List.getLast?_singleton,Option.any_some,hard,lb]
+  cases text.toList.head? with
+  | none => simp
+  | some c => simp [or_assoc]
+
 section Pack
 
 variable {α : Type}
