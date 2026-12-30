@@ -3,7 +3,11 @@
 A required entry names inputs the build must verify. Unknown can list missing
 evidence, including native controls needed to answer a currently open question.
 Neither status asserts success. The registry cannot supply its own verification
-results. Version 1 accepts only draft text until independent review is wired in.
+results: scripts/security-report.py joins them. This file checks the form only.
+
+text_review is "pending" or the record of one review, which a person pastes from
+`security-report.py review CLAIM`. manual_reviews holds the records of the reviews
+that a claim names under evidence.manual. A reviewer is a role, never a name.
 """
 
 import argparse
@@ -19,10 +23,13 @@ SCOPE = {"application", "platform", "profile", "backend"}
 PROSE = {"operation", "question", "answer"}
 FIELDS = SCOPE | PROSE | {
     "revision", "permitted_differences", "exclusions", "dependencies",
-    "properties", "text_review", "evidence",
+    "properties", "capabilities", "text_review", "evidence",
 }
+REVIEWER = {"by", "kind", "date"}
+SHA = r"[0-9a-f]{64}"
+QUALIFIED = r"LeanGtk\.Proofs\.(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*'*"
 EVIDENCE = {
-    "lean": ("theorems", r"LeanGtk\.Proofs\.(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*'*"),
+    "lean": ("theorems", QUALIFIED),
     "static": ("checks", REFERENCE),
     "tests": ("suites", REFERENCE),
     "manual": ("reviews", REFERENCE),
@@ -59,12 +66,44 @@ def strings(path, values, pattern=None, *, required=False):
         raise ValueError(f"duplicate entry at {path}")
 
 
+def validate_reviewer(path, record):
+    string(f"{path}.by", record["by"], ID)
+    string(f"{path}.kind", record["kind"], "person|model")
+    string(f"{path}.date", record["date"], r"\d{4}-\d{2}-\d{2}")
+
+
+def validate_review(path, review):
+    if review == "pending":
+        return
+    fields(path, review, REVIEWER | {"revision", "fingerprint"})
+    validate_reviewer(path, review)
+    string(f"{path}.revision", review["revision"], r"[0-9a-f]{40}")
+    f = review["fingerprint"]
+    fields(f"{path}.fingerprint", f, {"total", "claim", "toolchain", "theorems", "definitions", "policy"})
+    for name in ("total", "claim"):
+        string(f"{path}.fingerprint.{name}", f[name], SHA)
+    string(f"{path}.fingerprint.toolchain", f["toolchain"])
+    if f["policy"] is not None:
+        string(f"{path}.fingerprint.policy", f["policy"], SHA)
+    for name in ("theorems", "definitions"):
+        if not isinstance(f[name], dict):
+            raise ValueError(f"{path}.fingerprint.{name} must be an object")
+    for name, theorem in f["theorems"].items():
+        string(f"{path}.fingerprint.theorems", name, QUALIFIED)
+        fields(f"{path}.fingerprint.theorems.{name}", theorem, {"statement", "axioms"})
+        string(f"{path}.fingerprint.theorems.{name}.statement", theorem["statement"], SHA)
+        strings(f"{path}.fingerprint.theorems.{name}.axioms", theorem["axioms"])
+    for name, digest in f["definitions"].items():
+        string(f"{path}.fingerprint.definitions.{name}", digest, r"[0-9a-f]{16}")
+
+
 def validate_claim(key, claim):
     fields(key, claim, FIELDS)
     for name in sorted(SCOPE | PROSE):
         string(f"{key}.{name}", claim[name], ID if name in SCOPE else None)
     string(f"{key}.revision", claim["revision"], r"[0-9a-f]{40}")
-    string(f"{key}.text_review", claim["text_review"], "pending")
+    validate_review(f"{key}.text_review", claim["text_review"])
+    strings(f"{key}.capabilities", claim["capabilities"], r"[a-z][A-Za-z]*")
     strings(f"{key}.properties", claim["properties"], r"[A-Z]+-[0-9]+", required=True)
     strings(f"{key}.dependencies", claim["dependencies"], ID)
     strings(f"{key}.exclusions", claim["exclusions"], required=True)
@@ -73,19 +112,44 @@ def validate_claim(key, claim):
     for category, (name, pattern) in EVIDENCE.items():
         path = f"{key}.evidence.{category}"
         group = claim["evidence"][category]
-        fields(path, group, {"status", name})
+        extra = {"tests": {"denials"}, "deployment": {"policy"}}.get(category, set())
+        fields(path, group, {"status", name} | extra)
         string(f"{path}.status", group["status"], "required|unknown")
         strings(f"{path}.{name}", group[name], pattern, required=group["status"] == "required")
+    tests = claim["evidence"]["tests"]
+    if not isinstance(tests["denials"], list) or (tests["status"] == "required" and not tests["denials"]):
+        raise ValueError(f"missing or invalid list at {key}.evidence.tests.denials")
+    for i, denial in enumerate(tests["denials"]):
+        fields(f"{key}.evidence.tests.denials[{i}]", denial, {"suite", "test"})
+        string(f"{key}.evidence.tests.denials[{i}].test", denial["test"])
+        if denial["suite"] not in tests["suites"]:
+            raise ValueError(f"{key}.evidence.tests.denials[{i}] names a suite that the claim does not list")
+    policy = claim["evidence"]["deployment"]["policy"]
+    if policy is not None:
+        string(f"{key}.evidence.deployment.policy", policy, r"docs/[a-z-]+\.json")
+    elif claim["evidence"]["deployment"]["status"] == "required":
+        raise ValueError(f"{key}.evidence.deployment needs a policy")
+    if claim["capabilities"] and "capability-coverage" not in claim["evidence"]["static"]["checks"]:
+        raise ValueError(f"{key} names capabilities without the check capability-coverage")
 
 
 def load_registry(path=REGISTRY):
     registry = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
-    fields("registry", registry, {"version", "claims"})
-    if type(registry["version"]) is not int or registry["version"] != 1:
-        raise ValueError("expected registry version 1")
+    fields("registry", registry, {"version", "claims", "manual_reviews"})
+    if type(registry["version"]) is not int or registry["version"] != 2:
+        raise ValueError("expected registry version 2")
     claims = registry["claims"]
     if not isinstance(claims, dict) or not claims:
         raise ValueError("expected a nonempty object of claims")
+    if not isinstance(registry["manual_reviews"], dict):
+        raise ValueError("manual_reviews must be an object")
+    for name, record in registry["manual_reviews"].items():
+        path = f"manual_reviews.{name}"
+        string("manual review", name, REFERENCE)
+        fields(path, record, REVIEWER | {"document", "sha256"})
+        validate_reviewer(path, record)
+        string(f"{path}.document", record["document"], r"(?:docs|review)/[A-Za-z0-9.-]+")
+        string(f"{path}.sha256", record["sha256"], SHA)
     graph = TopologicalSorter()
     for key, claim in claims.items():
         string("claim ID", key, ID)
@@ -106,4 +170,5 @@ if __name__ == "__main__":
         data = load_registry(args.registry)
     except (OSError, ValueError) as exc:
         parser.exit(1, f"check-claims: {exc}\n")
-    print(f"check-claims: {len(data['claims'])} draft claims, schema valid")
+    drafts = sum(c["text_review"] == "pending" for c in data["claims"].values())
+    print(f"check-claims: {len(data['claims'])} claims, {drafts} of them drafts, schema valid")
