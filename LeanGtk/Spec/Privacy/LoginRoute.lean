@@ -142,8 +142,8 @@ two routes apart after it, nor what the router has sent.
 
 **One condition, for a fresh view.** The router keeps the editor of the password, with its caret and its undo history, if its
 text is that of the view and it did not begin with an old one (`Editor.stale`), and makes a new one otherwise. This has to be
-so in both routes or in neither (`State.keepsText`). Without it, one caret could stay where it is and the other go to the
-end. **It is not proved here that two alike runs have this.** `login_step_publish` shows it for a window that the publisher
+so in both routes or in neither (`State.keepsText`). Without it, one caret could stay where it is and the other go to
+the end. **It is not proved here that two alike runs have this.** `login_step_publish` shows it for a window that the publisher
 draws, with conditions on what the window knows. A view that is not fresh changes no editor, so it needs no
 condition (`editor_kept`). `Login.Related.settled` says it about the text that the program has, and the step from there to
 the view belongs to the runtime. A test compares it in two real runs. -/
