@@ -20215,3 +20215,5 @@ LeanGtk.Proofs.Privacy.LoginLogout	LeanGtk.Proofs.login_logout_forgets
 LeanGtk.Proofs.Privacy.LoginLogout	LeanGtk.Proofs.login_signOut_forgets
 LeanGtk.Spec.Privacy.LoginLogout	LeanGtk.Spec.login_logout_forgets
 LeanGtk.Spec.Privacy.LoginLogout	LeanGtk.Spec.login_signOut_forgets
+LeanGtk.Driver.Authentication	LeanGtk.Driver.Authentication.sessionPath
+LeanGtk.Driver.Authentication	LeanGtk.Driver.Authentication.systemPath
