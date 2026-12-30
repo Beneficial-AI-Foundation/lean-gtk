@@ -10651,6 +10651,24 @@ private theorem ended_iteration {b : Batch σ μ ε ρ lim} {r : ForInStep (Batc
         | (rename_i e; have k := ended_read h.1 e; cases ok; exact ⟨k,h.2⟩)
         | (rename_i e _; have k := ended_read h.1 e; cases ok; exact ⟨k,h.2⟩))
 
+/-- Every step hands all released segments of shared memory to the host, and the connection keeps none. -/
+theorem step_released {i : Input μ ρ} {out : Output μ ε} (ok : step s i = .ok (t,out)) :
+    ∀ wire, t.session = some wire → wire.released = [] := by
+  obtain ⟨_,_,batch,_,done⟩ := step_body ok
+  have linked (s : State σ μ ε ρ lim) : s.relink.session = s.session := by
+    unfold State.relink
+    dsimp only
+    repeat' split
+    all_goals rfl
+  intro wire found
+  simp only [completeBatch,pure,Except.pure] at done
+  split at done <;> cases done <;> rw [linked] at found
+  · obtain ⟨w,_,rfl⟩ := Option.map_eq_some_iff.mp found
+    rfl
+  · rename_i empty
+    simp only at found
+    simpa [found] using empty
+
 /-- After the last output the program gets no turn: every step only finishes the connection. -/
 theorem step_ended {i : Input μ ρ} {out : Output μ ε} (e : s.running = false) (ok : step s i = .ok (t,out)) :
     t.running = false ∧ out.outputs = #[] := by

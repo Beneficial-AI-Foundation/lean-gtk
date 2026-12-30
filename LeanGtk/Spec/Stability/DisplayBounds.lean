@@ -157,6 +157,13 @@ def shared_memory_step : Prop :=
     step s i = .ok (t,out) →
     out.attach.length ≤ 2 ∧ (out.attach.map (·.size)).sum ≤ 4*lim.side*lim.side
 
+/-- SECONDARY SPEC
+S-7, B-8. The list of released segments lives for one step of the X11 loop only: after every step that succeeds the
+connection has none left, because the output has told the host all of them. -/
+def released_segments_reported : Prop :=
+  ∀ (σ μ ε ρ : Type) (lim : Limits) (s t : State σ μ ε ρ lim) i (out : Output μ ε),
+    step s i = .ok (t,out) → ∀ wire, t.session = some wire → wire.released = []
+
 /-- PRIMARY SPEC
 S-7, B-8. A completion that never comes stops no frame. While the server has every segment of a window, no
 frame of it is planned for them. A frame without a plan goes to the ordinary requests in the same step, with

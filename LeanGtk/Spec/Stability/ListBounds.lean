@@ -15,6 +15,14 @@ its lists in its own functions before any check, and nothing here limits what it
 namespace LeanGtk.Spec
 
 /-- SECONDARY SPEC
+S-7. The focus order of a tree on the screen has one entry for each node of it, and at most as many stops, also when
+two nodes have the same identity. This is about the scope of one tree, not about the one that a window keeps. -/
+def focus_scope_size : Prop :=
+  ∀ (μ : Type) (lim : Limits) (root : LaidOut μ lim) (accept : Retained μ → Bool),
+    (Focus.Scope.ofTree root accept).entries.length = (Focus.nodes root).length ∧
+      (Focus.Scope.ofTree root accept).order.length ≤ (Focus.nodes root).length
+
+/-- SECONDARY SPEC
 S-7. What the limit for subscriptions counts. A subscription counts as at least one, so a list is no longer than its
 total. The commands of a window count with every shortcut, every reported conflict and every message, so none of
 their lists is longer than the total either. -/
