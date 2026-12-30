@@ -36,7 +36,7 @@ differ in private text alone (`Login.Attempt.Related`).
 
 **What the check releases.** Where the check answers both runs in the same call, the answers must be equal, the first with the first and
 so on (`Login.Agree`). This is asked for at those calls alone. It does not ask for equal checks, for checks that agree on other
-texts, or for equal numbers of answers, which is a result. With several attempts, each has its own answer, and each has to be equal. After
+texts, or for equal numbers of answers. With several attempts, each has its own answer, and each has to be equal. After
 a logout a new session follows the same rule: its password may differ from that of the other run again, and from that of the
 session before. If an answer differs, the statement says nothing from this call on, but it holds for the runs up to the call before.
 
