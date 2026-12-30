@@ -68,6 +68,21 @@ private theorem valid (c : Char) : c.toNat ≤ 0x10FFFF := by
   change c.val.toNat ≤ _
   omega
 
+/-- **The printable ASCII characters** join no neighbour and end no line. -/
+theorem ascii_plain (c : Char) (low : 32 ≤ c.toNat) (high : c.toNat < 127) :
+    graphemeBreak c.toNat = "Other" ∧ indicConjunctBreak c.toNat = "None" ∧
+      lineBreak c.toNat ∉ ["BK","CR","LF","NL"] := by
+  obtain ⟨a,b,line,al,ah⟩ := lines_all c.toNat (valid c)
+  obtain ⟨a',b',join,bl,bh⟩ := joins_all c.toNat (valid c)
+  obtain ⟨a'',b'',link,cl,ch⟩ := links_all c.toNat (valid c)
+  simp only [joins,apart,Bool.or_eq_true,Bool.and_eq_true,Nat.ble_eq,beq_iff_eq] at join
+  simp only [links,apart,Bool.or_eq_true,Nat.ble_eq,beq_iff_eq] at link
+  refine ⟨join.1.2.resolve_right (by omega),link.resolve_right (by omega),fun ends => ?_⟩
+  have ends : hard (lineBreak c.toNat) = true := by simpa [hard,or_assoc] using ends
+  simp only [lines,ends,Bool.not_true,Bool.false_or,Bool.or_eq_true,Bool.and_eq_true,Nat.ble_eq] at line
+  have := line.1
+  omega
+
 /-- **A character that ends a line joins no neighbour**, except for LF after CR. For Unicode 17.0.0 and for each
 character. -/
 theorem lineEndsAlone : LineEndsAlone where
@@ -89,20 +104,6 @@ theorem lineEndsAlone : LineEndsAlone where
     simp only [lines,apart,Bool.or_eq_true,Bool.and_eq_true,Nat.ble_eq] at line
     have ends : hard (lineBreak c.toNat) = true := line.2.resolve_right (by omega)
     simpa [LineEnd,hard,or_assoc] using ends
-
-/-- **The printable ASCII characters** join no neighbour and end no line. -/
-theorem ascii_plain (c : Char) (low : 32 ≤ c.toNat) (high : c.toNat < 127) :
-    graphemeBreak c.toNat = "Other" ∧ indicConjunctBreak c.toNat = "None" ∧
-      lineBreak c.toNat ∉ ["BK","CR","LF","NL"] := by
-  obtain ⟨a,b,line,al,ah⟩ := lines_all c.toNat (valid c)
-  obtain ⟨a',b',join,bl,bh⟩ := joins_all c.toNat (valid c)
-  obtain ⟨a'',b'',link,cl,ch⟩ := links_all c.toNat (valid c)
-  simp only [joins,apart,Bool.or_eq_true,Bool.and_eq_true,Nat.ble_eq,beq_iff_eq] at join
-  simp only [links,apart,Bool.or_eq_true,Nat.ble_eq,beq_iff_eq] at link
-  refine ⟨join.1.2.resolve_right (by omega),link.resolve_right (by omega),fun ends => ?_⟩
-  have ends : hard (lineBreak c.toNat) = true := by simpa [hard,or_assoc] using ends
-  simp only [lines,ends,Bool.not_true,Bool.false_or,Bool.or_eq_true,Bool.and_eq_true,Nat.ble_eq] at line
-  have := line.1
-  omega
+  space := (ascii_plain ' ' (by decide) (by decide)).2.2
 
 end LeanGtk.Unicode

@@ -16,5 +16,7 @@ structure LineEndsAlone : Prop where
   control : ∀ c, LineEnd c → graphemeBreak c.toNat ∈ ["CR","LF","Control"]
   /-- The character that LF may join is a line end itself. -/
   cr : ∀ c, graphemeBreak c.toNat = "CR" → LineEnd c
+  /-- What a field of one line puts in the place of a line end is none. -/
+  space : ¬LineEnd ' '
 
 end LeanGtk.Unicode
