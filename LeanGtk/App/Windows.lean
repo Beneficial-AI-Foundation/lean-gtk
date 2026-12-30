@@ -702,7 +702,7 @@ private def repaint (mode : Runtime.Mode μ) (failed changed : Bool) (native : W
     (window : WindowSpec μ) (w : WindowState μ lim) : Runtime.Publication Unit μ lim :=
   if failed then
     let kept := w.keepView
-    {kept with state.focus := none,state.renewal := .failed}
+    {kept with state.focus := none,state.renewal := .failed,state.host.route.behind := true}
   else if changed || w.dirty || w.cfg.target.force || w.focus.isSome then
     Runtime.publishWindow mode (History.offeredWindow changed w) window (native window.key)
   else {state := w}
@@ -1415,6 +1415,7 @@ private structure Ran (f g : Flow σ μ ε lim) (issued : List (Owner × Command
   hosts : ∀ o : Owner, (g.state.windows[o]?).map (·.cfg.host) = (f.state.windows[o]?).map (·.cfg.host)
   renewals : (∀ (o : Owner) w, f.state.windows[o]? = some w → w.host.queue.items = #[]) →
     ∀ o : Owner, (g.state.windows[o]?).map (·.renewal) = (f.state.windows[o]?).map (·.renewal)
+  wants : ∀ o : Owner, (f.state.windows[o]?).any (·.dirty) = true → (g.state.windows[o]?).any (·.dirty) = true
   slot : SlotFits lim f.clipboard → SlotFits lim g.clipboard
 
 -- Recover the original routing statement by forgetting the live-owner check.
@@ -1448,6 +1449,7 @@ private theorem Ran.refl (f : Flow σ μ ε lim) : Ran f f [] where
   refused h := h
   hosts _ := rfl
   renewals _ _ := rfl
+  wants _ h := h
   slot h := h
 
 private theorem Ran.trans {f g h : Flow σ μ ε lim} {xs ys : List (Owner × Commands.Receipt μ ε)}
@@ -1484,6 +1486,7 @@ private theorem Ran.trans {f g h : Flow σ μ ε lim} {xs ys : List (Owner × Co
   refused h := b.refused (a.refused h)
   hosts o := (b.hosts o).trans (a.hosts o)
   renewals h o := (b.renewals (a.idle h) o).trans (a.renewals h o)
+  wants o h := b.wants o (a.wants o h)
   slot h := b.slot (a.slot h)
 
 private theorem commandWork_issued (s : State σ μ lim) (w : WindowState μ lim) (c : Cmd μ ε) :
@@ -1714,6 +1717,15 @@ private theorem issueOne_ran (serialize : Bool) (f g : Flow σ μ ε lim) (o : O
           rw [here]
           exact congrArg some (commandWork_renewal _ _ _ (idle o w here))
         · rfl
+      · intro x
+        dsimp only
+        rw [Std.HashMap.getElem?_insert]
+        split
+        · rename_i eq
+          cases eq_of_beq eq
+          rw [here]
+          exact fun old => Runtime.update_dirty _ _ _ _ _ _ _ (.inl old)
+        · exact id
       · intro old x held
         dsimp only at held
         split at held
@@ -4386,6 +4398,7 @@ structure Issued (profile : Option Restricted.Profile) (m next : Machine σ μ �
     ∀ (o : Owner) w, next.state.windows[o]? = some w → w.host.queue.items = #[]
   renewals : (∀ (o : Owner) w, m.state.windows[o]? = some w → w.host.queue.items = #[]) →
     ∀ o : Owner, (next.state.windows[o]?).map (·.renewal) = (m.state.windows[o]?).map (·.renewal)
+  wants : ∀ o : Owner, (m.state.windows[o]?).any (·.dirty) = true → (next.state.windows[o]?).any (·.dirty) = true
   changed : next.changed = m.changed
 
 /-- Every successful issue, blocked suffix, policy refusal, retired command
@@ -4404,7 +4417,7 @@ theorem issue_history (profile : Option Restricted.Profile) (m : Machine σ μ �
     have events := congrArg Output.events ran.rest
     have processed := congrArg Output.processed ran.rest
     refine ⟨ran.serial,ran.roster,ran.global,ran.clock,ran.route,
-      events,processed,fun dead => (ran.closed dead).1,?_,?_,ran.cfg,ran.hosts,ran.slot,ran.declared,ran.idle,ran.renewals,rfl⟩
+      events,processed,fun dead => (ran.closed dead).1,?_,?_,ran.cfg,ran.hosts,ran.slot,ran.declared,ran.idle,ran.renewals,ran.wants,rfl⟩
     · refine ⟨issued.map (fun x => (x.1,x.2.command,x.2)),rs,?_,records,?_,?_⟩
       · simpa [Function.comp_def,Machine.waiting] using order
       · rw [List.map_map]
@@ -4427,7 +4440,7 @@ theorem issue_history (profile : Option Restricted.Profile) (m : Machine σ μ �
     have processed := congrArg Output.processed ran.rest
     refine ⟨ran.serial,ran.roster,ran.global,ran.clock,ran.route,
       events,processed,fun dead => (ran.closed dead).1,⟨trace,rs,?_,records,delivered,?_⟩,?_,
-      ran.cfg,ran.hosts,ran.slot,ran.declared,ran.idle,ran.renewals,rfl⟩
+      ran.cfg,ran.hosts,ran.slot,ran.declared,ran.idle,ran.renewals,ran.wants,rfl⟩
     · simpa [Machine.waiting] using order
     · intro x mem
       exact ⟨checked x mem,ran.authorized _ (List.mem_map.mpr ⟨x,mem,rfl⟩)⟩
@@ -5178,6 +5191,16 @@ theorem posted_output (ρ : Type) (s : State σ μ lim) (d : Delta μ)
 /-- Whether the actual publication path returns immediately. -/
 def publicationIdle (m : Machine σ μ ε ρ lim) := quiet m
 
+/-- Then the program has declared nothing new, and no open window has to be drawn. -/
+theorem publicationIdle_calm {m : Machine σ μ ε ρ lim} (idle : publicationIdle m = true) :
+    m.changed = false ∧ ∀ (o : Owner) w, m.state.roster.live o = true → m.state.windows[o]? = some w → w.dirty = false := by
+  simp only [publicationIdle,quiet,Bool.and_eq_true,Bool.not_eq_true'] at idle
+  refine ⟨idle.1.1.1.1.2,fun o w live stored => ?_⟩
+  have none_ := List.any_eq_false.mp idle.1.1.1.1.1 o (State.live_mem live)
+  rw [stored] at none_
+  simp only [Option.any_some,Bool.or_eq_true,not_or,Bool.not_eq_true] at none_
+  exact none_.1.1.1
+
 /-- Subscriptions supplied to repaint on the selected branch, including
 shutdown and failed validation. -/
 def publicationSubs (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim)
@@ -5912,6 +5935,28 @@ theorem selection_blank (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) 
       (m.state.windows[o]? = none ∧ Blank w ∧ w.cfg.host = m.state.cfg.host))
     (fun _ _ same miss => .inr ⟨miss,⟨rfl,rfl,rfl,rfl,rfl,Nat.zero_max _⟩,same⟩) (fun _ _ hit => .inl hit)
 
+/-- A selected window is the stored one, or a new one that was never drawn. -/
+theorem selection_new (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) :
+    ∀ x ∈ (selection p m).2.2.1.toList, m.state.windows[x.1.owner]? = some x.2 ∨
+      (m.state.windows[x.1.owner]? = none ∧ x.2.host.route.root = none ∧ x.2.renewal = .due) :=
+  decide_all p m
+    (fun o w => m.state.windows[o]? = some w ∨
+      (m.state.windows[o]? = none ∧ w.host.route.root = none ∧ w.renewal = .due))
+    (fun _ _ _ miss => .inr ⟨miss,rfl,rfl⟩) (fun _ _ hit => .inl hit)
+
+/-- A successful launch opens windows that were never drawn. -/
+theorem seed_new {p : Program σ μ ε ρ} {cfg : Runtime.Config μ lim} {serialize : Bool}
+    {m : Machine σ μ ε ρ lim} (ok : seed p cfg serialize = .ok m) :
+    ∀ (o : Owner) (w : WindowState μ lim), m.state.windows[o]? = some w →
+      w.host.route.root = none ∧ w.renewal = .due := by
+  simp only [seed,bind,Except.bind,pure,Except.pure] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i windows success
+  cases ok
+  exact openAll_fresh _ _ _ _ success (fun w => w.host.route.root = none ∧ w.renewal = .due) (fun _ _ => ⟨rfl,rfl⟩) (by simp)
+
 /-- No publication changes the settings that the application was launched with. -/
 theorem publication_cfg (profile : Option Restricted.Profile) (mode : Runtime.Mode μ)
     (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (a : Output μ ε) :
@@ -6095,6 +6140,122 @@ theorem stage_told (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machi
       exact ⟨drainInput_told mode p {m with todo := tail} q i w _ stored o told,
         fun _ => drainInput_told mode p {m with todo := tail} q i w _ stored o told⟩
     · exact ⟨fun _ => told,fun _ _ => told⟩
+
+/-- What the input part of a budget does to a window, up to what no mark needs. An editor keeps its mark, and a new one gets it
+if the view on the screen is out of date. If the window asks for a new view now, it will be drawn. -/
+structure Served (before after : WindowState μ lim) : Prop where
+  marks : after.host.route.Marks before.host.route
+  renewal : after.renewal = before.renewal ∨ after.renewal = .due ∧ after.dirty = true
+  dirty : before.dirty = true → after.dirty = true
+
+private theorem drainInput_served (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (q : Owner)
+    (e : HostInput μ ρ) (w : WindowState μ lim) (incoming : Host.Output μ lim) (stored : m.state.windows[q]? = some w)
+    (marks : incoming.state.route.Marks w.host.route) (o : Owner) (v : WindowState μ lim) (old : m.state.windows[o]? = some v) :
+    ∃ n, (drainInput mode p m q e w incoming).1.state.windows[o]? = some n ∧ Served v n := by
+  unfold drainInput absorb
+  dsimp only
+  rw [Std.HashMap.getElem?_insert]
+  split
+  · rename_i same
+    cases eq_of_beq same
+    cases stored.symm.trans old
+    have route := Runtime.update_route mode (capture p) {m.single w with model := (m.state.model,incoming.writes.reverse)}
+      {incoming with clips := []} [] e m.drive
+    have renewal := Runtime.update_renewal mode (capture p) {m.single w with model := (m.state.model,incoming.writes.reverse)}
+      {incoming with clips := []} [] e m.drive
+    have dirty := Runtime.update_dirty mode (capture p) {m.single w with model := (m.state.model,incoming.writes.reverse)}
+      {incoming with clips := []} [] e m.drive
+    dsimp only [Machine.single] at route renewal dirty ⊢
+    generalize Runtime.update mode (capture p) _ _ _ _ _ = work at route renewal dirty ⊢
+    refine ⟨_,rfl,by dsimp only; rw [route]; exact marks,?_,fun old => dirty (.inl old)⟩
+    dsimp only
+    rw [renewal]
+    cases heard : work.processed.isEmpty with
+    | true => left; cases w.renewal <;> rfl
+    | false =>
+      have now := dirty (.inr heard)
+      cases w.renewal with
+      | failed => exact .inl rfl
+      | done | due => exact .inr ⟨rfl,now⟩
+  · exact ⟨v,old,.refl _,.inl rfl,id⟩
+
+/-- The input part of a budget does this to each window, in both profiles. -/
+theorem stage_served (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (o : Owner)
+    (v : WindowState μ lim) (old : m.state.windows[o]? = some v) :
+    (∃ n, (serve mode p m).1.state.windows[o]? = some n ∧ Served v n) ∧
+      ∀ cfg, ∃ n, (Restricted.stage cfg mode p m).1.state.windows[o]? = some n ∧ Served v n := by
+  have same : Served v v := ⟨.refl _,.inl rfl,id⟩
+  unfold serve Restricted.stage
+  cases m.todo with
+  | nil => exact ⟨⟨v,old,same⟩,fun _ => ⟨v,old,same⟩⟩
+  | cons x tail =>
+    obtain ⟨q,i⟩ := x
+    dsimp only
+    split
+    · rename_i w stored
+      have input (n : Machine σ μ ε ρ lim) := Runtime.receiveInput_marks (capture p)
+        {n.single w with model := (n.state.model,[])} i
+      refine ⟨drainInput_served mode p {m with todo := tail} q i w _ stored (input _) o v old,
+        fun cfg => drainInput_served mode p {m with todo := tail} q i w _ stored ?_ o v old⟩
+      simp only [Restricted.cutInput,Restricted.deniedCut?]
+      split
+      · exact input _
+      rename_i r eq
+      split at eq <;> try contradiction
+      split at eq <;> try contradiction
+      split at eq <;> try contradiction
+      cases eq
+      exact .refl _
+    · exact ⟨⟨v,old,same⟩,fun _ => ⟨v,old,same⟩⟩
+
+/-- It does not forget that the program has said something. -/
+theorem stage_changed (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (old : m.changed = true) :
+    (serve mode p m).1.changed = true ∧ ∀ cfg, (Restricted.stage cfg mode p m).1.changed = true := by
+  unfold serve Restricted.stage
+  cases m.todo with
+  | nil => exact ⟨old,fun _ => old⟩
+  | cons x tail =>
+    dsimp only
+    split
+    · constructor
+      · change (m.changed || _) = true
+        rw [old]; rfl
+      · intro cfg
+        change (m.changed || _) = true
+        rw [old]; rfl
+    · exact ⟨old,fun _ => old⟩
+
+/-- A slot without a new view. Every editor keeps its mark, and a new one gets it if the view on the screen was out of date
+before. Afterwards the router knows whether it is. -/
+theorem paint_tags (mode : Runtime.Mode μ) (failed changed : Bool) (native : WindowKey → List (Sub μ))
+    (x : Slot μ × WindowState μ lim) (quiet : (paint mode failed changed native x).published = false) :
+    let q := (paint mode failed changed native x).state
+    q.host.route.Tags x.2.host.route ∧ (x.2.host.queue.items = #[] → failed = true ∨ changed = true ∨ x.2.dirty = true →
+      q.host.route.root = none ∨ q.renewal = .done ∨ q.host.route.behind = true) ∧
+    (q.renewal = .failed → x.2.renewal = .failed ∨ q.host.route.behind = true) := by
+  unfold paint repaint at *
+  split
+  · exact ⟨⟨fun _ => rfl,fun ed here => .inl ⟨ed,here,rfl,rfl⟩⟩,fun _ _ => .inr (.inr rfl),fun _ => .inr rfl⟩
+  rename_i good
+  rw [ite_eq_right good] at quiet
+  split
+  · rename_i draw
+    rw [ite_eq_left draw] at quiet
+    have all := Runtime.publishWindow_tags _ _ _ _ quiet
+    refine ⟨all.1,fun idle why => ?_,fun bad => ?_⟩
+    rotate_left
+    · rw [Runtime.publishWindow_waits _ _ _ _ quiet] at bad
+      cases changed with
+      | true => exact nomatch (show Runtime.Renewal.due = .failed from bad)
+      | false => exact .inl bad
+    rw [Runtime.publishWindow_waits _ _ _ _ quiet]
+    refine all.2 idle ?_
+    rcases why with bad | rest
+    · exact absurd bad good
+    · simpa [offeredWindow] using rest
+  · rename_i calm
+    simp only [Bool.or_eq_true,not_or] at calm
+    exact ⟨(Route.State.Marks.refl _).tags,fun _ why => by simp_all,.inl⟩
 
 -- One input forgets no message.
 private theorem drainInput_kept (mode : Runtime.Mode μ) (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (q : Owner)
@@ -6679,6 +6840,13 @@ theorem departure_shows (old : Std.HashMap Owner (WindowState μ lim)) (o : Owne
     ∃ w, old[o]? = some w ∧ Runtime.Unpublished true w next := by
   obtain ⟨w,stored,rfl,_⟩ := departure_ledger old o next hit
   exact ⟨w,stored,Runtime.shutdown_shows w⟩
+
+/-- It waits for a new view as before, and its router still knows whether the last one was out of date. -/
+theorem departure_tags (old : Std.HashMap Owner (WindowState μ lim)) (o : Owner)
+    (next : WindowState μ lim) (hit : departure? old o = some next) :
+    ∃ w, old[o]? = some w ∧ next.renewal = w.renewal ∧ next.host.route.Tags w.host.route := by
+  obtain ⟨w,stored,rfl,_⟩ := departure_ledger old o next hit
+  exact ⟨w,stored,rfl,by simp only [Runtime.shutdown]; exact Host.close_tags ..⟩
 
 end History
 

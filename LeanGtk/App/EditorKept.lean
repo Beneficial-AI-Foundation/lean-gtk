@@ -82,7 +82,9 @@ private theorem sync_line {u v : State μ lim α} (root : u.root = v.root) (sess
           (t.node.source.handlers.secretInput.isSome || t.node.source.props.accessibilityRole == some .secureField) := by
         cases kept : u.editor.filter (fun ed => ed.owner == o && ed.input.secret ==
             (t.node.source.handlers.secretInput.isSome || t.node.source.props.accessibilityRole == some .secureField) &&
-              (!false || ed.input.buffer.text == Field.singleLine
+              (!false || !((t.node.source.handlers.secretInput.isSome ||
+                t.node.source.props.accessibilityRole == some .secureField) && ed.stale) &&
+                ed.input.buffer.text == Field.singleLine
                 ((t.node.source.handlers.secretInput.map (· ())).getD t.node.source.props.text))) with
         | some e =>
           rw [kept] at new
@@ -97,7 +99,9 @@ private theorem sync_line {u v : State μ lim α} (root : u.root = v.root) (sess
           exact ⟨rfl,rfl⟩
       have stays : (some ed).filter (fun ed => ed.owner == o && ed.input.secret ==
           (t.node.source.handlers.secretInput.isSome || t.node.source.props.accessibilityRole == some .secureField) &&
-            (!false || ed.input.buffer.text == Field.singleLine
+            (!false || !((t.node.source.handlers.secretInput.isSome ||
+                t.node.source.props.accessibilityRole == some .secureField) && ed.stale) &&
+                ed.input.buffer.text == Field.singleLine
               ((t.node.source.handlers.secretInput.map (· ())).getD t.node.source.props.text))) = some ed := by
         refine Option.filter_eq_some_iff.mpr ⟨rfl,?_⟩
         simp only [Bool.not_false,Bool.true_or,Bool.and_true,Bool.and_eq_true,beq_iff_eq]
@@ -113,7 +117,8 @@ private def Bound (s : State μ lim α) (o : Lifecycle.Owner) : Prop :=
   Lifecycle.owner? s.session o.id = some o ∧ ∃ r, s.root = some r ∧
     ∃ t, (HitTarget.frontToBack r).find? (·.id == o.id) = some t ∧ (editorBinding t).isSome = true
 
-private theorem owner_id {s : Lifecycle.Session μ} {id : NodeId} {o : Lifecycle.Owner}
+/-- The lifetime of a view has its address. -/
+theorem owner_id {s : Lifecycle.Session μ} {id : NodeId} {o : Lifecycle.Owner}
     (h : Lifecycle.owner? s id = some o) : o.id = id := by
   unfold Lifecycle.owner? at h
   split at h
@@ -308,13 +313,13 @@ theorem State.Keeps.congr {a b c d : State μ lim α} (h : b.Keeps c) (editor : 
   line ed ed' old new := h.line ed ed' (editor.symm.trans old) (editor'.symm.trans new)
   areas o x y old new := h.areas o x y ((areas o).symm.trans old) ((areas' o).symm.trans new)
 
-/-- The state from which an old view gives the keyboard, and what the view makes of it. -/
-private theorem present_focus_at (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) :
+/-- The state from which a view gives the keyboard, and what the view makes of it. -/
+theorem present_focus_at (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) (fresh : Bool) :
     ∃ c : State μ lim α, c.editor = s.editor ∧ (∀ o, c.written o = s.written o) ∧
-      let f := (focusAt c s.focus false none true).state
-      let p := (present cfg s now root false).state
+      let f := (focusAt c s.focus fresh none true).state
+      let p := (present cfg s now root fresh).state
       p.root = f.root ∧ p.session = f.session ∧ p.scope = f.scope ∧ p.focus = f.focus ∧ p.editor = f.editor ∧
-        p.multiline = f.multiline := by
+        p.multiline = f.multiline ∧ p.behind = f.behind := by
   let session := (Lifecycle.step s.session (some root.source)).1
   let ctx : Grab.Context μ lim := {root,session,accept := cfg.accept}
   let repaired := Grab.repair ctx s.grab
@@ -340,16 +345,21 @@ private theorem present_focus_at (cfg : Config μ lim α) (s : State μ lim α) 
       intro h r eq; cases eq; simpa using h
     session,scope := Focus.Scope.ofTree root cfg.focusable,activation := s.activation.tick lim now,scrollTo := none}
   have facts := done next rfl (fun _ => rfl) rfl rfl
-  let c : State μ lim α := {(track cfg (refreshContest cfg ctx (dispatch cfg ctx next result).state).state s.pointer).state with scope := Focus.Scope.ofTree root cfg.focusable}
-  have rest := focusAt_rest c s.focus true
+  let c : State μ lim α := {(track cfg (refreshContest cfg ctx (dispatch cfg ctx next result).state).state s.pointer).state with
+    scope := Focus.Scope.ofTree root cfg.focusable,behind := (track cfg (refreshContest cfg ctx
+      (dispatch cfg ctx next result).state).state s.pointer).state.behind && !fresh}
+  have rest : let t := (focusAt c s.focus fresh none true).state
+      t.root = c.root ∧ t.session = c.session ∧ t.scope = c.scope := by
+    dsimp only [focusAt]
+    split <;> exact ⟨rfl,rfl,rfl⟩
   refine ⟨c,facts.1,facts.2.1,?_⟩
   exact ⟨facts.2.2.1.symm.trans rest.1.symm,facts.2.2.2.symm.trans rest.2.1.symm,
-    show Focus.Scope.ofTree root cfg.focusable = _ from rest.2.2.1.symm,rfl,rfl,rfl⟩
+    show Focus.Scope.ofTree root cfg.focusable = _ from rest.2.2.symm,rfl,rfl,rfl,rfl⟩
 
 /-- **A view that is not new keeps each editor**, if the same view has the keyboard afterwards. -/
 theorem present_keeps_editors (cfg : Config μ lim α) (s : State μ lim α) (now : Instant) (root : LaidOut μ lim) :
     s.Keeps (present cfg s now root false).state := by
-  obtain ⟨c,editor,areas,_,_,_,_,line,many⟩ := present_focus_at cfg s now root
+  obtain ⟨c,editor,areas,_,_,_,_,line,many,_⟩ := present_focus_at cfg s now root false
   exact (focusAt_keeps c s.focus true).congr editor.symm (fun o => (areas o).symm) line fun o => by
     unfold State.written; rw [many]
 
@@ -359,7 +369,7 @@ theorem present_request_keeps (cfg cfg' : Config μ lim α) (s : State μ lim α
     let t := (requestFocus cfg' (present cfg s now root false).state id).state
     t.focus = s.focus → s.Keeps t := by
   intro t stays
-  obtain ⟨c,editor,areas,root',session,scope,_,line,many⟩ := present_focus_at cfg s now root
+  obtain ⟨c,editor,areas,root',session,scope,_,line,many,_⟩ := present_focus_at cfg s now root false
   have rest := focusAt_rest c s.focus true
   let p := (present cfg s now root false).state
   let g := p.scope.request id <|> p.focus
@@ -378,7 +388,7 @@ theorem present_request_keeps (cfg cfg' : Config μ lim α) (s : State μ lim α
     (fun o => by unfold State.written; rw [many]) there).congr editor.symm (fun o => (areas o).symm) rfl fun _ => rfl
 
 /-- A new scale ends gestures and presses. It keeps each editor. -/
-private theorem rescale_stands (cfg : Config μ lim α) (s : State μ lim α) (ratio : Rat) :
+theorem rescale_stands (cfg : Config μ lim α) (s : State μ lim α) (ratio : Rat) :
     (rescale cfg s ratio).state.editor = s.editor ∧ (∀ o, (rescale cfg s ratio).state.written o = s.written o) ∧
       (rescale cfg s ratio).state.focus = s.focus := by
   have all (c : Grab.Context μ lim) (t : State μ lim α) := dispatch_stands cfg c t _ (Grab.finish_cancels t.grab)

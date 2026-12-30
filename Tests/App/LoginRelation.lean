@@ -294,6 +294,47 @@ private def aged (bytes : Nat) (other : String) : IO (Option (Bool × Bool)) := 
   let some (b,_) ← outdated bytes other | return none
   return some (a == b,failed)
 
+/-! ## An editor that is made while an old view is on the screen
+
+At scale 2 a window with sides of `Limits.side` is larger than a picture may be, so no view can be drawn. The user has typed
+"a". He types the same
+or another character over it, leaves the field and comes back. The new editor begins with the old password. Then the window
+gets its size back. The next picture must not compare that editor with the password (docs/login-observer.md, L7). -/
+
+private def resized (w h : Int) : Login.Input := .native main (.window (.resized ⟨⟨w*64⟩,⟨h*64⟩⟩))
+
+/-- What the observer sees after each call, whether a turn reported an error, and whether an editor had the mark. -/
+private def outgrown (face : Face lim) (second : String) (grows : Bool) : Result (List LoginObserver × Bool × Bool) := do
+  let p := Login.program "ada" fun _ => .refused
+  let cfg : Runtime.Config Login.Msg lim :=
+    {context := {fonts := .single face,constraints := .tight ⟨280,220⟩},target := {w := 280,h := 220}}
+  let (m,out) ← History.launch (some Login.profile) p cfg .ordinary true
+  let mut m := m
+  let mut seen := [LoginObserver.observe ⟨none,.start out,m⟩]
+  let mut failed := false
+  let mut marked := false
+  for i in [.scale main ⟨2,by decide⟩] ++ press .tab ++ [.native main (.text (.commit "a"))] ++ press (.character 'a') {control := true} ++
+      (if grows then [resized lim.side lim.side] else []) ++ [.native main (.text (.commit second))] ++ press .tab ++
+      press .tab {shift := true} ++ press .home ++ [resized 280 220] do
+    let (next,out) ← History.advance (some Login.profile) p m i .ordinary
+    seen := seen ++ [LoginObserver.observe ⟨some m,.step i out,next⟩]
+    failed := failed || !out.errors.isEmpty
+    m := next
+    for _ in [:20] do
+      if !m.busy then break
+      let (next,out) := History.proceed (some Login.profile) p m .ordinary
+      seen := seen ++ [LoginObserver.observe ⟨some m,.resume out,next⟩]
+      failed := failed || !out.errors.isEmpty
+      m := next
+    marked := marked || (m.state.windows[main]?.bind (·.host.route.editor)).any (·.stale)
+  return (seen,failed,marked)
+
+/-- Whether the runs with "a" and `other` look equal, whether a view failed and whether an editor had the mark, in both. -/
+private def regrown (face : Face lim) (other : String) (grows : Bool := true) : Option (Bool × Bool × Bool) := do
+  let (a,failed,marked) ← (outgrown face "a" grows).toOption
+  let (b,failed',marked') ← (outgrown face other grows).toOption
+  return (a == b,failed && failed',marked && marked')
+
 /-- Two users type "abc" and "xyz" and go to the start of the field. Then the host brings both of them the message `msg`.
 What the observer sees before and after it. -/
 private def brought (face : Face lim) (text : String) (msg : Login.Msg) : Result (LoginObserver × LoginObserver) := do
@@ -491,6 +532,10 @@ def suite : Suite where
       ((← aged 22 "xyz") == some (true,true))
     let x23 ← expect "control: with one byte more the view is made, and another length is noticed"
       ((← aged 23 "xyz") == some (true,false) && (← aged 22 "wxyz") == some (false,true))
-    return x21+x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11+x12+x13+x14+x15+x16+x17+x18+x19+x20+x22+x23
+    let x24 ← expect "an editor made while nothing can be drawn does not tell whether a character is the old one"
+      (regrown face "b" == some (true,true,true))
+    let x25 ← expect "control: another length is noticed, and with a picture there is no mark"
+      (regrown face "bb" == some (false,true,true) && regrown face "b" false == some (true,false,false))
+    return x21+x1+x2+x3+x4+x5+x6+x7+x8+x9+x10+x11+x12+x13+x14+x15+x16+x17+x18+x19+x20+x22+x23+x24+x25
 
 end Tests.App.LoginRelation

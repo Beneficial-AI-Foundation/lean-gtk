@@ -69,7 +69,7 @@ private def keeping (p : Program σ μ ε ρ) (m : Machine σ μ ε ρ lim) (w :
 /-- **The first half of a turn is what one window does**, and the parts of the machine around it: the window is stored again
 and gives the model back, what is left of the input goes to the front of the queue, and what the keys of a text field want from
 the clipboard waits. -/
-structure Served (o : Owner) (tail : List (Owner × HostInput μ ρ)) (incoming : Host.Output μ lim) (work : Runtime.Work σ μ ε lim)
+structure Attended (o : Owner) (tail : List (Owner × HostInput μ ρ)) (incoming : Host.Output μ lim) (work : Runtime.Work σ μ ε lim)
     (m : Machine σ μ ε ρ lim) (part : Machine σ μ ε ρ lim × Output μ ε) : Prop where
   state : part.1.state = {m.state with
     model := work.state.model, windows := m.state.windows.insert o {work.state with model := ()}
@@ -100,7 +100,7 @@ private theorem tagged (o : Owner) (cs : List (Cmd μ ε)) (acc : List (Owner ×
 theorem staged_turn (profile : Option Restricted.Profile) {p : Program σ μ ε ρ} (calm : ∀ msg m, (p.update msg m).2 = [])
     {m : Machine σ μ ε ρ lim} {o : Owner} {i : HostInput μ ρ} {tail : List (Owner × HostInput μ ρ)} {w : WindowState μ lim}
     (first : m.todo = (o,i) :: tail) (there : m.state.windows[o]? = some w) :
-    Served o tail (received profile p (m.single w) i) (worked profile p m w i) m (staged profile .ordinary p m) := by
+    Attended o tail (received profile p (m.single w) i) (worked profile p m w i) m (staged profile .ordinary p m) := by
   -- The result for the program that keeps its commands.
   have same (incoming : Host.Output μ lim) :
       keeping p m w i incoming =
@@ -124,7 +124,7 @@ theorem staged_turn (profile : Option Restricted.Profile) {p : Program σ μ ε 
       (rest : part.1.pending = m.pending ∧ part.1.clipboard = m.clipboard ∧ part.1.reopen = m.reopen ∧ part.1.added = m.added ∧
         part.1.pointed = m.pointed ∧ part.1.serializeClipboard = m.serializeClipboard ∧ part.1.drive = m.drive ∧
         part.1.scope = m.scope) :
-      Served o tail incoming (Runtime.update .ordinary p (m.single w) {incoming with clips := []} [] i m.drive) m part := by
+      Attended o tail incoming (Runtime.update .ordinary p (m.single w) {incoming with clips := []} [] i m.drive) m part := by
     rw [same] at shape
     obtain ⟨state,todo,staged,pastes,changed,output⟩ := shape
     obtain ⟨a,b,c,d,e,f,g,h⟩ := rest

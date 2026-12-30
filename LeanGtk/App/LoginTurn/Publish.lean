@@ -122,6 +122,7 @@ private def failed (s : State Unit μ lim) (e : Error) : Publication Unit μ lim
   {kept with
     state := {kept.state with
       host.route.scrollTo := none
+      host.route.behind := s.host.route.behind || s.renewal != .done
       transitions := {}, scrollFix := [], animation.scroll := {}, animation.controls := {},
       animation.tracks := [], animation.pending := none, animation.clock.lastFrame := none}
     errors := [e]}

@@ -193,7 +193,9 @@ theorem paint_free (mode : Runtime.Mode μ) (failed changed : Bool) (native : Wi
     ∀ y ∈ (paint mode failed changed native x).state.host.queue.items.toList ++ (paint mode failed changed native x).retry,
       y.owner = none := by
   have eq : paint mode failed changed native x =
-      if failed then {x.2.keepView with state.focus := none,state.renewal := .failed}
+      if failed then
+        let kept := x.2.keepView
+        {kept with state.focus := none,state.renewal := .failed,state.host.route.behind := true}
       else if changed || x.2.dirty || x.2.cfg.target.force || x.2.focus.isSome then
         Runtime.publishWindow mode (offeredWindow changed x.2) x.1.window (native x.1.window.key)
       else {state := x.2} := rfl

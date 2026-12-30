@@ -417,9 +417,9 @@ def ahead (m : Model) (h : Host.State Msg lim) (later : List (Host.Pending Msg))
   (after m (h.queue.items.toList ++ later)).secret
 
 /-- `Login.settled` for a model, a host and the messages that come later: the text of the editor is the one that the program
-has or is about to get. -/
+has or is about to get. There is no answer for an editor that was made from an old view. -/
 def level (m : Model) (h : Host.State Msg lim) (later : List (Host.Pending Msg)) : Option Bool :=
-  h.route.editor.map fun ed => (ahead m h later).holds ed.input.buffer.text
+  (h.route.editor.filter (!·.stale)).map fun ed => (ahead m h later).holds ed.input.buffer.text
 
 theorem settled_level (m : Machine lim) (w : Windows.WindowState Msg lim) :
     settled m w = level m.state.model w.host (m.todo.flatMap (·.2.unread)) := rfl
@@ -449,12 +449,13 @@ private structure Took (top k : Nat) (h : Host.State Msg lim) (i : HostInput Msg
   free : ∀ x ∈ new, x.owner = none
   timely : Timely top (new.map (·.message))
   editor : ∀ ed, h.route.editor = some ed → ∃ next, out.state.route.editor = some next ∧
-    Follows k ed.input.buffer.text next.input.buffer.text (new.map (·.message)) ∧ Lined next.input.buffer.text
+    Follows k ed.input.buffer.text next.input.buffer.text (new.map (·.message)) ∧ Lined next.input.buffer.text ∧
+    next.stale = ed.stale
   none : h.route.editor = none → out.state.route.editor = none
 
 private theorem routed_took {top k : Nat} {o : WindowRoster.Owner} {h : Host.State Msg lim} {i : HostInput Msg Unit}
     {r : Route.Output Msg lim SecureAction.State}
-    (own : i.unread = []) (editor : ∀ ed, h.route.editor = some ed → Route.Kept Msg.Plain (EditOf k) ed.input.buffer.text r)
+    (own : i.unread = []) (editor : ∀ ed, h.route.editor = some ed → Route.Kept Msg.Plain (EditOf k) ed.input.buffer.text ed.stale r)
     (none : h.route.editor = none → r.state.editor = none)
     (line : ∀ ed, r.state.editor = some ed → ed.input.history.Lined)
     (sent : ∀ m ∈ r.messages, Sent top o m) {out : Host.Output Msg lim}
@@ -474,10 +475,11 @@ private theorem routed_took {top k : Nat} {o : WindowRoster.Owner} {h : Host.Sta
     cases editor ed here with
     | quiet text plain =>
       obtain ⟨next,has,text⟩ := Option.map_eq_some_iff.mp text
-      exact ⟨next,has,.inl ⟨text,plain⟩,(line next has).current⟩
+      exact ⟨next,has,.inl ⟨congrArg (·.1) text,plain⟩,(line next has).current,congrArg (·.2) text⟩
     | told a m b y split early late text edit =>
-      obtain ⟨next,has,rfl⟩ := Option.map_eq_some_iff.mp text
-      exact ⟨next,has,.inr ⟨a,m,b,split,early,late,edit⟩,(line next has).current⟩
+      obtain ⟨next,has,text⟩ := Option.map_eq_some_iff.mp text
+      obtain rfl : _ = y := congrArg (·.1) text
+      exact ⟨next,has,.inr ⟨a,m,b,split,early,late,edit⟩,(line next has).current,congrArg (·.2) text⟩
   none here := by rw [eq]; exact none here
 
 private theorem still {top k : Nat} {h : Host.State Msg lim} {i : HostInput Msg Unit} {out : Host.Output Msg lim}
@@ -487,7 +489,7 @@ private theorem still {top k : Nat} {h : Host.State Msg lim} {i : HostInput Msg 
   order := by rw [order,List.append_nil]
   free := by simp
   timely := by simp [Timely]
-  editor ed here := ⟨ed,route.trans here,.inl ⟨rfl,by simp⟩,(line ed here).current⟩
+  editor ed here := ⟨ed,route.trans here,.inl ⟨rfl,by simp⟩,(line ed here).current,rfl⟩
   none here := route.trans here
 
 /-- **One input in one window** -/
@@ -695,14 +697,19 @@ theorem intake_level [Unicode.LineEndsAlone] {account : String} {c d : String �
   simp only [ahead_eq,order left,order right] at before ⊢
   cases a : s.host.route.editor <;> cases b : t.host.route.editor <;> rw [a,b] at editors <;> cases editors
   · rw [left.none a,right.none b]; rfl
-  · rename_i ed ed' _
-    obtain ⟨next,has,follows,line⟩ := left.editor ed a
-    obtain ⟨next',has',follows',line'⟩ := right.editor ed' b
+  · rename_i ed ed' editors
+    obtain ⟨next,has,follows,line,mark⟩ := left.editor ed a
+    obtain ⟨next',has',follows',line',mark'⟩ := right.editor ed' b
     have twins := out.state.route.editor
     rw [has,has'] at twins ⊢
     rw [a,b] at before
     cases twins with
     | some twins =>
+    simp only [Option.filter,mark,mark',← editors.stale] at before ⊢
+    cases old : ed.stale with
+    | true => rfl
+    | false =>
+    simp only [old,Bool.not_false,↓reduceIte,Option.map_some] at before ⊢
     refine congrArg some (in_step shown (pending_pairs waits) (pending_pairs sent) (pending_pairs rest) timely ?_ ?_ follows
       follows' ?_ ?_ line line' twins.empty)
     · intro m mem

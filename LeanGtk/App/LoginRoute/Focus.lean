@@ -72,10 +72,10 @@ private theorem fresh_alike {t u : HitTarget μ lim} (same : t.veil = u.veil) :
 
 -- The caret goes to a point of the window, if there is one.
 private def aimed (t : HitTarget μ lim) (o : Lifecycle.Owner) (secret : Bool) (input : TextInput lim)
-    (compose : Compose.State) (p : Option Point) : Editor lim :=
+    (compose : Compose.State) (stale : Bool) (p : Option Point) : Editor lim :=
   match p.bind (cursor t input) with
-  | none => {owner := o,input,compose}
-  | some i => {owner := o,input := {history := {input.history with current := input.buffer.select i i},secret}}
+  | none => {owner := o,input,compose,stale}
+  | some i => {owner := o,input := {history := {input.history with current := input.buffer.select i i},secret},stale}
 
 /-- What `syncEditor` does, in steps with names. -/
 private theorem syncEditor_eq (s : State μ lim α) (m : Bool) (p : Option Point) : syncEditor s m p =
@@ -86,10 +86,11 @@ private theorem syncEditor_eq (s : State μ lim α) (m : Bool) (p : Option Point
       | none => .ok none
       | some o =>
         match s.editor.filter fun ed =>
-            ed.owner == o && ed.input.secret == hides t && (!m || ed.input.buffer.text == fieldText t) with
-        | some ed => .ok (some (aimed t o (hides t) ed.input ed.compose p))
+            ed.owner == o && ed.input.secret == hides t &&
+              (!m || !(hides t && ed.stale) && ed.input.buffer.text == fieldText t) with
+        | some ed => .ok (some (aimed t o (hides t) ed.input ed.compose ed.stale p))
         | none => match TextBuffer.ofString lim (fieldText t) with
-          | .ok b => .ok (some (aimed t o (hides t) {TextInput.start b with secret := hides t} .idle p))
+          | .ok b => .ok (some (aimed t o (hides t) {TextInput.start b with secret := hides t} .idle s.behind p))
           | .error e => .error (if hides t then .secretRefused else e) := by
   unfold syncEditor
   cases focused s with
@@ -129,7 +130,7 @@ theorem cursor_alike {t u : HitTarget μ lim} (same : t.veil = u.veil) {i j : Te
 
 private theorem aimed_alike {t u : HitTarget μ lim} (same : t.veil = u.veil) (o : Lifecycle.Owner) {c d : Editor lim}
     (editors : c.Alike d) (p : Option Point) :
-    (aimed t o c.input.secret c.input c.compose p).Alike (aimed u o c.input.secret d.input d.compose p) := by
+    (aimed t o c.input.secret c.input c.compose c.stale p).Alike (aimed u o c.input.secret d.input d.compose d.stale p) := by
   cases hidden : c.input.secret with
   | false =>
     cases editors.plain hidden
@@ -144,10 +145,10 @@ private theorem aimed_alike {t u : HitTarget μ lim} (same : t.veil = u.veil) (o
     rw [show cursor t c.input = cursor u d.input from funext fun p => cursor_alike same anchor caret p]
     cases p.bind (cursor u d.input) with
     | none =>
-      exact ⟨rfl,editors.hidden,fun no => (by rw [show c.input.secret = false from no] at hidden; cases hidden),
+      exact ⟨rfl,editors.hidden,editors.stale,fun no => (by rw [show c.input.secret = false from no] at hidden; cases hidden),
         fun _ => ⟨alike,idle⟩⟩
     | some i =>
-      refine ⟨rfl,rfl,fun no => (by cases no),fun _ => ⟨⟨rfl,rfl,?_⟩,rfl⟩⟩
+      refine ⟨rfl,rfl,editors.stale,fun no => (by cases no),fun _ => ⟨⟨rfl,rfl,?_⟩,rfl⟩⟩
       have shape : Shape.of (c.input.buffer.select i i) = Shape.of (d.input.buffer.select i i) := by
         rw [Shape.of_select,Shape.of_select,alike.shape]
       have outline := alike.outline
@@ -160,7 +161,7 @@ theorem syncEditor_alike {s t : State μ lim α} (same : s.Alike t) (m : Bool) (
     (model : m = true → ∀ a b u v, s.editor = some a → t.editor = some b → focused s = some u → focused t = some v →
       a.input.secret = true → u.node.source.kind = .textField → hides u = true →
       Lifecycle.owner? s.session u.id = some a.owner →
-        (a.input.buffer.text == fieldText u) = (b.input.buffer.text == fieldText v)) :
+        (!a.stale && a.input.buffer.text == fieldText u) = (!b.stale && b.input.buffer.text == fieldText v)) :
     (∃ e, syncEditor s m p = .error e ∧ syncEditor t m p = .error e) ∨
       ∃ c d, syncEditor s m p = .ok c ∧ syncEditor t m p = .ok d ∧ Option.Rel Editor.Alike c d := by
   have quiet : ∃ c d : Option (Editor lim), (.ok none : Result (Option (Editor lim))) = .ok c ∧
@@ -184,14 +185,18 @@ theorem syncEditor_alike {s t : State μ lim α} (same : s.Alike t) (m : Bool) (
   | some o =>
     dsimp only
     have old : Option.Rel (fun a b => Editor.Alike a b ∧ a.input.secret = hides u)
-        (s.editor.filter fun ed => ed.owner == o && ed.input.secret == hides u && (!m || ed.input.buffer.text == fieldText u))
-        (t.editor.filter fun ed => ed.owner == o && ed.input.secret == hides u && (!m || ed.input.buffer.text == fieldText v)) := by
+        (s.editor.filter fun ed => ed.owner == o && ed.input.secret == hides u &&
+          (!m || !(hides u && ed.stale) && ed.input.buffer.text == fieldText u))
+        (t.editor.filter fun ed => ed.owner == o && ed.input.secret == hides u &&
+          (!m || !(hides u && ed.stale) && ed.input.buffer.text == fieldText v)) := by
       have pair := same.editor
       cases a : s.editor <;> cases b : t.editor <;> rw [a,b] at pair <;> cases pair
       · exact .none
       rename_i a' b' alike
-      have test : (a'.owner == o && a'.input.secret == hides u && (!m || a'.input.buffer.text == fieldText u)) =
-          (b'.owner == o && b'.input.secret == hides u && (!m || b'.input.buffer.text == fieldText v)) := by
+      have test : (a'.owner == o && a'.input.secret == hides u &&
+            (!m || !(hides u && a'.stale) && a'.input.buffer.text == fieldText u)) =
+          (b'.owner == o && b'.input.secret == hides u &&
+            (!m || !(hides u && b'.stale) && b'.input.buffer.text == fieldText v)) := by
         rw [← alike.owner,← alike.hidden]
         cases m with
         | false => rfl
@@ -202,7 +207,7 @@ theorem syncEditor_alike {s t : State μ lim α} (same : s.Alike t) (m : Bool) (
             | false => simp
             | true =>
               by_cases own : a'.owner = o
-              · rw [model rfl _ _ _ _ a b x y hidden field h (own ▸ life)]
+              · simp only [Bool.true_and]; rw [model rfl _ _ _ _ a b x y hidden field h (own ▸ life)]
               · simp only [show (a'.owner == o) = false by simpa using own,Bool.false_and]
           | false =>
             cases alike.plain hidden
@@ -223,13 +228,14 @@ theorem syncEditor_alike {s t : State μ lim α} (same : s.Alike t) (m : Bool) (
       · exact .none
     cases p' : s.editor.filter _ <;> cases q' : t.editor.filter _ <;> rw [p',q'] at old <;> cases old
     · dsimp only
+      rw [← same.part (·.behind)]
       rcases fresh_alike views with eq | ⟨hidden,count⟩
       · rw [eq]
         cases TextBuffer.ofString lim (fieldText v) with
         | error e => exact .inl ⟨_,rfl,rfl⟩
         | ok b =>
           exact .inr ⟨_,_,rfl,rfl,.some (aimed_alike views o
-            (.refl {owner := o,input := {TextInput.start b with secret := hides u}}) p)⟩
+            (.refl {owner := o,input := {TextInput.start b with secret := hides u},stale := s.behind}) p)⟩
       · rw [hidden]
         cases l : TextBuffer.ofString lim (fieldText u) <;> cases r : TextBuffer.ofString lim (fieldText v) <;>
           rw [l,r] at count <;>
@@ -242,9 +248,9 @@ theorem syncEditor_alike {s t : State μ lim α} (same : s.Alike t) (m : Bool) (
             split at ok <;> cases ok
             rfl
           refine .inr ⟨_,_,rfl,rfl,.some (aimed_alike views o
-            (c := {owner := o,input := {TextInput.start a with secret := true}})
-            (d := {owner := o,input := {TextInput.start b with secret := true}})
-            ⟨rfl,rfl,fun no => (by cases no),fun _ => ⟨⟨rfl,rfl,?_⟩,rfl⟩⟩ p)⟩
+            (c := {owner := o,input := {TextInput.start a with secret := true},stale := s.behind})
+            (d := {owner := o,input := {TextInput.start b with secret := true},stale := s.behind})
+            ⟨rfl,rfl,rfl,fun no => (by cases no),fun _ => ⟨⟨rfl,rfl,?_⟩,rfl⟩⟩ p)⟩
           simp only [TextInput.outline,TextInput.start,EditHistory.start,ends l,ends r,count]
     · rename_i a b both
       dsimp only
@@ -315,7 +321,7 @@ theorem focusAt_alike {r : μ → μ → Prop} {s t : State μ lim α} (same : s
       focused {s with focus := s.scope.repair choice} = some u → focused {t with focus := t.scope.repair choice} = some v →
       a.input.secret = true → u.node.source.kind = .textField → hides u = true →
       Lifecycle.owner? s.session u.id = some a.owner →
-        (a.input.buffer.text == fieldText u) = (b.input.buffer.text == fieldText v)) :
+        (!a.stale && a.input.buffer.text == fieldText u) = (!b.stale && b.input.buffer.text == fieldText v)) :
     (focusAt s choice m p k).Alike r (focusAt t choice m p k) := by
   have scope : t.scope = s.scope := (same.part (·.scope)).symm
   have moved (o : Focus.State) (k : Option (NodeId × UInt32)) (e : Editors lim) :

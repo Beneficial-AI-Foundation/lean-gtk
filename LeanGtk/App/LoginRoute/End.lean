@@ -83,7 +83,7 @@ theorem close_alike (refl : ∀ m, r m m) (unread : cfg.Unread) (tells : cfg.Tel
   unfold close
   refine ⟨?_,out.emissions.append (by rw [gone]; exact .refl (fun x => ⟨refl x.1,rfl⟩) _),out.errors,out.clips⟩
   dsimp only
-  rw [gate,clock]
+  rw [gate,clock,same.part (·.behind)]
   exact {
     root := rfl, ids := session.ids, callbacks := fun _ => rfl, frame := session.frame, births := session.births
     editor := .none, grab := rfl, pinch := rfl, hover := rfl, contest := rfl, shapeless := rfl, rest := rfl }
