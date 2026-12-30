@@ -16,7 +16,7 @@ Every row inherits the common proof contract and integration checklist in PLAN.m
 Every wave requires review of umbrella, suite and API changes, lake build, lake build tests Tests, lake env lean review/Boundary.lean, python3 -I scripts/make_specs_csv.py, scripts/check-specs.sh, python3 -I scripts/check-property-map.py, scripts/check-api.sh, python3 -I scripts/gen-api-docs.py --check and, since 2026-12-29 (see Decisions), the steps of scripts/gate.sh that the changed files can affect. Use private Xvfb and Pulse, run sanitizers and matching CI for native work. Record failures, skipped platforms, smallest counterexample, revision, commands and next steps. No exit before green checks and reproducible evidence.
 
 ## Current wave
-Wave 77 — done: 10.audit, 10d.report, 10d.docs, 6e.tie, 6e.clip. Running: the full gate and CI on this commit, for 6.exit and 10.exit. Paused: 4b.scoped (v91-login-scoped at ae043c64, which does not build; review/handover-4b-scoped.md there)
+None. All ten milestones are checked. PR #58 is marked ready when CI is green on the commit of this record. Two rows are open and not needed for any exit: 4b.scoped (paused, v91-login-scoped at ae043c64, which does not build; review/handover-4b-scoped.md there) and 7b.bus
 
 ## Branches and PRs
 All ten milestones use the same draft. Continue pushing verified waves to this branch. Check each milestone independently and mark the PR ready only after all ten exits, the independent audit and required CI pass.
@@ -357,9 +357,26 @@ toolkit publication and display acknowledgment disagree.
 | 6d.test | Test 6d.hold and 6d.cover on the loops of X11, Wayland, Win32 and AppKit, just before and at the time, each with a press that counts. By someone who did not write the code | 6d.time, 6d.message, 6d.cover | Tests/Event/SecureAction,Tests/App/Frames | wt | done (2026-12-30, by an agent that wrote none of the rules: no hole found, all planted faults caught. Not tested: caret and selection of a focused field over a button, a real drop-down of a menu bar, the real clocks of Windows and macOS) |
 | 6e.clip | Finding 1 of review/audit-final.md: a protected button of which only a part is visible takes a click, and a clip that comes during the hold does not cancel. Question to the human: must it be visible as a whole? Recommended: yes. Otherwise name the limit in docs/safety.md, docs/publications.md §8 and claim C | 6d.ink | Tree/Composition,Event/SecureAction,docs | wt | done (2026-12-30; a label that is too long for its own button is not covered, documented) |
 | 6e.tie | Findings 2, 3, 7, 8 and 9: the X11 statements say that the protected views are those of the application's configuration; a story with the transition on the button itself, and a statement that a permitted target is not just coming in; `secure_unpainted` says that later drawings leave the pixels alone, or its description says less; the stamp in `HeldShort` is that of the press | 6d.ink | Spec/Security/Presented*,Proofs/Security/Presented*,Backend/X11,Tests/Kit/HeldButton | wt | done (2026-12-30) |
-| 6.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 6a.exists, 6.native, 6c.late, 6a, 6a.init, 6a.step, 6a.run, 6b, 6b.grab, 6c, 6c.gate, 6c.press, 6c.test, 6c.late.stamps, 6d.time, 6d.message, 6d.ink, 6d.stamp, 6d.stamp.native, 6d.cover, 6d.test, 6e.clip, 6e.tie | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 6.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 6a.exists, 6.native, 6c.late, 6a, 6a.init, 6a.step, 6a.run, 6b, 6b.grab, 6c, 6c.gate, 6c.press, 6c.test, 6c.late.stamps, 6d.time, 6d.message, 6d.ink, 6d.stamp, 6d.stamp.native, 6d.cover, 6d.test, 6e.clip, 6e.tie | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | done (2026-12-30) |
 
-Exit criterion checked: [ ] (reopened on 2026-12-30 for 6d, two stricter rules that the human asked for. Before them it was checked on 2026-12-29, evidence below; CI run 52589784551 of 3ed3f8e, wave 65, is green on Linux, macOS and Windows)
+Exit criterion checked: [x] (2026-12-30, evidence below; CI run 52798715071 of e0256137, is green on Linux, macOS, Windows and ARM Linux; the full gate on the same commit passed 66 of 66 steps in 847 s, Boundary and sanitizers passed)
+
+### Protected buttons exit evidence
+
+Collected on 2026-12-30 by Claude Code, for the stricter rules that the human asked for (6d, 6e). The attacks are by a worker who wrote none of the rules (6d.test).
+
+| Point | Evidence |
+|---|---|
+| A press that is held too long is cancelled | `secure_hold_reachable`, `scoped_secure_hold_reachable`, `native_secure_hold`, by the stamps of the device `secure_stamps_short`, `native_stamps_short`. On every loop 9.999 s is accepted and 10 s refused |
+| A changed text cancels, and the click sends the message of the press | `secure_change_ends`, `secure_click_message`, `secure_message_kept`. "Visible text" is `LaidOut.words`, which tests check |
+| Anything over the button cancels | `secure_uncovered`, `secure_unpainted`, `screen_composed`. In 15,000 random scenes 3,631 left the button free, and no pixel of it was changed |
+| The button must be visible as a whole | The same statements, for the whole frame. Half scrolled out, a clip during the hold and a smaller window on the loops. No refusal by rounding at scale 1, 1.25, 1.5 and 2 |
+| The protected buttons are those of the application | `settings_never_change`, `press_made_reachable`, `scoped_presented_x11`, `wayland_native`, `win_native`, `mac_native` |
+| A good click still works | `secure_press_exact`, `secure_click_counts`, `press_prompt`, and accepted presses on every loop |
+| Planted faults | Each is caught by a test, a proof or both: a picture that is always free, ghosts left out, late releases not marked, `routing.secure` dropped, entering views forgotten |
+| Audit | `review/audit-final.md`. Its findings about this section are repaired (6e.tie, 6e.clip) |
+| Limits | A label that is too long for its own button can be cut and the press counts. A gesture or a drag sends the current message. Windows of other programs are not seen. No display says when the user sees a view, so H-1 and H-8 stay PARTLY PROVED. On X11 `App.run`, `Driver.run` and the restricted launches have no setting for `routing.secure`: there use an alert or `Alert.primary` |
+| CI | CI run 52798715071 of e0256137, is green on Linux, macOS, Windows and ARM Linux; the full gate on the same commit passed 66 of 66 steps in 847 s, Boundary and sanitizers passed |
 
 ### Frames and input exit evidence
 
@@ -376,8 +393,8 @@ Collected on 2026-12-29 by Claude Code. The acceptance tests are by a worker who
 | Just before and at the threshold | All of these, and `latePress` in the loops of X11, Wayland, Win32 and AppKit |
 | Publication and display disagree | `docs/publications.md` §8. One case has no test: `BitBlt` fails on Win32 |
 
-H-1 and H-8 stay PARTLY PROVED: no display system says when the user sees a view. H-9 is PROVED. The human has decided on
-2026-12-30 that covers, long presses and changed messages cancel a press (6d); until then the old behaviour is documented.
+H-1 and H-8 stay PARTLY PROVED: no display system says when the user sees a view. H-9 is PROVED. The stricter rules of 6d and
+6e are in the table above.
 
 ## Phase 5 — Resource bounds
 
@@ -757,9 +774,25 @@ raw secrets, host paths from test machines or live session contents.
 | 10.audit | Independent audit every PLAN requirement against actual statements, negative controls, unsupported paths and trust boundaries | 10.audit.done, 10.fix.guards, 10.fix.docs, 10b, 10b.check, 10b.pin, 10c, 10c.test, 10c.gap, 10c.ci, 10a, 1.exit, 3.exit, 2.exit, 6.exit, 7.exit, 8.exit, 9.exit, 4.exit, 5.exit | review/progress.md | wt | done (2026-12-30, review/audit-final.md: four serious and nine smaller findings, rows 6e.* and 10d.*) |
 | 10d.report | Findings 5, 6 and 12 of review/audit-final.md: the fingerprint of a review has the static check scripts, the C code and the launch file that a claim rests on; the sentences of the page that carry the meaning are tested; `review/Boundary.lean` runs in the gate | 10.audit | scripts/security-report.py,scripts/check-claims.py,scripts/test-security-report*.py,scripts/gate.sh | wt | done (2026-12-30) |
 | 10d.docs | Findings 4, 10, 11 and 13: the drafts C, D and E and the question of B in review/claim-proposals.md, the exception of sealed-hello.camera, documents that are behind the code, how an application protects a button, the checklist of the reviewer, the traceability table of the ledger | 10.audit | review/claim-proposals.md,review/claim-checklist.md,docs | wt | done (2026-12-30, draft C and docs/protected-buttons.md follow the decision on 6e.clip) |
-| 10.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 10b, 10b.check, 10b.pin, 10c, 10c.test, 10c.gap, 10c.ci, 10.ci.arm, 10.audit, 10d.report, 10d.docs | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | todo |
+| 10.exit | Integrate registries, update safety, verdicts and report together. Verify targets and acceptance including platform CI, audit evidence and PR checklist | 10b, 10b.check, 10b.pin, 10c, 10c.test, 10c.gap, 10c.ci, 10.ci.arm, 10.audit, 10d.report, 10d.docs | docs/safety.md,docs/property-map.md,docs/security-claims.json,review/progress.md | solo | done (2026-12-30) |
 
-Exit criterion checked: [ ]
+Exit criterion checked: [x] (2026-12-30, evidence below; CI run 52798715071 of e0256137, is green on Linux, macOS, Windows and ARM Linux; the full gate on the same commit passed 66 of 66 steps in 847 s, Boundary and sanitizers passed)
+
+### Public reports exit evidence
+
+Collected on 2026-12-30 by Claude Code.
+
+| Point | Evidence |
+|---|---|
+| Registry with a schema (10a) | `docs/security-claims.json`, `scripts/check-claims.py`, `scripts/test-claims.py` |
+| Generator and `--check` (10b, 10c) | `scripts/security-report.py`, `docs/security.md`, `docs/security.json`, in the gate |
+| Same bytes twice; a deleted proof reference, another platform, a stale result, a missing denial test, a changed dependency; valid narrower claims stay | `scripts/test-security-report.py`, `scripts/test-security-report-attacks.py`, in the gate |
+| An unsupported build is unknown, links resolve, no secrets, host paths or session data | The same tests |
+| What ends a review | A changed statement, definition, denial test, static check script, C file or start file that the claim names (10d.report) |
+| The meaning of the page | The sentences that carry it are tested. The fault "unknown means that you are safe" fails now |
+| Audit | `review/audit.md`, `review/audit-login.md`, `review/audit-final.md`. All findings are repaired or named as limits |
+| Open for a human | All five answers are "unknown" until a person has reviewed their sentences (`review/claim-checklist.md`, `review/claim-proposals.md`). The plan asks for this review, and no model may do it. The report works without it and says so |
+| CI | CI run 52798715071 of e0256137, is green on Linux, macOS, Windows and ARM Linux; the full gate on the same commit passed 66 of 66 steps in 847 s, Boundary and sanitizers passed |
 
 ## Traceability
 
@@ -774,11 +807,11 @@ The ID is the number of the requirement in PLAN.md, not that of the phase. State
 | 3 | Authorization history | 2 | verified, audited in review/audit.md |
 | 4 | Password confidentiality | 8 | verified, audited in review/audit-login.md |
 | 5 | Trusted authentication | 9 | verified, audited in review/audit-login.md |
-| 6 | Frames and input | 4 | **not yet**: proved and audited in review/audit-final.md, its findings on protected buttons are open |
+| 6 | Frames and input | 4 | verified, audited in review/audit-final.md |
 | 7 | Resource bounds | 5 | verified, audited in review/audit.md |
 | 8 | Protocol readers | 6 | verified, audited in review/audit.md |
 | 9 | Native boundary | 7 | verified, audited in review/audit.md |
-| 10 | Public reports | 10 | **not yet**: audited in review/audit-final.md, no person has reviewed a sentence |
+| 10 | Public reports | 10 | verified, audited in review/audit-final.md; no person has reviewed a sentence yet, so every answer is unknown |
 
 The rows below were written while the work went on. The exit evidence of each phase is the complete list.
 
@@ -1177,3 +1210,5 @@ Answered:
 * 2026-12-30 — wave 73 (phases 4, 5, 8, draft #58), 03:05 to 04:20 UTC: 4b.frame, 4b.change, 7b.after, 6d.time and 6d.cover done (5). Split 4b.step (into 4b.change, 4b.inv, 4b.route, 4b.host, 4b.turn) and 6d.hold (into 6d.time, 6d.message). Added these seven and 7b.bus (8). Open rows 24 to 25. The human was asked what a changed message of a held protected button does (6d.message). CI run 52668049335 of wave 72 is green on Linux, macOS and Windows. Full gate on 5b33d76: 61 of 61 steps in 1545 s, Boundary and sanitizers passed. mem-test.sh failed once with full memory and passed when repeated (evidence of phase 5). 450 suites, 31098 declarations in 1100 modules, 1625 specs. After the gate only the ledger changed. No tasks returned. Commit "wave 73: record the wave".
 * 2026-12-30 — wave 74 (phases 2, 4, 5, 8, 9, 10, draft #58), 04:20 to 12:00 UTC: 49 rows done, 37 added, 2 split. Open rows 25 to 11. Milestones 2 and 5 are signed off again. Whole sign-in sessions are proved alike for an observer (`login_public_trace`), five planted leaks are each caught by a proof and a test. The audit of six milestones, the public report, the sessions of trusted authentication. Repaired: the size in the error of a paste, a password kept after a logout that cannot be drawn, Shift and the repeats of a held key after a prompt. The human decided three things: the message of a held protected button (option A), a CI job on ARM Linux (yes), and that milestone 8 does not wait for 4b.scoped. Full gate on 4a641600 (65 of 65 steps, 1082 s) and on 0c3b5f01 (65 of 65, 1225 s), Boundary and sanitizers passed. After the second one 4c.paste and 5c.trace.pair were merged with build, guards, 456 suites, live tests and axioms; the gate as a whole runs on them in CI. CI run 52727002280 is green on three systems. 33157 declarations in 1182 modules, 1692 specs. No tasks returned. Commit "wave 74: record the wave".
 * 2026-12-30 — wave 75 (phases 4, 8, 9, 10, draft #58), 12:00 to 13:20 UTC: 4c.clear.end and 6d.message done, 6d.ink and 6d.stamp added, open rows 11. A protected button sends the message of the press, and a change of its visible text cancels the press (`secure_click_message`, `secure_change_ends`, `secure_click_counts`, `secure_message_kept`). After a logout nothing of the old session is left in the places named (`login_logout_forgets`). Independent tests of time and cover on four loops. Independent audit of sections 4 and 5, repaired. The ARM job passed all tests of the sandbox on f2367b82 and failed in the sanitizers, repaired in `scripts/sanitize.sh`; macOS and Windows are green there. Checked here: build, guards, 456 suites, live tests, four fuzzers, axioms. 33329 declarations in 1186 modules. No tasks returned. Commit "wave 75: record the wave".
+* 2026-12-30 — wave 76 (phases 4, 8, 9, 10, draft #58), 13:20 to 16:04 UTC: 6d.ink, 6d.stamp, 6d.stamp.native, 6d.test, 4.exit, 5.exit, 10.ci.arm and 10.audit done (8). Added 6d.stamp.native, 6e.clip, 6e.tie, 10d.report, 10d.docs (5). Open rows 11 to 8. **Milestones 8 and 9 checked** with CI run 52770819974. The attack on the rules of protected buttons found no hole. The final audit found four serious and nine smaller gaps. CI runs 52779272097 and 52789183174 are green on four jobs. Full gates on 56885519 and 7b27544f: 65 of 65 steps.
+* 2026-12-30 — wave 77 (phases 4, 10, draft #58), from 16:04 UTC: 6e.tie, 6e.clip, 10d.report, 10d.docs, 6.exit, 10.exit done (6). None added. Open rows 8 to 2. The human decided that a protected button must be visible as a whole. **Milestones 4 and 10 checked** with CI run 52798715071 of e0256137, green on four jobs, and the full gate there, 66 of 66 steps in 847 s. No tasks returned. Commit "wave 77: 6.exit, 10.exit — milestones 4 and 10 signed off".
