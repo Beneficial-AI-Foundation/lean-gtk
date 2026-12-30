@@ -173,7 +173,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         data = load_registry(args.registry)
-    except (OSError, ValueError) as exc:
+    except OSError as exc:
+        parser.exit(1, f"check-claims: {args.registry.name}: {exc.strerror}\n")  # CI shows it: no folder of the machine.
+    except ValueError as exc:
         parser.exit(1, f"check-claims: {exc}\n")
     drafts = sum(c["text_review"] == "pending" for c in data["claims"].values())
     print(f"check-claims: {len(data['claims'])} claims, {drafts} of them drafts, schema valid")

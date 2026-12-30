@@ -89,6 +89,10 @@ SAID = {"PROVED": "proved", "PARTLY PROVED": "only partly proved", "TESTED ONLY"
         "DEFERRED": "not shown", "NOT APPLICABLE": "without a meaning now"}
 
 
+# Folders that belong to one machine. The report and every message are for others too.
+OWN = re.compile(r"(?<![\w.])/(?:home|Users|root|tmp|var|run)/[^\s'\":,;)]*|\b[A-Z]:\\[^\s'\":,;)]*")
+
+
 class Refused(Exception):
     """No report can be made at all."""
 
@@ -97,6 +101,20 @@ def sha(value):
     if not isinstance(value, (bytes, str)):
         value = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(value.encode() if isinstance(value, str) else value).hexdigest()
+
+
+def folders():
+    """This checkout and the home folder. A home that is `/`, as in a container, is no name of anything."""
+    home = os.path.expanduser("~")
+    return [f for f in (str(ROOT), home) if len(Path(f).parts) > 1 and Path(f).is_absolute()]
+
+
+def public(e):
+    """A message without the folders of this machine, since CI shows it to everybody."""
+    text = f"{Path(e.filename).name}: {e.strerror}" if isinstance(e, OSError) and e.filename else str(e)
+    for f in folders():
+        text = text.replace(f + os.sep, "").replace(f, ".")
+    return OWN.sub("(a path of this machine)", text)
 
 
 def words(text):
@@ -171,7 +189,7 @@ def read_suites(wanted):
     `expect "name" true`. `runs` says whether the test program has the suite in its list. What a test does is not
     read: that it tests what its name says is a part of the review."""
     code = runpy.run_path(str(ROOT / "scripts/hygiene.py"))["strip_code"]  # Keeps every place in the text.
-    listed = set(re.findall(r"[\w.]+\.suite\b", code((ROOT / "Tests/Registry.lean").read_text(encoding="utf-8"))
+    listed = set(re.findall(r"(?:\bTests\.)?\b([\w.]+\.suite)\b", code((ROOT / "Tests/Registry.lean").read_text(encoding="utf-8"))
                             .partition("def registry")[2]))
     suites = {}
     for path in sorted((ROOT / "Tests").rglob("*.lean")):
@@ -180,10 +198,11 @@ def read_suites(wanted):
         bare = code(text) if found else ""
         for m in found:
             if bare.startswith("def suite", m.start()):
-                space = re.findall(r"^namespace Tests\.(\S+)", bare[:m.start()], re.M)
+                own = {".".join(path.relative_to(ROOT / "Tests").with_suffix("").parts),
+                       *re.findall(r"^namespace Tests\.(\S+)", bare[:m.start()], re.M)[-1:]}
                 tests = re.finditer(r'\b(?:expect|check)\s+"((?:[^"\\]|\\.)*)"(?!\s*\(?\s*true\s*\)?\s*$)', text, re.M)
                 suites.setdefault(m[1], []).append({
-                    "file": path.relative_to(ROOT).as_posix(), "runs": bool(space) and f"{space[-1]}.suite" in listed,
+                    "file": path.relative_to(ROOT).as_posix(), "runs": any(f"{n}.suite" in listed for n in own),
                     "tests": [t[1] for t in tests if not bare[t.start()].isspace()]})
     return suites
 
@@ -682,11 +701,16 @@ def stable(report):
 def private(report):
     """Why the report cannot leave this machine, or None."""
     text = json.dumps(report, ensure_ascii=False)
-    if str(Path.home()) in text or str(ROOT) in text or re.search(r"(?<![\w.])/(?:home|Users|root|tmp|var|run)/|\b[A-Z]:\\", text):
+    if any(f in text for f in folders()) or OWN.search(text):
         return "a path of this machine"
-    names = {getpass.getuser(), socket.gethostname()} - {"root", "localhost", ""}
+    try:
+        user = getpass.getuser()
+    except (OSError, KeyError):  # A container can run as a number without a name.
+        user = ""
+    names = {user, socket.gethostname()} - {"root", "localhost", ""}
     # Only this part comes from the machine. The rest is public source, where a word such as "lean" is no name.
-    local = json.dumps([report["build"]["platform"], report["build"]["installation"]])
+    installation = report["build"]["installation"]
+    local = json.dumps([report["build"]["platform"], installation if isinstance(installation, dict) else None])
     if any(re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", local) for n in names):
         return "a name of this machine or its user"
     return None
@@ -910,7 +934,7 @@ def record(path, names):
             raise Refused("the checkout changed during the check")
         if entry["status"] == "failed":
             failed = True
-            sys.stderr.write(text)
+            sys.stderr.write(public(text))
         old = [e for e in old if (e["check"], e["platform"]) != (name, here["platform"])] + [{**entry, **here}]
         old.sort(key=lambda e: (e["check"], e["platform"], e["revision"]))
         path.write_text(json.dumps({"schema": 1, "results": old}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
@@ -982,7 +1006,7 @@ def main():
             raise Refused(f"the report would contain {problem}")
         wanted = pages(report, list(x["registry"]["claims"]))
     except (Refused, ValueError, OSError) as e:
-        print(f"security-report: {e}", file=sys.stderr)
+        print(f"security-report: {public(e)}", file=sys.stderr)
         return 2
     if args.json:
         args.json.write_text(json.dumps(report, indent=1, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8",
