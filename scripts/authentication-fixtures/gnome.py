@@ -254,7 +254,7 @@ class Client:
         self.trace = WORK + "/trace"
         self.proc = subprocess.Popen(
             ["strace", "-ff", "-ttt", "-xx", "-s", "1000000", "-e", "trace=connect,sendmsg,recvmsg,sendto", "-e", "signal=none",
-             "-o", self.trace, "/client", DISPLAY, "long", "-", "open", "long", "-", "shell", "short", "-", "shell",
+             "-o", self.trace, "/client", DISPLAY, "long", "-", "open", "long", "-", "open", "long", "-", "shell", "short", "-", "shell",
              "long", "-", "shell"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(WORK + "/errors", "wb"))
         self.proc.stdin.write(given)
@@ -479,28 +479,37 @@ def cases(control, password, trace, shell):
         client.until("end, refused 0, code 0; ")
         time.sleep(1.5)
 
+    def new_run(what, open_=False):
+        """The window closes while the user types, and the program opens the next one with a new run of the driver."""
+        ask(C)
+        downs = types()
+        lines = client.line_all()
+        assert "end, refused 0, code 0; " in lines, lines
+        got = keys(lines)
+        seen = sum(x.endswith("down") for x in got)
+        assert seen >= len(downs) - 1 if open_ else not got, (what, got)
+        print(f"typing: {what}: of {len(text)} letters {len(downs)} reach the next window, and the program sees {seen}", flush=True)
+        said(FIRST + [("ask", 1, "n"), ("cancel", "n"), DENIED], what)
+
     control_key("in the first window")
     typed(X, "cancelled", "CONTROL, a quiet time of one nanosecond, withdrawn by the program", open_=True)
-    desk.key(ESC)
+    new_run("CONTROL, a quiet time of one nanosecond, the window closes and a new run opens another", open_=True)
     ask(C)
     next_window()
     said(FIRST + [("ask", 1, "n"), ("cancel", "n"), DENIED], "closed")
 
+    control_key("after the closed window")
     typed(X, "cancelled", "withdrawn by the program")
     desk.key(J)
     assert not client.events(1.2), "too early"
     desk.key(J)
     time.sleep(2.4)
     control_key("after waiting, without the pointer", free=False)
-    # LIMIT: the window that asked closes, and the program opens another one. That is another run of the driver.
-    ask(C)
-    downs = types()
-    lines = client.line_all()
-    assert "end, refused 0, code 0; " in lines, lines
-    seen = sum(x.endswith("down") for x in keys(lines))
-    print(f"LIMIT: the program closes the window while the user types, and opens another one with a new run: of {len(text)} "
-          f"letters {len(downs)} reach it, and the program sees {seen}", flush=True)
-    said(FIRST + [("ask", 1, "n"), ("cancel", "n"), DENIED], "closed while typing")
+    new_run("the window closes and a new run opens another")
+    desk.key(J)
+    time.sleep(2.4)
+    assert not keys(client.line_all()), "too early in the new run"
+    control_key("in the new run after waiting, without the pointer", free=False)
 
     typed(V, "expired", "after the deadline of two seconds")
     control_key("after a press of the pointer")
@@ -509,7 +518,10 @@ def cases(control, password, trace, shell):
     next_window()
     said(FIRST + [("ask", 1, "n"), ("cancel", "n"), DENIED], "closed after the deadline")
 
-    control_key("before the prompt")
+    client.events()
+    desk.key(J)
+    assert not keys(client.line_all()), "the run before closed its window in that time"
+    control_key("before the prompt, after a press of the pointer in the new run")
 
     def right():
         begin = time.time()

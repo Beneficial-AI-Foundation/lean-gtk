@@ -77,7 +77,7 @@ theorem seat_frame_passed : Spec.seat_frame_passed := by
 
 /-- Each step reads at the place that the last one left. -/
 theorem seat_stream_read : Spec.seat_stream_read :=
-  ⟨fun _ _ _ _ _ _ _ b ok fits => Backend.start_incoming ok b fits,
+  ⟨fun _ _ _ _ _ _ _ _ b ok fits => Backend.start_incoming ok b fits,
     fun _ b idle fits => Backend.settled_incoming idle b fits,
     fun _ _ _ busy inc ok => Backend.pump_waits busy inc ok,fun _ _ _ _ inc => Backend.step_reads inc⟩
 

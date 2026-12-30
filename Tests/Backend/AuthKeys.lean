@@ -57,13 +57,13 @@ private def word : RawEvent → String
   | .pointer p => match p.action with | .down _ => "click" | .up _ => "unclick" | _ => "move"
   | _ => "wheel"
 
-private def play (lim : Limits) (script : List (Nat × Act)) : Hold × String :=
+private def play (lim : Limits) (script : List (Nat × Act)) (first : Hold := .start false) : Hold × String :=
   let (s,out) := script.foldl (fun (s,out) (t,a) =>
     let i := a.input t
     let more := match i with
       | .event now e => if (s.event lim now e).2 then [word e] else []
       | _ => []
-    (s.step lim i,out ++ more)) (Hold.initial,([] : List String))
+    (s.step lim i,out ++ more)) (first,([] : List String))
   (s," ".intercalate out)
 
 private def heard (script : List (Nat × Act)) : String := (play .default script).2
@@ -117,6 +117,16 @@ private def scripts : List (String × List (Nat × Act) × String) := [
   ("a key that was held for the prompt repeats after the end",[(500,.told 1),(500,.focus true),(510,.press 30),
     (520,.click),(530,.press 30 true),(535,.text (.commit "a")),(540,.release 30)],"in click")]
 
+/-- Name, script, what a run gets that begins with `held`, and what one gets without. -/
+private def later : List (String × List (Nat × Act) × String × String) := [
+  ("the rest of the password",[(0,.focus true),(1,.release 28),(2,.press 30),(3,.text (.commit "a"))],"in","in -28 +30 a"),
+  -- Fails if the time before the window got the keyboard counts.
+  ("waiting, one nanosecond less",[(9000,.idle),(9001,.focus true),(11000,.idle 999999),(11001,.press 30)],"in","in +30"),
+  ("waiting",[(9001,.focus true),(11001,.idle),(11001,.press 30)],"in +30","in +30"),
+  ("a press of the pointer",[(0,.focus true),(1,.click),(2,.press 30),(3,.release 30)],"in click +30 -30","in click +30 -30"),
+  ("a question of its own",[(0,.focus true),(1,.click),(2,.press 47),(2,.ask 1),(3,.click),(4,.press 30)],
+    "in click +47 click","in click +47 click")]
+
 private def free (keys : Nat) : Limits := {Limits.default with eventQueue := keys}
 
 def suite : Suite where
@@ -135,6 +145,12 @@ def suite : Suite where
     -- Nothing changes for a program that does not ask, also with a repeat and a release from nowhere.
     let got := heard [(0,.press 30 true),(1,.release 31),(2,.text (.commit "x")),(3,.told 1),(4,.press 32)]
     bad := bad + (← expect s!"without a question: {got}" (got == "=30 -31 x +32"))
+    -- A run after one that ended while keys were kept away. Each is beside the same script in a process without a question.
+    for (what,script,wanted,control) in later do
+      let got := (play .default script (.start true)).2
+      bad := bad + (← expect s!"a later run, {what}: {got}" (got == wanted))
+      let got := heard script
+      bad := bad + (← expect s!"a first run, {what}: {got}" (got == control))
     -- More keys than the table takes: the press passes, and only its release is lost.
     let got := (play (free 1) [(0,.press 30),(1,.press 31),(2,.ask 1),(3,.release 31),(4,.release 30)]).2
     bad := bad + (← expect s!"a full table of keys: {got}" (got == "+30 +31 -30"))

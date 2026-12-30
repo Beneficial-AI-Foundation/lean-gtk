@@ -572,6 +572,11 @@ def user(control, password, trace, outside):
                         c_ = Compositor(conn, proc)
                         c_.start(KEYS)
                         time.sleep(1)
+                        if short and not outside:
+                            # The run before closed its window while the prompt was open. So this one begins without keys.
+                            c_.key(47)
+                            c_.silent(0.2)
+                            c_.free()
                         cases(control, password, trace, c_, conn, proc, plants, short, outside)
                         if short:
                             mock.end(c_, conn)

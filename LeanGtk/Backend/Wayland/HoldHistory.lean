@@ -196,27 +196,48 @@ theorem given_questions {heard ends keys} {result : Runtime.State σ μ lim × H
     exact .inl (by rw [all]; exact here)
   | passes _ e now _ _ | kept _ e now _ _ => exact .inl (by rw [Hold.event_questions]; exact here)
 
-/-- In every run the keys are those of a run of `Hold` from its start. -/
+/-- What any calls make of this state. Unlike `Execution` it names the state that it begins with. -/
+inductive Reached (s : State σ μ ε ρ lim) : State σ μ ε ρ lim → Prop where
+  | refl : Reached s s
+  | call {t u : State σ μ ε ρ lim} {op : Call μ ρ} {out : Output μ ε} (before : Reached s t)
+      (ok : op.invoke t = .ok (u,out)) : Reached s u
+
+/-- One call continues a run of `Hold`. -/
+theorem Call.keys {op : Call μ ρ} (ok : op.invoke s = .ok (t,out)) : ∃ xs, t.keys = s.keys.run lim xs := by
+  have rested : ∃ ys, (op.rested s).keys = s.keys.run lim ys := by
+    cases op with
+    | repeated now => exact ⟨[.rest (s.time now)],rfl⟩
+    | _ => exact ⟨[],rfl⟩
+  obtain ⟨ys,eq⟩ := rested
+  obtain ⟨_,⟨_,same⟩ | ⟨keys,result,given,_,next⟩⟩ := Call.handed ok
+  · exact ⟨ys,same.trans eq⟩
+  · obtain ⟨zs,more⟩ := given_run given
+    refine ⟨ys ++ zs ++ [.asked (questions (op.rested s).asks result.2.records) result.1.host.clock.now],?_⟩
+    rw [next,more,eq]
+    simp [Hold.run,Hold.step]
+
+/-- The keys are those of a run of `Hold` from the beginning that `start` was given. -/
+theorem Reached.keys {asks : ε → Bool} {held : Bool} (begun : Backend.start p cfg mode startTime asks held = .ok (s,out))
+    (h : Reached s t) : ∃ xs, t.keys = (Hold.start held).run lim xs := by
+  induction h with
+  | refl => exact ⟨[],(start_keys begun).2⟩
+  | call _ ok ih =>
+    obtain ⟨xs,eq⟩ := ih
+    obtain ⟨ys,more⟩ := Call.keys ok
+    exact ⟨xs ++ ys,by rw [more,eq]; simp [Hold.run]⟩
+
+/-- In every run the keys are those of a run of `Hold`, from one of its two beginnings. -/
 theorem Execution.keys (run : Execution p cfg mode startTime calls (.ok (s,out))) :
-    ∃ xs, s.keys = Hold.initial.run lim xs := by
+    ∃ held xs, s.keys = (Hold.start held).run lim xs := by
   generalize heq : (Except.ok (s,out) : Result _) = result at run
   induction run generalizing s out with
-  | start ok => cases heq; exact ⟨[],(start_keys ok).2⟩
+  | start ok => cases heq; exact ⟨_,[],(start_keys ok).2⟩
   | @next _ previous op _ _ ok ih =>
     obtain ⟨u,o⟩ := previous
     cases heq
-    obtain ⟨xs,eq⟩ := ih rfl
-    have rested : ∃ ys, (op.rested u).keys = Hold.initial.run lim ys := by
-      cases op with
-      | repeated now => exact ⟨xs ++ [.rest (u.time now)],by simp [Call.rested,State.quieted,Hold.run,Hold.step,eq]⟩
-      | _ => exact ⟨xs,eq⟩
-    obtain ⟨ys,eq⟩ := rested
-    obtain ⟨_,⟨_,same⟩ | ⟨keys,result,given,_,next⟩⟩ := Call.handed ok
-    · exact ⟨ys,same.trans eq⟩
-    · obtain ⟨zs,more⟩ := given_run given
-      refine ⟨ys ++ zs ++ [.asked (questions (op.rested u).asks result.2.records) result.1.host.clock.now],?_⟩
-      rw [next,more,eq]
-      simp [Hold.run,Hold.step]
+    obtain ⟨held,xs,eq⟩ := ih rfl
+    obtain ⟨ys,more⟩ := Call.keys ok
+    exact ⟨held,xs ++ ys,by rw [more,eq]; simp [Hold.run]⟩
 
 /-- Keys that were kept away pass again only after one of these. -/
 theorem Call.ends {op : Call μ ρ} (ok : op.invoke s = .ok (t,out)) (before : s.keys.holding = true)
