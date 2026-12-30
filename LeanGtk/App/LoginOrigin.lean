@@ -73,7 +73,8 @@ private theorem tap (k : Nat) (o : Owner) {msg : Msg} (plain : msg.Plain) : Held
   refine .inl ⟨rfl,rfl,?_⟩
   constructor <;> intros <;> first | contradiction | (rename_i eq; cases eq; exact plain)
 
-private theorem main_held (account : String) (m : Model) {o : Owner} (key : o.key = .main) :
+/-- The views of the main window. -/
+theorem main_held (account : String) (m : Model) {o : Owner} (key : o.key = .main) :
     ∀ n ∈ (main account m).nodes.toList, n.Every (Held m.shown.field o) := by
   obtain ⟨⟨phase,failed,number⟩,s⟩ := m
   cases phase
@@ -87,7 +88,8 @@ private theorem main_held (account : String) (m : Model) {o : Owner} (key : o.ke
     | exact tap _ _ (fun _ _ h => by cases h)
     | exact .inr ⟨key,number,s,Nat.le_refl _,rfl⟩
 
-private theorem status_held (s : Public) (k : Nat) (o : Owner) : ∀ n ∈ (status s).nodes.toList, n.Every (Held k o) := by
+/-- The views of the second window. -/
+theorem status_held (s : Public) (k : Nat) (o : Owner) : ∀ n ∈ (status s).nodes.toList, n.Every (Held k o) := by
   repeat' first
     | exact List.forall_mem_nil _
     | refine List.forall_mem_cons.mpr ⟨?_,?_⟩
@@ -99,7 +101,8 @@ private theorem status_held (s : Public) (k : Nat) (o : Owner) : ∀ n ∈ (stat
 /-- What each view of the program is: none edits a text of several lines, and a field has no handler for taps. -/
 def Simple (u : Nature Msg) : Prop := u.editor = none ∧ (u.kind = .textField → u.handlers.onTap = none)
 
-private theorem simple (account : String) (m : Model) :
+/-- The views of both windows. -/
+theorem simple (account : String) (m : Model) :
     (∀ n ∈ (main account m).nodes.toList, n.Each Simple) ∧ ∀ n ∈ (status m.shown).nodes.toList, n.Each Simple := by
   obtain ⟨⟨phase,failed,number⟩,s⟩ := m
   constructor <;> cases phase
