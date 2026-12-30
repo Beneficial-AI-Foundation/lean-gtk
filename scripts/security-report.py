@@ -118,7 +118,8 @@ def git(*args):
 
 
 def source():
-    return {"revision": git("rev-parse", "HEAD"), "clean": not git("status", "--porcelain")}
+    # A setting of the user can hide new files from `git status`.
+    return {"revision": git("rev-parse", "HEAD"), "clean": not git("status", "--porcelain", "--untracked-files=all")}
 
 
 def host():
@@ -228,15 +229,18 @@ def verify_installation(folder, evidence, program=None):
 
 
 def read_results(paths):
+    unique = runpy.run_path(str(ROOT / "scripts/check-claims.py"))["unique_object"]
     entries = []
     for path in paths:
         try:
-            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            data = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=unique)
             if data["schema"] != 1:
                 raise ValueError
             for e in data["results"]:
                 if e.keys() - {"suites", "denied"} != {"check", "status", "revision", "platform", "toolchain"} \
-                        or not all(isinstance(v, str) for k, v in e.items() if k not in ("suites", "denied")):
+                        or not all(isinstance(v, str) for k, v in e.items() if k not in ("suites", "denied")) \
+                        or not all(isinstance(e.get(k, []), list) for k in ("suites", "denied")) \
+                        or e["status"] not in ("passed", "skipped", "failed"):
                     raise ValueError
                 entries.append(e)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):

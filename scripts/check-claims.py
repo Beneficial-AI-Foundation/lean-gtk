@@ -11,6 +11,7 @@ that a claim names under evidence.manual. A reviewer is a role, never a name.
 """
 
 import argparse
+from datetime import date
 from graphlib import TopologicalSorter
 import json
 from pathlib import Path
@@ -69,7 +70,11 @@ def strings(path, values, pattern=None, *, required=False):
 def validate_reviewer(path, record):
     string(f"{path}.by", record["by"], ID)
     string(f"{path}.kind", record["kind"], "person|model")
-    string(f"{path}.date", record["date"], r"\d{4}-\d{2}-\d{2}")
+    string(f"{path}.date", record["date"], r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+    try:
+        date.fromisoformat(record["date"])
+    except ValueError:
+        raise ValueError(f"{path}.date is no day of the calendar") from None
 
 
 def validate_review(path, review):
