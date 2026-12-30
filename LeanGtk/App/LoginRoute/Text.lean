@@ -106,24 +106,33 @@ theorem routeText_alike [Unicode.LineEndsAlone] {r : μ → μ → Prop} (refl :
           (live_every left live _ (.head _)) (by unfold Editor.endLocal; split <;> exact hidden) twin.endLocal
           (fun _ ok => a.input.step_lined own (lines x) ok) (fun _ ok => b.input.step_lined own' (lines y) ok)
 
+/-- A text issues no token, and nobody listens to it. -/
+theorem subscribed_text (subs : List (Sub μ)) (x : TextEvent) : subscribed subs ⟨.text x,false⟩ none = [] := by
+  simp only [subscribed,Bool.false_eq_true,↓reduceIte]
+  refine List.filterMap_eq_nil_iff.mpr fun sub _ => ?_
+  cases sub <;> rfl
+
+/-- **`Route.answer` for a text.** -/
+theorem answerText_alike [Unicode.LineEndsAlone] {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Config μ lim α}
+    (blind : cfg.Blind) {s t : State μ lim α} (same : s.Alike t) (left : s.Every (Speaks lim r))
+    (right : t.Every (Speaks lim r)) (seated : s.Seated) {x y : TextEvent} (texts : TextsAlike s t x y) :
+    (answer (cfg.during none) none s ⟨.text x,false⟩).Alike r (answer (cfg.during none) none t ⟨.text y,false⟩) := by
+  have blind : (cfg.during none).Blind := ⟨blind.handler,blind.keyReply,blind.clear,blind.accept⟩
+  change (receive (cfg.during none) _ ⟨.text x,false⟩).Alike r (receive (cfg.during none) _ ⟨.text y,false⟩)
+  rw [receive_text,receive_text,← carried_alike blind same]
+  exact routeText_alike refl blind (same.carry (carried (cfg.during none) s)) left right seated texts
+
 /-- **`Route.native` for a text.** -/
 theorem nativeText_alike [Unicode.LineEndsAlone] {r : μ → μ → Prop} (refl : ∀ m, r m m) {cfg : Config μ lim α}
     (blind : cfg.Blind) {s t : State μ lim α} (same : s.Alike t) (left : s.Every (Speaks lim r))
     (right : t.Every (Speaks lim r)) (seated : s.Seated) (now : Instant) {x y : TextEvent} (texts : TextsAlike s t x y) :
     (native cfg s now (.text x)).Alike r (native cfg t now (.text y)) := by
   have lets (v : Validator.State) (z : TextEvent) : Lets lim v (.text z) := ⟨rfl,rfl,fun no => by cases no⟩
-  have unheard (z : TextEvent) : subscribed cfg.subscriptions ⟨.text z,false⟩ none = [] := by
-    simp only [subscribed,Bool.false_eq_true,↓reduceIte]
-    refine List.filterMap_eq_nil_iff.mpr fun sub _ => ?_
-    cases sub <;> rfl
   refine native_alike same now (lets _ x) (lets _ y) (fun _ => rfl) (fun _ => rfl) (token := none) rfl ?_ ?_
-  · rw [unheard,unheard]
+  · rw [subscribed_text,subscribed_text]
     exact ⟨rfl,fun _ _ _ no => by cases no⟩
-  · have ticked := same.at_ (s.activation.tick lim now)
-    have clock : s.activation = t.activation := same.part (·.activation)
-    have blind : (cfg.during none).Blind := ⟨blind.handler,blind.keyReply,blind.clear,blind.accept⟩
-    change (receive (cfg.during none) _ ⟨.text x,false⟩).Alike r (receive (cfg.during none) _ ⟨.text y,false⟩)
-    rw [receive_text,receive_text,← clock,← carried_alike blind ticked]
-    exact routeText_alike refl blind (ticked.carry _) left right seated texts
+  · have clock : s.activation = t.activation := same.part (·.activation)
+    rw [← clock]
+    exact answerText_alike refl blind (same.at_ (s.activation.tick lim now)) left right seated texts
 
 end LeanGtk.Route

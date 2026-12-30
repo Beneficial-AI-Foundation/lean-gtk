@@ -9,8 +9,10 @@ the same requests for the clipboard, and it sends equally many messages, which d
 Both routes keep only views of the sign-in program (`Login.Held`), and the texts of their editors have no line end.
 `login_origin` says that this is so in every run with quiet settings.
 
-**Not said.** The pointer: scroll, pinch and window events and the loss of a pointing device belong to it. It is open. That
-the runtime above the router keeps the relation is open too.
+`login_route` puts them together: one call of the router by its host, whichever it is.
+
+**Not said.** That the runtime above the router keeps the relation is open. It also has to show that the editor of the
+password stays in both runs or in neither when a new view comes (`State.keepsText`).
 -/
 
 namespace LeanGtk.Spec
@@ -63,7 +65,8 @@ X-6, C-5. **What the statements here ask of a route is so in every run.** Take a
 settings of the host, any profile, inputs and answers, where the host itself brings no edit of the password for a window
 or a field that never had one. In each window at the end, the views have the handlers of the program, an editor of one line
 belongs to the text field with the keyboard, this view has no editor of several lines, and a password field has no handler
-for taps. -/
+for taps. The last part of the statement says more about the tree: no view edits a text of several lines, and no text field
+has a handler for taps. -/
 def login_route_run : Prop :=
   ∀ {lim : Limits} (account : String) (check : String → Login.Outcome) (profile : Option Windows.Restricted.Profile)
     (cfg : Runtime.Config Login.Msg lim) (serialize : Bool) (m : Login.Machine lim)
@@ -71,7 +74,8 @@ def login_route_run : Prop :=
     Windows.History.Run profile (Login.program account check) cfg .ordinary serialize m entries →
     (∀ e ∈ entries, e.Brings fun model => Login.Sent model.shown.field) →
     ∀ (o : WindowRoster.Owner) (w : Windows.WindowState Login.Msg lim), m.state.windows[o]? = some w →
-      w.host.route.Every (Login.Held m.state.model.shown.field o) ∧ w.host.route.Seated ∧ w.host.route.Fielded
+      w.host.route.Every (Login.Held m.state.model.shown.field o) ∧ w.host.route.Seated ∧ w.host.route.Fielded ∧
+        w.host.route.Plain
 
 /-- PRIMARY SPEC
 X-6, C-5. **A cut that the clipboard refuses.** Both routes have a text to cut or neither has, and it is never that of the
@@ -141,5 +145,47 @@ def login_route_present : Prop :=
     (x y : LaidOut Login.Msg lim), cfg.Blind → cfg.Unread → cfg.FocusBlind → s.Alike t → x.veil = y.veil →
     s.keepsText x = t.keepsText y →
       (present cfg s now x).Alike (Login.Msg.Alike lim) (present cfg t now y)
+
+/-- PRIMARY SPEC
+X-6, C-5. **The pointer**: movements, buttons, the wheel, a pinch, and events of the window itself, such as the loss of the
+input (`Route.spatial`: every event that is no key and no text). Such an event is the same in both runs. Then nobody can tell
+the two routes apart after it, nor what the router has sent. The same is true when the pointing device is gone.
+
+A press in the password field puts the caret before one of the bullets, and a drag selects bullets. Where that is depends on
+the picture of the field and on the old caret, so on the number of characters and never on the characters. A second or third
+press selects no word.
+
+If the message of a button changes while it is held, the router sends the one that the button has when it is let go. This
+statement holds for that, because both buttons differ in the private text alone. -/
+def login_route_pointer : Prop :=
+  ∀ {lim : Limits} {α : Type} (cfg : Config Login.Msg lim α) (s t : State Login.Msg lim α) (now : Instant), cfg.Blind →
+    cfg.Unread → s.Alike t →
+      (∀ e : RawEvent, spatial e = true → (native cfg s now e).Alike (Login.Msg.Alike lim) (native cfg t now e)) ∧
+      (cancelPointer cfg s now).Alike (Login.Msg.Alike lim) (cancelPointer cfg t now)
+
+/-- PRIMARY SPEC
+X-6, C-5. **The whole router.** The settings are quiet settings of the host, as the sign-in program has them. Two routes are
+alike, and both are such as every run makes them (`State.Ready`, by `login_route_run`). The host makes one call of the router
+in each (`Route.Call`): native events, one or several at once, the loss of the pointing device, an answer of the clipboard, a
+reading of the clock, a new view, a refused cut, a request for the focus, the start of a drag, another scale, or the end of
+the window. The two calls may take each other's place (`Route.CallAlike`). Then:
+
+* nobody can tell the two routes apart after it, nor what the router has sent;
+* both routes ask to be woken at the same time;
+* both routes are ready for the next call, if a new view has the handlers of the program and is plain.
+
+**In a group of events** each pair has to be one that may take each other's place when it arrives, after the events before it
+in the group (`Route.BatchAlike`). For one event this is `Route.EventAlike`.
+
+**One condition stays with the caller.** For a new view, `CallAlike` asks that the editor of the password stays in both
+routes or in neither (`State.keepsText`). It is not proved here that two alike runs have this. -/
+def login_route : Prop :=
+  ∀ {lim : Limits} (cfg : Host.Config Login.Msg lim) (s t : State Login.Msg lim SecureAction.State) (k : Nat)
+    (o : WindowRoster.Owner) (a b : Call Login.Msg lim), Login.Quiet lim cfg → s.Alike t → s.Ready (Login.Held k o) →
+    t.Ready (Login.Held k o) → CallAlike (Host.routing cfg []) s t a b →
+      (call (Host.routing cfg []) s a).Alike (Login.Msg.Alike lim) (call (Host.routing cfg []) t b) ∧
+      deadline (call (Host.routing cfg []) s a).state = deadline (call (Host.routing cfg []) t b).state ∧
+      (a.Fits (Login.Held k o) → (call (Host.routing cfg []) s a).state.Ready (Login.Held k o)) ∧
+      (b.Fits (Login.Held k o) → (call (Host.routing cfg []) t b).state.Ready (Login.Held k o))
 
 end LeanGtk.Spec

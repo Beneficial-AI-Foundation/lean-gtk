@@ -5,6 +5,9 @@ import LeanGtk.App.LoginRoute.Focus
 import LeanGtk.App.LoginRoute.Keys
 import LeanGtk.App.LoginRoute.Time
 import LeanGtk.App.LoginRoute.Present
+import LeanGtk.App.LoginRoute.Pointer
+import LeanGtk.App.LoginRoute.Batch
+import LeanGtk.App.LoginRoute.Whole
 import LeanGtk.App.LoginRoute.Dispatch
 import LeanGtk.App.LoginRoute.End
 
@@ -45,6 +48,13 @@ theorem _root_.LeanGtk.Login.Quiet.unread {cfg : Host.Config Login.Msg lim} (qui
     rw [SecureAction.candidate_same root same.session (same.left.trans same.right.symm) (fun v => by
       rw [same.right,← Retained.veil_cover]
       exact quiet.accept v) p]
+  permit gate c d now u v p same views := by
+    have root := same.root
+    rw [LaidOut.veil_cover,LaidOut.veil_cover] at root
+    rw [HitTarget.veil_cover,HitTarget.veil_cover] at views
+    exact SecureAction.permit_same root same.session (same.left.trans same.right.symm) (fun v => by
+      rw [same.right,← Retained.veil_cover]
+      exact quiet.accept v) gate now p views
 
 /-- They say which view may have the keyboard without a look at the password. -/
 theorem _root_.LeanGtk.Login.Quiet.focusBlind {cfg : Host.Config Login.Msg lim} (quiet : Login.Quiet lim cfg)
@@ -64,35 +74,21 @@ theorem _root_.LeanGtk.Login.Quiet.deaf {cfg : Host.Config Login.Msg lim} (quiet
     cases key <;> cases l : k.logical <;>
       simp_all [Shortcut.Chord.ofKey,Shortcut.Chord.normalized]
 
+/-- **In every run each view edits one text at most, and a text field has no handler for taps.** -/
+theorem _root_.LeanGtk.Login.plain {account : String} {check : String → Login.Outcome}
+    {profile : Option Windows.Restricted.Profile} {cfg : Runtime.Config Login.Msg lim} {serialize : Bool}
+    {m : Login.Machine lim} {entries : List (Windows.History.Entry Login.Model Login.Msg Empty Unit lim)}
+    (run : Windows.History.Run profile (Login.program account check) cfg .ordinary serialize m entries)
+    {o : WindowRoster.Owner} {w : Windows.WindowState Login.Msg lim} (here : m.state.windows[o]? = some w) :
+    w.host.route.Plain := fun _ root t mem => t.nature_of_mem (Login.simple_run run here root) mem
+
 /-- **In every run the view with the keyboard edits one text, and the password field has no handler for taps.** -/
 theorem _root_.LeanGtk.Login.fielded [Unicode.LineEndsAlone] {account : String} {check : String → Login.Outcome}
     {profile : Option Windows.Restricted.Profile} {cfg : Runtime.Config Login.Msg lim} {serialize : Bool}
     {m : Login.Machine lim} {entries : List (Windows.History.Entry Login.Model Login.Msg Empty Unit lim)}
     (run : Windows.History.Run profile (Login.program account check) cfg .ordinary serialize m entries)
     {o : WindowRoster.Owner} {w : Windows.WindowState Login.Msg lim} (here : m.state.windows[o]? = some w) :
-    w.host.route.Fielded := by
-  have seated := run.seated here
-  constructor
-  · intro _
-    cases found : activeEditor w.host.route with
-    | none => rfl
-    | some ed =>
-      obtain ⟨_,_,found⟩ := Option.bind_eq_some_iff.mp found
-      obtain ⟨_,_,found⟩ := Option.bind_eq_some_iff.mp found
-      obtain ⟨r,root,t,mem,binding⟩ := seated.2 (Editors.lookup_nonempty found)
-      have plain : t.node.source.props.editor = none := (t.nature_of_mem (Login.simple_run run here root) mem).1
-      unfold editorBinding at binding
-      rw [plain] at binding
-      cases a : t.handlers.onChange.isSome <;> rw [a] at binding <;> cases binding
-  · intro secret t view
-    obtain ⟨e,secret⟩ := Option.isSome_iff_exists.mp secret
-    obtain ⟨f,live,text,_⟩ := secret_live secret
-    obtain ⟨u,found,kind,_⟩ := seated.1 (by rw [(line_live live text).2.2.2.2]; rfl)
-    cases view.symm.trans found
-    unfold focused at view
-    obtain ⟨_,_,view⟩ := Option.bind_eq_some_iff.mp view
-    obtain ⟨r,root,view⟩ := Option.bind_eq_some_iff.mp view
-    exact (HitTarget.nature_of_mem (Login.simple_run run here root) (List.mem_of_find?_eq_some view)).2 kind
+    w.host.route.Fielded := (Login.plain run here).fielded (run.seated here)
 
 /-- **What the password field says depends on the number of characters alone**, and no other view takes text. -/
 theorem _root_.LeanGtk.Login.Held.speaks [Unicode.LineEndsAlone] {k : Nat} {o : WindowRoster.Owner} {h : Handlers Login.Msg}

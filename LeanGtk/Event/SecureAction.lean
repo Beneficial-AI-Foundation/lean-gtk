@@ -321,4 +321,18 @@ theorem candidate_same {g : String → String} {a b : Grab.Context μ lim} (root
     rw [one a accept,one b rfl,root]
     simp only [candidate,accept,session.owner]
 
+/-- A press on a protected view is permitted or not, whatever the private texts are. -/
+theorem permit_same {g : String → String} {a b : Grab.Context μ lim} (root : a.root.cover g = b.root.cover g)
+    (session : a.session.Same b.session) (accept : a.accept = b.accept)
+    (blind : ∀ r, b.accept (r.cover g) = b.accept r) (s : State) (time : Nat) (p : Point) {t u : HitTarget μ lim}
+    (target : t.cover g = u.cover g) : permit s a time t p = permit s b time u p := by
+  have id : t.id = u.id := by
+    have name (t : HitTarget μ lim) : (t.cover g).id = t.id := LaidOut.cover_id ..
+    rw [← name t,target,name]
+  have fits : t.accepts a.accept p = u.accepts b.accept p := by
+    rw [accept,← HitTarget.accepts_cover g b.accept blind,target,HitTarget.accepts_cover g b.accept blind]
+  have open_ : clear a.root u.id = clear b.root u.id := by
+    rw [← clear_cover g a.root,root,clear_cover]
+  simp only [permit,candidate_same root session accept blind,fits,id,open_]
+
 end LeanGtk.SecureAction

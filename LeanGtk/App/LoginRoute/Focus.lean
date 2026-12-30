@@ -114,7 +114,8 @@ private theorem syncEditor_eq (s : State μ lim α) (m : Bool) (p : Option Point
           dsimp only
           cases p.bind (cursor t _) <;> rfl
 
-private theorem cursor_alike {t u : HitTarget μ lim} (same : t.veil = u.veil) {i j : TextInput lim}
+/-- A place in the window is before the same character. -/
+theorem cursor_alike {t u : HitTarget μ lim} (same : t.veil = u.veil) {i j : TextInput lim}
     (anchor : i.buffer.anchor = j.buffer.anchor) (caret : i.buffer.caret = j.buffer.caret) (p : Point) :
     cursor t i p = cursor u j p := by
   have node : t.node.veil = u.node.veil := congrArg (·.node) same
