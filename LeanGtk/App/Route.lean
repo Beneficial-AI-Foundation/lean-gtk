@@ -502,7 +502,8 @@ def focused (s : State μ lim α) : Option (HitTarget μ lim) := do
   let root ← s.root
   (HitTarget.frontToBack root).find? (fun t => t.id == id && EventDispatch.soundPath t)
 
-private def cursor (t : HitTarget μ lim) (input : TextInput lim) (p : Point) : Option Nat := do
+/-- The place in the text of a field under a point of the window. -/
+def cursor (t : HitTarget μ lim) (input : TextInput lim) (p : Point) : Option Nat := do
   let para ← t.node.paragraph
   let b := input.buffer
   return Field.hit para t.node.frame t.node.textOrigin (some (b.anchor,b.caret)) p
@@ -516,7 +517,9 @@ private def dragSelection (s : State μ lim α) (r : Grab.Recipient μ lim) (p :
   let history := {ed.input.history with current := b.select b.anchor i}
   return {s with editor := some {ed with input := {history, secret := ed.input.secret},compose := .idle}}
 
-private def syncEditor (s : State μ lim α) (checkModel : Bool)
+/-- The editor for the view with the keyboard: the one that is there, if it belongs to this view and is of the same kind,
+or a new one with the text of the view. `checkModel` asks that the text is that of the view, too. -/
+def syncEditor (s : State μ lim α) (checkModel : Bool)
     (point : Option Point) : Result (Option (Editor lim)) := do
   let some t := focused s | return none
   if t.node.source.kind != .textField then return none
@@ -542,7 +545,8 @@ def visual (ed : EditorInput.State lim) : EditorVisual :=
   ⟨ed.buffer.text,ed.buffer.anchor,ed.buffer.caret,ed.edits.position.affinity,
    ed.scroll,ed.preedit.map (fun p => (p.text,p.cursor))⟩
 
-private def layoutOf (t : HitTarget μ lim) : Option (EditorLayout lim) := do
+/-- The layout of a field of several lines that takes text. -/
+def layoutOf (t : HitTarget μ lim) : Option (EditorLayout lim) := do
   guard t.handlers.onChange.isSome
   let control ← t.node.source.props.editor
   control.layout lim
@@ -561,14 +565,15 @@ theorem editorBinding_eq (t : HitTarget μ lim) :
   simp only [EditorControl.route_eq]
   cases t.handlers.onChange.isSome <;> cases t.node.source.props.editor <;> rfl
 
-private def mount (e : EditorLayout lim) : EditorInput.State lim :=
+/-- A new editor of several lines. -/
+def mount (e : EditorLayout lim) : EditorInput.State lim :=
   let b := e.buffer
   let edits := (EditCommands.State.start b).select ⟨b.anchor,b.caret,e.affinity,none⟩
   {edits,scroll := e.scroll}
 
--- Revalidate the exact generation and text on publication. A stale owner
--- is never reattached by matching only its path or its document contents.
-private def syncMultiline (s : State μ lim α) (checkModel : Bool) : Editors lim := Id.run do
+/-- Revalidate the exact generation and text on publication. A stale owner
+is never reattached by matching only its path or its document contents. -/
+def syncMultiline (s : State μ lim α) (checkModel : Bool) : Editors lim := Id.run do
   let some root := s.root | return .empty
   if s.multiline.isEmpty && s.focus.isNone then return .empty
   let targets := HitTarget.frontToBack root
@@ -600,7 +605,8 @@ def activeEditor (s : State μ lim α) : Option (EditorInput.State lim) := do
   let owner ← Lifecycle.owner? s.session id
   s.multiline.lookup owner
 
-private def focusAt (s : State μ lim α) (choice : Focus.State) (checkModel : Bool)
+/-- Give the focus to this view, if it may have it, and make the editor for it. -/
+def focusAt (s : State μ lim α) (choice : Focus.State) (checkModel : Bool)
     (p : Option Point := none) : Output μ lim α :=
   let owner := s.scope.repair choice
   let held := s.keyboard.filter fun pair => owner == some pair.1
@@ -735,13 +741,14 @@ def scopes (target : Option (HitTarget μ lim)) : List Shortcut.Scope :=
   | none => [.window]
   | some t => ((t.node :: t.ancestors).map fun a => .subtree a.id) ++ [.window]
 
-private def tab (s : State μ lim α) (k : KeyEvent) : Bool :=
+/-- The key moves the focus. -/
+def tab (s : State μ lim α) (k : KeyEvent) : Bool :=
   k.down && k.logical == .tab && (!k.modifiers.control || (activeEditor s).isSome) &&
     !k.modifiers.alt && !k.modifiers.meta
 
--- Nearest scrollable ancestor gets the first opportunity. A saturated
--- viewport can pass the remaining motion to an enclosing viewport.
-private def scroll (s : State μ lim α) (target : HitTarget μ lim)
+/-- Nearest scrollable ancestor gets the first opportunity. A saturated
+viewport can pass the remaining motion to an enclosing viewport. -/
+def scroll (s : State μ lim α) (target : HitTarget μ lim)
     (change : Scroll.State → Option Scroll.State) : State μ lim α := Id.run do
   for t in target.node :: target.ancestors do
     if t.source.kind == .scrollView && !t.style.disabled then
@@ -754,7 +761,8 @@ private def scroll (s : State μ lim α) (target : HitTarget μ lim)
           return {s with scrollTo := some (t.id,moved.offset)}
   return s
 
-private def keys (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) : Output μ lim α :=
+/-- A key that is no part of a dead-key sequence: first the text, then the shortcuts, then the view, then scrolling. -/
+def keys (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) : Output μ lim α :=
   let s := if k.down then s else
     {s with keyboard := s.keyboard.filter fun pair => pair.2 != k.physical}
   let t := focused s
@@ -1086,9 +1094,9 @@ private def reset (cfg : Config μ lim α) (s : State μ lim α) : Output μ lim
   let told := endPinch s
   merge told (lose cfg told.state)
 
--- Keep the final physical event and its commit in one dispatch. Raw-key
--- observers still participate in the same message queue and retry policy.
-private def physical (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
+/-- Keep the final physical event and its commit in one dispatch. Raw-key
+observers still participate in the same message queue and retry policy. -/
+def physical (cfg : Config μ lim α) (s : State μ lim α) (k : KeyEvent) :
     Output μ lim α :=
   if !k.down then keys cfg s k
   else if k.composition == .plain then
@@ -1288,8 +1296,8 @@ def State.ask (s : State μ lim α) (owner : Lifecycle.Owner) : State μ lim α 
 def fieldChord (k : KeyEvent) : Option TextField.Action :=
   if k.composition == .plain then TextField.shortcut k else none
 
--- What the field does with one of its keys, `held` if the key repeats. Every case consumes the key.
-private def fieldAnswer (cfg : Config μ lim α) (token : Option UserActivation) (held : Bool) (s : State μ lim α)
+/-- What the field does with one of its keys, `held` if the key repeats. Every case consumes the key. -/
+def fieldAnswer (cfg : Config μ lim α) (token : Option UserActivation) (held : Bool) (s : State μ lim α)
     (f : LiveField μ lim) (action : TextField.Action) : Output μ lim α :=
   if f.text.composing then
     {state := if f.text.dead then s.setField f.owner f.text.endLocal else s}
@@ -1350,8 +1358,8 @@ def answer (cfg : Config μ lim α) (token : Option UserActivation) (s : State �
   | some out => out
   | none => receive cfg s e
 
--- Either the event is a clipboard key of a live field, or it goes the ordinary way.
-private theorem answer_cases (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
+/-- Either the event is a clipboard key of a live field, or it goes the ordinary way. -/
+theorem answer_cases (cfg : Config μ lim α) (token : Option UserActivation) (s : State μ lim α)
     (e : Event) : answer cfg token s e = receive cfg s e ∨
       ∃ k action f, e = ⟨.key k,false⟩ ∧ fieldChord k = some action ∧ s.liveField = some f ∧
         answer cfg token s e = fieldAnswer cfg token k.repeat s f action := by
@@ -8433,7 +8441,8 @@ private theorem says_run (given : cfg.Gives Q) (gives : ∀ h, P h → h.Gives Q
 private theorem _root_.LeanGtk.HitTarget.Every.weak (gives : ∀ h, P h → h.Gives Q) {t : HitTarget μ lim} (own : t.Every P) :
     t.Every (Handlers.Gives Q) := fun a mem => gives _ (own a mem)
 
-private theorem focused_every {s : State μ lim α} (h : s.Every P) {t : HitTarget μ lim} (found : focused s = some t) :
+/-- What holds for all views of the tree holds for the one with the keyboard. -/
+theorem focused_every {s : State μ lim α} (h : s.Every P) {t : HitTarget μ lim} (found : focused s = some t) :
     t.Every P := by
   unfold focused at found
   simp only [Option.bind_eq_bind,Option.bind_eq_some_iff] at found
